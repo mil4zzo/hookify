@@ -223,15 +223,17 @@ estão regenerados pós-146; a RPC vigente do Manager é
 |---|---|---|
 | `chat.packs` | 1 por pack do escopo | nome, `date_start/stop` **atuais**, moeda, evento, `mql_leadscore_min` |
 | `chat.ads` | 1 por anúncio | nome, campanha/adset (id+nome), conta, moeda, status, tipo de mídia, `url_hookify`, `tem_transcricao` — mídia e transcrição resolvidas por **`ad_name`** contra os owners do escopo, regra "transcrito ganha" (igual à RPC) |
-| `chat.ad_daily` | **1 por anúncio × dia** (dedup) | `packs text[]` (nomes dos packs que o contêm), moeda, spend, impressions, clicks, inline_link_clicks, lpv, plays, thruplays, reach, **numeradores aditivos**: `hook_wsum` (= hook_value·plays), `scroll_stop_wsum`, `hold_wsum`, `p50_wsum`, `p75_wsum`, `freq_wsum` (= frequency·impressions); `leads`, `leadscore_soma`, **`mql`** (NULL quando o corte é indefinido), **`resultados`** (valor do `conv_key_id` do token) |
+| `chat.ad_daily` | **1 por pack × anúncio × dia** (o grão do CTE `keys` da v145 — ver nota abaixo) | `packs text[]` (nomes dos packs que o contêm), moeda, spend, impressions, clicks, inline_link_clicks, lpv, plays, thruplays, reach, **numeradores aditivos**: `hook_wsum` (= hook_value·plays), `scroll_stop_wsum`, `hold_wsum`, `p50_wsum`, `p75_wsum` (a tela mostra `round(sum/plays)` — o `round()` do Postgres, meio para cima), `freq_wsum` (= frequency·impressions); `leads`, `leadscore_soma`, **`mql`** (NULL quando o corte é indefinido), **`resultados`** (valor do `conv_key_id` do token) |
 | `chat.ad_daily_events` | 1 por anúncio × dia × evento | `evento`, `valor` — só quando o modelo precisa de outro evento |
 
-Dedup de `ad_daily`: mesma regra do CTE `keys` da RPC — por (ad_id, dia), o dono do
-pack compartilhado vence o silo do ator. Sobreposição entre packs do **mesmo dono** já
-não chega aqui: desde a 145 o topbar bloqueia selecionar packs sobrepostos
-(`detect_pack_conflicts`), e o setup herda essa seleção; o dedup fica como sentinela
-(mesma postura da RPC). `sum(spend)` sem filtro dá o total; "por pack" é
-`where 'Pack X' = any(packs)` — `packs` é array só pelo caso cross-silo.
+**Grão e dedup (corrigido ao ler a v145 no passo 2)**: desde a 145 a RPC **não
+deduplica nada** — o CTE `keys` lê `ad_performance_daily` por (owner, pack, dia) e
+cada pack tem a sua linha; sobreposição entre packs é bloqueada na seleção
+(`detect_pack_conflicts`) e o setup herda essa seleção. A view faz exatamente o
+mesmo: uma linha por pack × anúncio × dia, com `pack_id`/`pack` na linha.
+`sum(spend)` sem filtro = o total que a tela mostra para a mesma seleção; "por pack"
+é `where pack = 'X'`. Provado pelo diferencial (0 divergências em 10.744 anúncios,
+pack próprio e compartilhado).
 
 **Limites**: 500 linhas / ~40 KB é limite de **saída** (contexto do modelo). O teto
 de **custo** é `statement_timeout` × tamanho do pool. `reach` não é aditivo — a tela

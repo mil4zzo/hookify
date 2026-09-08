@@ -147,6 +147,39 @@ deploy sem erro 42501 no Sentry.
 conexão de teste via pooler como `chat_readonly.<ref>` devolve `select 1`; `schema.sql`
 regenerado.
 
+**Estado em 2026-09-08 — lab verde, produção pendente (depende da 147 em produção).**
+- `148_chat_schema.sql` + `148_rollback.sql` aplicados/desfeitos/reaplicados no lab
+  (rollback provado: o diferencial volta a passar depois de rollback + reaplicação).
+- **Sandbox** (`tests/148_sandbox.test.sql`, rodado **como `chat_readonly`**): 25
+  checagens — escopo e wrapper funcionam; `public.*`, RPCs, `chat.query_scopes` e as
+  tabelas do chat → 42501; `set_config('role', …)` → 42501; token aleatório/lixo/vazio
+  → 0 linhas; `;`, comentário aberto, DML em CTE, UPDATE/INSERT → erro; `pg_sleep(20)`
+  → 57014 em 10,0 s; `set_config('statement_timeout','0')` no mesmo statement → ainda
+  10,0 s; `work_mem = 1GB` + sort de 300 M linhas → 57014 em 10,3 s; `limit 501`;
+  `pg_stat_activity` de terceiros oculto; sem membership, sem atributos, read-only.
+  Sabotado 3×: rodar como superusuário → falha em S1; `grant select on ad_metrics` →
+  S1; `grant service_role to chat_readonly` → S5.
+- **Diferencial** (`tests/148_diferencial.py`, views como `chat_readonly` × RPC v145
+  como o ator): pack próprio maior (5.747 anúncios, 77 k linhas) e pack compartilhado
+  lido pelo convidado viewer (4.997 anúncios): **0 divergências** em 23 métricas por
+  anúncio (contagens, ponderadas, razões, resultados do evento, leads, leadscore
+  médio, MQL pelo mesmo corte), totais, e tipo de mídia/transcrição por nome (275
+  nomes). Sabotado: `chat.scope()` devolvendo `conv_key_id+1`/`mql_cut+10` → 1.454
+  divergências.
+- **Gate de performance**: soma por anúncio (spend, resultados, mql, leads, hook) sobre
+  a cerca inteira do pack maior (77 k linhas, 5.747 anúncios): **65 ms frio / 46 ms
+  quente** — o teto era 2 s.
+- O que o lab corrigiu no design: (1) desde a 145 a RPC **não deduplica** (cada pack
+  tem a sua linha; sobreposição é bloqueada na seleção) — a view segue o mesmo grão
+  pack × anúncio × dia, e o "dedup como sentinela" saiu do doc; (2) cancelamento por
+  `statement_timeout` (57014) **não é capturável dentro de um `DO`** — as checagens de
+  tempo do teste rodam como statements de topo com `LAST_ERROR_SQLSTATE`; (3) o
+  `round()` do Postgres arredonda meio para cima e o do Python é bancário — p50/p75
+  no dicionário são `round()` em SQL; (4) a senha do papel no lab é `lab_chat`
+  (só lab; em produção entra via `psql -v pw=…`).
+- Próximo: 147 e 148 em produção (nessa ordem, fora de horário), senha do papel,
+  `select 1` via pooler como `chat_readonly.<ref>`, `chore(schema)`.
+
 ---
 
 ## Passo 3 — Backend: fundação (1–2 dias)

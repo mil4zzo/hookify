@@ -4397,6 +4397,18 @@ ALL ROUTINES TO PUBLIC`) abre 16 funções que já eram fechadas; o rollback cer
 do `proacl`, cuja ordem muda com re-grant. Regressão: 134 e 142 já estavam quebrados
 antes (apontam para RPCs apagadas pela 145).
 
+**Migration 148 no laboratório (mesmo dia).** O sandbox provado como `chat_readonly`
+(25 checagens, 3 sabotagens) e o diferencial views × RPC v145 com 0 divergências em
+10.744 anúncios × 23 métricas (pack próprio e compartilhado). Duas correções ao design
+que só a leitura da RPC real deu: desde a 145 a RPC **não deduplica** (cada pack tem a
+sua linha; sobreposição é bloqueada na seleção), então a view tem o mesmo grão pack ×
+anúncio × dia — o "dedup como sentinela" era leitura do dump velho; e o `Forbidden` das
+RPCs usa 42501. Duas armadilhas de teste: cancelamento por `statement_timeout` não é
+capturável dentro de um `DO` (checagem de tempo vai para statement de topo com
+`LAST_ERROR_SQLSTATE`), e o `round()` do Python é bancário enquanto o do Postgres é
+meio-para-cima — o diferencial acusou 27 "divergências" de p50/p75 que eram do
+comparador. Performance: 77 mil linhas somadas por anúncio em 46–65 ms (teto 2 s).
+
 Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
 que a 147 ensinou).
 
