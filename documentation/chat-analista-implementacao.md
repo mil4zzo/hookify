@@ -66,6 +66,34 @@ uma das 12 funções SECURITY DEFINER abertas, `has_function_privilege('authenti
 **Critério de pronto**: 1–3 verdes no lab; app funcionando em produção 24 h depois do
 deploy sem erro 42501 no Sentry.
 
+**Estado em 2026-09-08 — lab verde, produção pendente.**
+- Lab refeito do dump de produção do dia **com owners e ACLs** (o roteiro do
+  `tests/README.md` usava `--no-owner --no-acl`, o que tornaria qualquer teste de
+  privilégio inútil). Paridade provada: 148 pares (função × papel) de
+  `has_function_privilege` idênticos a produção; contagens, constraints, índices,
+  triggers e policies iguais.
+- Migration `147_execute_de_funcoes_deixa_de_ser_public.sql` + `147_rollback.sql` +
+  `tests/147_execute_nao_e_public.test.sql` (14 asserções). Sequência executada:
+  sabotagem antes (falha em A0) → aplicar (COMMIT, 6 pares perdidos, todos os
+  esperados) → teste OK → rollback (estado volta a ser idêntico a produção, 148 pares)
+  → teste falha de novo → reaplicar OK → aplicar por cima: idempotente.
+- Regressão: 128 (32), 140 (17), 144 (12), 146 (5) OK. **134 e 142 já estavam quebrados antes da 147**:
+  chamam `fetch_entity_performance_v133` e `fetch_manager_performance_base_v140`,
+  apagadas pela 145 — dívida de teste, não regressão (registrar, arrumar à parte).
+- O que o lab ensinou e mudou a migration: (1) `ALTER DEFAULT PRIVILEGES … IN SCHEMA`
+  não subtrai — só o revoke **global** tira o PUBLIC das funções novas; (2) o
+  `Forbidden` das RPCs usa errcode 42501, então o teste usa `has_function_privilege`
+  e uma função que não se auto-verifica; (3) o rollback precisa devolver PUBLIC a
+  **21** rotinas (12 SECURITY DEFINER + 9 auxiliares), não a todas; (4) 6 pares
+  (papel, função) só existiam via PUBLIC — `anon` nas rankings series/retention e em
+  2 triggers, `anon`/`authenticated` em `purge_pack_action_log` — nenhum em uso
+  (backend chama com JWT ou service_role; frontend não usa `.rpc()`); a migration
+  aceita exatamente esses e aborta em qualquer outro.
+- USAGE no schema `public` **fica** com PUBLIC (11 papéis internos do Supabase
+  dependem dele; sem grant em objeto, só expõe nomes).
+- Próximo: aplicar em produção fora de horário (`psql "$DB_URL" -f …147…`), com
+  `147_rollback.sql` à mão; depois `chore(schema)` regenerando `schema.sql`.
+
 ---
 
 ## Passo 2 — Migration 148: schema `chat` (2–3 dias, a peça de risco)

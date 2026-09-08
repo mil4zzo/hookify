@@ -4384,7 +4384,21 @@ sem sinal); vocabulário paritário com a tela ("sem dado", "indisponível" com 
 topbar); custo como produto (~R$800/usuário/mês a 10 msg/dia com Opus) registrado como
 fato aberto, não decidido.
 
-Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova).
+**Migration 147 no laboratório (mesmo dia).** Quatro coisas que o lab pegou e a leitura
+do dump não pegaria: (1) `ALTER DEFAULT PRIVILEGES … IN SCHEMA public REVOKE … FROM
+PUBLIC` não tira nada — privilégio default por schema é somado ao global; o projeto já
+tinha esse revoke por schema e toda função nova continuava nascendo com PUBLIC. Só o
+revoke global (`FOR ROLE postgres`, sem `IN SCHEMA`) remove o built-in; a migration prova
+criando uma função e conferindo. (2) O `Forbidden` das RPCs usa errcode 42501, então
+"papel sem grant recebe 42501" não distingue nada. (3) Um rollback ingênuo (`GRANT … ON
+ALL ROUTINES TO PUBLIC`) abre 16 funções que já eram fechadas; o rollback certo lista as
+21 que tinham PUBLIC. (4) O lab só serve para privilégio se restaurado com owners e ACLs
+— e a paridade se mede por `has_function_privilege` par a par (148 pares), não por md5
+do `proacl`, cuja ordem muda com re-grant. Regressão: 134 e 142 já estavam quebrados
+antes (apontam para RPCs apagadas pela 145).
+
+Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
+que a 147 ensinou).
 
 ## O pré-filtro que escondia o conflito (migration 146) — 2026-09-08
 
