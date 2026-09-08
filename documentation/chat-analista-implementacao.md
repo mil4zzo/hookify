@@ -1,0 +1,218 @@
+# Chat Analista — plano de implementação
+
+Companheiro de `chat-analista-design.md` (o *o quê* e o *por quê*). Este arquivo é o
+*como* e *em que ordem*: cada passo tem entregável, arquivos, e o **teste que o libera**
+— nada avança sem o critério do passo anterior verde. Branch: `feat/chat-analista`.
+
+Convenções: "lab" = `hookify_lab` (memória `db_connection`), restaurado do dump atual
+antes de cada passo de banco, `jit=off`, VACUUM antes de medir (lições da 145).
+Todo teste novo é **sabotado de propósito** uma vez antes de contar como prova.
+
+---
+
+## Passo 0 — Medir antes de assumir (½ dia)
+
+Quatro números do design (§6.8) ainda são hipótese. Sem eles os tetos são chute.
+
+| Medida | Como | Vai para |
+|---|---|---|
+| Conexões em pico | `select count(*), state from pg_stat_activity group by 2` em horário de refresh; 3 amostras | §6.8 "pool" |
+| `default_pool_size` do Supavisor e tier de compute | dashboard do Supabase | §6.8 |
+| Supavisor autentica papel custom? | criar `probe_role` com senha no lab remoto **não** — testar em prod só no passo 2; aqui: ler a doc do Supavisor + confirmar formato `chat_readonly.<ref>` | passo 2 |
+| Modelo e preço | `CHAT_MODEL` decidido; preço de tabela da Anthropic anotado | §6.8 |
+
+**Critério de pronto**: §6.8 do design atualizado com números medidos, sem "a confirmar".
+
+---
+
+## Passo 1 — Migration 147: fechar `public` a PUBLIC (1 dia, vale por si)
+
+**Entregável**: `supabase/migrations/147_revoke_public.sql`
+```sql
+revoke usage on schema public from public;
+revoke execute on all functions in schema public from public;
+alter default privileges for role postgres in schema public revoke execute on functions from public;
+-- (repetir para supabase_admin se for owner de alguma função)
+```
+Os grants explícitos a `anon`/`authenticated`/`service_role` já existem no dump (via
+`ALTER DEFAULT PRIVILEGES`); a migration **verifica** isso antes de revogar: para cada
+uma das 12 funções SECURITY DEFINER abertas, `has_function_privilege('authenticated', f,
+'execute')` e `('service_role', …)` = true, senão aborta.
+
+**Testes que liberam** (no lab, do dump atual):
+1. Suíte existente de SQL (`supabase/tests/*.sql`, `*.py`) verde como `authenticated`
+   e como `service_role`.
+2. Smoke das RPCs que o app chama: `fetch_manager_performance_base_v145`,
+   `fetch_entity_performance_v145`, `resolve_pack_access`, `detect_pack_conflicts`,
+   `claim_job_processing` — como `authenticated` (com JWT falso via `set_config
+   request.jwt.claims`) e como `service_role`.
+3. Sabotagem: `create role probe login; set role probe; select
+   public.fetch_manager_performance_base_v145('<uuid alheio>', …)` → **permission
+   denied**; `select * from public.ads` → permission denied.
+4. Backend contra o lab: `pytest backend/tests` com `SUPABASE_URL` apontando pro lab
+   (se o lab tiver PostgREST) — senão, checklist manual das telas: Manager, Packs,
+   Insights, Plano, refresh de pack, planilha, compartilhamento.
+
+**Deploy**: fora de horário; rollback = `grant usage on schema public to public` +
+`grant execute on all functions in schema public to public` (arquivo
+`147_rollback.sql` pronto antes de aplicar). Depois: regenerar `schema.sql` +
+`schema_map.md`, commit "chore(schema)".
+
+**Critério de pronto**: 1–3 verdes no lab; app funcionando em produção 24 h depois do
+deploy sem erro 42501 no Sentry.
+
+---
+
+## Passo 2 — Migration 148: schema `chat` (2–3 dias, a peça de risco)
+
+**Entregável**: `supabase/migrations/148_chat_schema.sql`, na ordem:
+1. Papel `chat_readonly` LOGIN **sem senha** (bloco `DO … IF NOT EXISTS`), `NOBYPASSRLS
+   NOCREATEDB NOCREATEROLE NOINHERIT`, `ALTER ROLE … SET statement_timeout='10s',
+   work_mem='32MB', default_transaction_read_only=on, search_path=chat`.
+2. Schema `chat`; `grant usage on schema chat to chat_readonly`.
+3. `chat.query_scopes(token uuid pk, pairs jsonb, conv_key_id int, mql_cut numeric,
+   fence_start date, fence_stop date, expires_at timestamptz)` — sem grant a
+   `chat_readonly`.
+4. `chat.scope()` SECURITY DEFINER STABLE `set search_path = ''`: lê a linha do token
+   em `current_setting('app.chat_scope_token', true)` não vencida; `revoke from
+   public; grant execute to chat_readonly`.
+5. Views `chat.packs`, `chat.ads`, `chat.ad_daily`, `chat.ad_daily_events` (owner
+   `postgres`, **sem** `security_invoker`), `grant select … to chat_readonly`.
+   `ad_daily` lê `ad_performance_daily.pack_id` direto; dedup cross-silo igual ao CTE
+   `keys` da v145; numeradores `*_wsum`; `mql` NULL quando `mql_cut` é NULL;
+   `resultados` pelo `conv_key_id`.
+6. RPCs `public.chat_open_scope(pairs, conv_key_id, mql_cut, fence) → token` e
+   `public.chat_close_scope(token)`, SECURITY DEFINER, `revoke from public; grant to
+   service_role`.
+7. `chat.sweep_query_scopes()` + `cron.schedule` a cada 10 min (guardado por `IF
+   EXISTS`), molde de `sweep_stale_pack_refresh`.
+8. Tabelas `public.chat_conversations`, `public.chat_messages` (com `user_id`),
+   `public.chat_user_leases` — RLS por `user_id` para `authenticated`; service role
+   escreve.
+9. Senha: **fora do arquivo** — `psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD" -c "alter
+   role chat_readonly password :'pw'"`; instrução no cabeçalho da migration e em
+   `deploy/ENV_TEMPLATE.md`.
+
+**Testes que liberam** (lab; os de sabotagem rodam **conectados como `chat_readonly`**):
+- `supabase/tests/148_sandbox.test.sql` — a lista completa de §6.7 do design:
+  `public.ad_metrics` → 42501; `public.fetch_manager_performance_base_v145(...)` →
+  42501; `; drop` → 42601; `with d as (delete …)` na subquery → erro;
+  `set_config('role','service_role')` → 42501; token trocado → 0 linhas;
+  `set_config('statement_timeout','0',true)` + `pg_sleep(20)` → 57014 em 10 s;
+  `set_config('work_mem','1GB',true)` + sort grande → 57014 sem derrubar; 501 linhas →
+  `truncado`; `chat.query_scopes` → 42501; `pg_stat_activity` de outro `usename` →
+  vazio; `pg_auth_members` do papel → 0 linhas; token vencido → 0 linhas.
+- `supabase/tests/148_diferencial.py` — para 3 packs reais do dump (um compartilhado):
+  por anúncio e total, **todas** as métricas do dicionário via `chat.ad_daily` ×
+  `fetch_manager_performance_base_v145` (JSON idêntico, tolerância 1e-9 em razões);
+  MQL = histograma da RPC + mesmo corte; pack sem corte → `mql` NULL. Harness no molde
+  de `lab_145_antes/depois.sql`.
+- Gate de performance: `select ad_id, sum(spend) … group by 1` sobre 3 packs × 90 dias
+  em `< 2 s` frio e quente (`explain (analyze, buffers)` gravado no PR).
+
+**Critério de pronto**: os três verdes no lab; aplicada em prod com a senha setada;
+conexão de teste via pooler como `chat_readonly.<ref>` devolve `select 1`; `schema.sql`
+regenerado.
+
+---
+
+## Passo 3 — Backend: fundação (1–2 dias)
+
+**Entregável** (`backend/app/services/chat/`):
+- `sandbox.py`: pool `asyncpg` (`CHAT_DATABASE_URL`, `min_size=0, max_size=1,
+  statement_cache_size=0`), `run_query(sql, token) → {rows, truncated, ms} | {error}`
+  com o wrapper exato de §6.2 (BEGIN read only → SET LOCAL statement_timeout →
+  set_config → subquery) e `timeout=12`.
+- `scope.py`: abre/fecha escopo via `chat_open_scope`/`chat_close_scope` (PostgREST,
+  `asyncio.to_thread`), resolve `conv_key_id` com a normalização da RPC
+  (`conversion:` + `conversion_keys`), `mql_cut` via `resolve_pack_mql_leadscore_min`,
+  cerca das datas atuais dos packs, `resolve_pack_access`.
+- `metrics_dictionary.md` + `prompt.py` (ordem: tools → regras → dicionário → setup +
+  data de hoje por último).
+- `requirements.txt`: `anthropic`, `asyncpg` pinados.
+
+**Testes que liberam**:
+- `backend/tests/test_chat_sandbox.py` (marker `lab`, pula sem `CHAT_DATABASE_URL`):
+  wrapper produz o SQL esperado (unit), e contra o lab: `select 1` ok, 501 → truncated,
+  erro do Postgres volta como `{error}` legível, timeout → `{error: 'timeout'}`.
+- `test_chat_scope.py`: mock do PostgREST — evento `Purchase` → `conversion:Purchase` →
+  id; pack revogado some dos pares; cerca = min/max das datas atuais.
+- `test_chat_dictionary.py`: chaves do `.md` = `MetricKey` de `definitions.ts` menos
+  `score` (parser por regex do `.ts`).
+
+---
+
+## Passo 4 — Backend: agente e freios (2 dias)
+
+**Entregável**: `llm_client.py` (`AsyncAnthropic`, `max_tokens`, cache breakpoints no
+prefixo e no último `tool_result`), `agent_loop.py`, `tools/{run_query,
+get_creatives, get_transcripts}.py`, `brakes.py` (kill switch, cota diária lida de
+`chat_messages`, orçamento de entrada, lease por usuário), `cleanup` com
+`anyio.CancelScope(shield=True)`.
+
+**Testes que liberam** (`test_chat_agent.py`, cliente falso da Anthropic, sem rede):
+teto de 15 voltas → `partial`; orçamento de entrada estourado → `partial`/`failed`
+conforme haja texto; 3 falhas seguidas → encerra; `cancel_requested_at` → `cancelled`
+entre voltas; 3 min → `failed`; cleanup roda mesmo com `CancelledError` (lease liberado,
+`chat_close_scope` chamado); lease ocupado → 409 sem chamar a API; cota → 429 sem
+chamar; `CHAT_ENABLED=false` → 503 sem chamar; `progress[]` gravado a cada volta;
+`usage` gravado com custo; histórico reenviado só como texto; `title` extraído da 1ª
+resposta.
+
+---
+
+## Passo 5 — Rotas (1 dia)
+
+**Entregável**: `routes/chat.py` — `POST /chat/conversations`, `GET
+/chat/conversations`, `POST /chat/{id}/messages` (freios → claim → `pending` → 202 →
+`asyncio.create_task`), `GET /chat/{id}/messages`, `GET /chat/{id}/messages/{mid}`
+(marca `failed` se `pending` com lease vencido), `POST /chat/{id}/messages/{mid}/cancel`.
+Regra em `rate_limit._RULES`. `schemas.ts` do frontend atualizado.
+
+**Testes que liberam**: `test_chat_routes.py` com `TestClient` + agente falso: 202 e
+polling até `complete`; órfã → `failed` na leitura; 409/429/503 nos freios; RLS —
+usuário B não lê conversa de A (teste contra o lab com JWT falso).
+
+---
+
+## Passo 6 — Frontend (2–3 dias)
+
+**Entregável**:
+- Renderer de markdown **novo** (`react-markdown` + `rehype-sanitize`, allowlist:
+  sem `img`, sem HTML, links só `NEXT_PUBLIC_APP_URL`); teste unitário com payload
+  malicioso (`![](https://x/?d=…)`, `<script>`, link externo) → nada renderiza.
+- `components/chat/`: `ChatDrawer` (Sheet, expandir), `ChatHeader` (setup fixo +
+  aviso de topbar), `ConversationList`, `MessageList`, `ProgressList` (crescente +
+  contador), `Composer` (desabilitado em `pending`), estados da tabela de §6.6 com o
+  texto exato; ícone no topbar `hidden md:flex` + tooltip.
+- `lib/chat/`: hooks TanStack (`refetchInterval` 1,5 s enquanto `pending`), store
+  Zustand **não persistido**.
+
+**Testes que liberam**: `npm run check:design-system` + `tsc --noEmit` (pre-commit);
+testes do renderer; teste de componente dos estados (`partial` mostra banner, 409 mostra
+link). Checklist manual: cada linha da tabela de estados provocada de verdade (kill
+switch, cota, 409, cancelar, deploy no meio).
+
+---
+
+## Passo 7 — Uso interno e medição (2 semanas)
+
+- Usar de verdade; a cada semana: `select sum(cost), avg(cost), percentile_disc(0.9)…
+  from chat_messages`, taxa de cache (`usage.cache_read / input`), `pg_stat_activity` em
+  pico, mensagens `partial`/`failed` e seus motivos, perguntas que o modelo não soube
+  responder (candidatas a ferramenta pronta).
+- Ajustar tetos, prompt e exemplos. Só depois: decidir os itens de produto (§6.8 —
+  custo por tier, ZDR, `work_mem`, devolver cota em falha nossa).
+
+---
+
+## Fora deste plano (backlog do design §4)
+Mobile, sugestões de pergunta, `manager_ranking`, gerador do dicionário, renomear/
+arquivar, contexto de tela, mídia, MCP externo, Python.
+
+## Rollback por passo
+- 147: `147_rollback.sql` (grants de volta).
+- 148: `drop schema chat cascade; drop role chat_readonly; drop table chat_*` — nada do
+  app depende delas até o passo 5.
+- 3–6: código atrás de `CHAT_ENABLED=false` (503) e ícone escondido por flag
+  `NEXT_PUBLIC_CHAT_ENABLED`; desligar não exige deploy de banco.
