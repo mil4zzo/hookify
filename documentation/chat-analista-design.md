@@ -473,6 +473,17 @@ nome de anúncio → sandbox + renderer são a defesa; sem transcrição →
 | `work_mem` do papel | 32 MB (× 4 conexões = 128 MB num banco de 1 GB) | `ALTER ROLE` |
 | Modelo / preço assumido | Opus atual; US$5/M entrada, US$25/M saída (a confirmar antes do passo 3) | `CHAT_MODEL` |
 
+**Medido em produção (2026-09-08 11:39 BRT, 1 amostra fora do pico de refresh; repetir
+no pico — passo 0 do plano)**: `max_connections = 60` (3 reservadas), `shared_buffers`
+256 MB, `work_mem` 3,5 MB (perfil Micro). **19 conexões abertas** — 6 do PostgREST
+(`authenticator`, ociosas), 1 do pooler, ~8 internas do Supabase (pg_cron, pg_net,
+storage, exporter), 5 sem nome. Sobram ~38 pro pool do chat + picos do PostgREST (que
+já chega a 32 no `db_slot`). Timeouts por papel: `anon` 3 s, `authenticated` 30 s,
+`authenticator` **8 s** (é o que o `service_role` herda — a assimetria da memória
+`supabase_role_statement_timeout_asymmetry`), `postgres` 120 s. Confirmado ao vivo:
+**12 funções SECURITY DEFINER executáveis por PUBLIC** e `PUBLIC` com USAGE em
+`public`. Ainda a ler no dashboard: `default_pool_size` do Supavisor.
+
 **Custo estimado** (revisão de restrições): leve ~US$0,10; típica US$0,7–1,1; pesada
 ~US$5 por mensagem. Fase interna (30 msg/dia) ≈ R$500–5.000/mês. **Como produto,
 100 usuários × 10 msg/dia ≈ R$80 mil/mês (~R$800/usuário) — não fecha com um tier

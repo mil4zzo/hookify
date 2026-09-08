@@ -21,6 +21,11 @@ Quatro números do design (§6.8) ainda são hipótese. Sem eles os tetos são c
 | Supavisor autentica papel custom? | criar `probe_role` com senha no lab remoto **não** — testar em prod só no passo 2; aqui: ler a doc do Supavisor + confirmar formato `chat_readonly.<ref>` | passo 2 |
 | Modelo e preço | `CHAT_MODEL` decidido; preço de tabela da Anthropic anotado | §6.8 |
 
+**Medido em 2026-09-08 11:39 BRT (fora do pico)**: 19/60 conexões (6 PostgREST ociosas,
+~8 internas do Supabase, 1 pooler); `authenticator` com `statement_timeout = 8s`;
+12 SECURITY DEFINER abertas a PUBLIC confirmadas ao vivo. Falta: 2 amostras no pico de
+refresh, `default_pool_size` (dashboard), modelo/preço.
+
 **Critério de pronto**: §6.8 do design atualizado com números medidos, sem "a confirmar".
 
 ---
