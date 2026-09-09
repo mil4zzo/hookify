@@ -4422,6 +4422,20 @@ temporário — teste de hook roda em worktree descartável.
 Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
 que a 149 ensinou e com o achado dos default privileges de anon/authenticated).
 
+**Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
+plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o
+desfecho, soltar o lease, apagar o escopo). Experimento antes de confiar: com UM
+`task.cancel()` o cleanup roda mesmo sem shield (o CancelledError já foi consumido na
+chamada à API); com um SEGUNDO `cancel()` durante o cleanup — exatamente o que um
+shutdown insistente faz — o shield do anyio deixa passar e nenhum passo roda: lease
+preso por 3 min, escopo órfão até o sweep. O shield do anyio protege de cancelamento de
+escopos **do anyio**, não de `task.cancel()` nativo do asyncio (que é o que uvicorn e
+qualquer rota de cancelamento usam). O que funciona: `asyncio.shield(fut)` e, a cada
+CancelledError no `await`, esperar a mesma future de novo até ela terminar — depois
+re-levantar. Na prática: em FastAPI/asyncio, "blindar" é shield + re-espera; o teste
+que prova isso cancela **duas** vezes, porque com uma só qualquer código passa.
+Memória: `asyncio_shield_needs_reawait_anyio_shield_ignores_native_cancel.md`.
+
 ## O pré-filtro que escondia o conflito (migration 146) — 2026-09-08
 
 A 145 tirou a exceção "mesmo dono nunca conflita" do `detect_pack_conflicts` (certo: desde

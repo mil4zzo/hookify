@@ -22,7 +22,8 @@
 --      diferencial (tests/148_diferencial.py) e o que prova isso.
 --      Grao de ad_daily = pack x anuncio x dia, igual ao CTE `keys` da v145
 --      (desde a 145 nao ha dedup: packs sobrepostos sao bloqueados na selecao).
---   5. RPCs public.chat_open_scope / chat_close_scope (so service_role — e
+--   5. RPCs public.chat_open_scope / chat_close_scope / chat_claim_lease /
+--      chat_release_lease (so service_role — e
 --      REVOGADAS de anon/authenticated, que em public herdam EXECUTE pelos
 --      default privileges do Supabase) e chat.sweep_query_scopes no pg_cron.
 --      chat_open_scope recebe (ator, packs, evento) e deriva TUDO no banco:
@@ -413,6 +414,50 @@ CREATE POLICY chat_user_leases_select_own ON public.chat_user_leases
 -- O papel do sandbox NAO enxerga nada disto (nem tem USAGE em public para tentar).
 REVOKE ALL ON public.chat_conversations, public.chat_messages, public.chat_user_leases FROM chat_readonly;
 
+-- Lease por usuario (dec. 21 revisada): UMA mensagem em execucao por usuario,
+-- em qualquer conversa; claim atomico (ON CONFLICT trava a linha: duas abas ao
+-- mesmo tempo => a segunda ve o busy_until novo e perde), expiracao fixa, SEM
+-- renovacao. Release so pelo detentor (message_id): um loop morto de mensagem
+-- anterior nao solta o lease da atual.
+CREATE FUNCTION public.chat_claim_lease(p_user_id uuid, p_message_id uuid, p_seconds integer DEFAULT 180)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_secs integer := greatest(10, least(coalesce(p_seconds, 180), 900));
+  v_row public.chat_user_leases%ROWTYPE;
+BEGIN
+  IF p_user_id IS NULL OR p_message_id IS NULL THEN
+    RAISE EXCEPTION 'chat_claim_lease: usuario e mensagem sao obrigatorios' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO public.chat_user_leases (user_id, busy_until, message_id)
+  VALUES (p_user_id, pg_catalog.now() + make_interval(secs => v_secs), p_message_id)
+  ON CONFLICT (user_id) DO UPDATE
+    SET busy_until = EXCLUDED.busy_until, message_id = EXCLUDED.message_id
+    WHERE public.chat_user_leases.busy_until <= pg_catalog.now()
+  RETURNING * INTO v_row;
+  IF v_row.user_id IS NULL THEN
+    SELECT * INTO v_row FROM public.chat_user_leases WHERE user_id = p_user_id;
+    RETURN jsonb_build_object('claimed', false, 'message_id', v_row.message_id, 'busy_until', v_row.busy_until);
+  END IF;
+  RETURN jsonb_build_object('claimed', true, 'message_id', v_row.message_id, 'busy_until', v_row.busy_until);
+END $$;
+REVOKE ALL ON FUNCTION public.chat_claim_lease(uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.chat_claim_lease(uuid, uuid, integer) TO service_role;
+
+CREATE FUNCTION public.chat_release_lease(p_user_id uuid, p_message_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE v_n integer;
+BEGIN
+  DELETE FROM public.chat_user_leases WHERE user_id = p_user_id AND message_id = p_message_id;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n > 0;
+END $$;
+REVOKE ALL ON FUNCTION public.chat_release_lease(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.chat_release_lease(uuid, uuid) TO service_role;
+
 -- ---------------------------------------------------------------------------
 -- Provas antes de commitar
 -- ---------------------------------------------------------------------------
@@ -427,6 +472,8 @@ BEGIN
        OR has_function_privilege(r, 'chat.urlencode(text)', 'execute')
        OR has_function_privilege(r, 'public.chat_open_scope(uuid,uuid[],text,integer)', 'execute')
        OR has_function_privilege(r, 'public.chat_close_scope(uuid)', 'execute')
+       OR has_function_privilege(r, 'public.chat_claim_lease(uuid,uuid,integer)', 'execute')
+       OR has_function_privilege(r, 'public.chat_release_lease(uuid,uuid)', 'execute')
   ) THEN
     RAISE EXCEPTION '150 abortada: funcao do chat executavel por public/anon/authenticated';
   END IF;

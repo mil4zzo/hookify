@@ -231,4 +231,32 @@ CHAT_MAX_OUTPUT_TOKENS = _env_int("CHAT_MAX_OUTPUT_TOKENS", 4_000, 256, 32_000)
 CHAT_MAX_INPUT_TOKENS_PER_MESSAGE = _env_int("CHAT_MAX_INPUT_TOKENS_PER_MESSAGE", 400_000, 20_000, 4_000_000)
 CHAT_MAX_TURNS = _env_int("CHAT_MAX_TURNS", 15, 1, 50)
 CHAT_MAX_SECONDS = _env_int("CHAT_MAX_SECONDS", 180, 30, 900)
+# Chave da Anthropic: a SDK le ANTHROPIC_API_KEY sozinha; declarada aqui para o
+# readiness/kill switch saber que existe sem importar a SDK.
+CHAT_ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+# Historico reenviado ao modelo por mensagem (so texto; ~30k tokens ~ 4 chars/token).
+CHAT_HISTORY_MAX_CHARS = _env_int("CHAT_HISTORY_MAX_CHARS", 120_000, 10_000, 600_000)
+# Ferramentas get_creatives / get_transcripts (design 6.4).
+CHAT_CREATIVES_MAX_ADS = _env_int("CHAT_CREATIVES_MAX_ADS", 20, 1, 100)
+CHAT_TRANSCRIPTS_MAX_ADS = _env_int("CHAT_TRANSCRIPTS_MAX_ADS", 10, 1, 50)
+CHAT_TRANSCRIPT_MAX_CHARS = _env_int("CHAT_TRANSCRIPT_MAX_CHARS", 8_000, 500, 60_000)
+# Cota diaria reseta a meia-noite deste fuso (design 6.6).
+CHAT_QUOTA_TIMEZONE = os.getenv("CHAT_QUOTA_TIMEZONE", "America/Sao_Paulo")
+
+
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(os.getenv(name) or default)
+    except ValueError:
+        v = default
+    return max(lo, min(v, hi))
+
+
+# Preco assumido por milhao de tokens (design 6.8: US$5 entrada / US$25 saida;
+# escrita de cache 1,25x e leitura 0,1x da entrada). So para o custo ESTIMADO
+# gravado em chat_messages.usage — a fatura real e a do console da Anthropic.
+CHAT_PRICE_INPUT_USD_PER_MTOK = _env_float("CHAT_PRICE_INPUT_USD_PER_MTOK", 5.0, 0.0, 1000.0)
+CHAT_PRICE_OUTPUT_USD_PER_MTOK = _env_float("CHAT_PRICE_OUTPUT_USD_PER_MTOK", 25.0, 0.0, 1000.0)
+CHAT_PRICE_CACHE_WRITE_MULT = _env_float("CHAT_PRICE_CACHE_WRITE_MULT", 1.25, 0.0, 10.0)
+CHAT_PRICE_CACHE_READ_MULT = _env_float("CHAT_PRICE_CACHE_READ_MULT", 0.1, 0.0, 10.0)
 

@@ -11,6 +11,8 @@ END $$;
 DROP FUNCTION IF EXISTS public.chat_open_scope(uuid, uuid[], text, integer);
 DROP FUNCTION IF EXISTS public.chat_open_scope(jsonb, integer, numeric, date, date, integer);  -- assinatura da 1a versao
 DROP FUNCTION IF EXISTS public.chat_close_scope(uuid);
+DROP FUNCTION IF EXISTS public.chat_claim_lease(uuid, uuid, integer);
+DROP FUNCTION IF EXISTS public.chat_release_lease(uuid, uuid);
 DROP TABLE IF EXISTS public.chat_user_leases;
 DROP TABLE IF EXISTS public.chat_messages;
 DROP TABLE IF EXISTS public.chat_conversations;

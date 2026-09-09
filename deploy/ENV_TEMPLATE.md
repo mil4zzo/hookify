@@ -64,6 +64,17 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # CHAT_DAILY_MESSAGE_QUOTA=40          CHAT_MAX_OUTPUT_TOKENS=4000
 # CHAT_MAX_INPUT_TOKENS_PER_MESSAGE=400000
 # CHAT_MAX_TURNS=15                    CHAT_MAX_SECONDS=180
+# Chave da Anthropic (a SDK le esta variavel sozinha). Sem ela, toda mensagem
+# falha com failure_reason=api — o kill switch continua sendo CHAT_ENABLED.
+# ANTHROPIC_API_KEY=sk-ant-...
+# Preco assumido so para o custo ESTIMADO gravado em chat_messages.usage
+# (US$/milhao de tokens; escrita de cache 1,25x e leitura 0,1x da entrada).
+# CHAT_PRICE_INPUT_USD_PER_MTOK=5      CHAT_PRICE_OUTPUT_USD_PER_MTOK=25
+# CHAT_PRICE_CACHE_WRITE_MULT=1.25     CHAT_PRICE_CACHE_READ_MULT=0.1
+# Historico reenviado por mensagem (chars), tetos das ferramentas, fuso da cota.
+# CHAT_HISTORY_MAX_CHARS=120000        CHAT_CREATIVES_MAX_ADS=20
+# CHAT_TRANSCRIPTS_MAX_ADS=10          CHAT_TRANSCRIPT_MAX_CHARS=8000
+# CHAT_QUOTA_TIMEZONE=America/Sao_Paulo
 
 # Google OAuth (Leadscore via Google Sheets)
 GOOGLE_OAUTH_CLIENT_ID=seu_google_client_id_aqui

@@ -330,7 +330,12 @@ loop do worker.
 **Lease por usuário** (`chat_user_leases.busy_until`): claim atômico ao receber a
 mensagem (409 "já respondendo" se houver mensagem em execução **do mesmo usuário**,
 em qualquer conversa), `busy_until = now() + 3 min` (= timeout do loop), **sem
-renovação**; release no cleanup blindado (`anyio.CancelScope(shield=True)`).
+renovação**; release no cleanup blindado (`asyncio.shield` + re-espera — **não**
+`anyio.CancelScope(shield=True)`, como este texto dizia: medido no passo 4, o shield do
+anyio não segura um `task.cancel()` nativo do asyncio que chegue durante o cleanup;
+o 2º cancel matava lease e escopo no meio). Claim/release são RPCs da 150
+(`chat_claim_lease` / `chat_release_lease`): `ON CONFLICT` trava a linha, então duas
+abas ao mesmo tempo serializam; release só pelo detentor (`message_id`).
 Histórico enviado à API é só texto (user/assistant); blocos `tool_use`/`tool_result`
 de mensagens anteriores não são reenviados. Histórico: texto das respostas + queries
 usadas, sem resultado bruto, até ~30k tokens.

@@ -267,7 +267,7 @@ regenerado.
 prefixo e no último `tool_result`), `agent_loop.py`, `tools/{run_query,
 get_creatives, get_transcripts}.py`, `brakes.py` (kill switch, cota diária lida de
 `chat_messages`, orçamento de entrada, lease por usuário), `cleanup` com
-`anyio.CancelScope(shield=True)`.
+`anyio.CancelScope(shield=True)` (→ trocado por `asyncio.shield` + re-espera; ver estado).
 
 **Testes que liberam** (`test_chat_agent.py`, cliente falso da Anthropic, sem rede):
 teto de 15 voltas → `partial`; orçamento de entrada estourado → `partial`/`failed`
@@ -277,6 +277,48 @@ entre voltas; 3 min → `failed`; cleanup roda mesmo com `CancelledError` (lease
 chamar; `CHAT_ENABLED=false` → 503 sem chamar; `progress[]` gravado a cada volta;
 `usage` gravado com custo; histórico reenviado só como texto; `title` extraído da 1ª
 resposta.
+
+**Estado em 2026-09-09 — feito** (`backend/app/services/chat/`):
+- `llm_client.py`: `LLMClient` (Protocol) + `AnthropicLLMClient` (`AsyncAnthropic`,
+  `max_retries=2`, timeout abaixo do teto do loop) + `parse_message` independente da SDK
+  (`LLMReply`: texto, `tool_uses`, `stop_reason`, `usage` com `cost_usd` pelos preços de
+  `CHAT_PRICE_*`). Só este módulo importa `anthropic`, e tarde.
+- `tools.py`: as 3 definições (dicts) e a execução. `get_creatives` lê `chat.ads` pelo
+  sandbox com o token (só anúncios do escopo; ids validados `^[0-9]{1,32}$` antes de
+  entrar no SQL); `get_transcripts` resolve nomes pelo sandbox e lê o texto por service
+  role filtrado pelos **donos do escopo** + nomes devolvidos (nunca por id inventado);
+  resultado emoldurado como dado de terceiros. Nunca levanta: tudo vira `ToolOutcome`.
+- `store.py`: `ChatStore` (Protocol) + `SupabaseChatStore` 1:1 com as tabelas/RPCs da
+  150 (sem lógica). `brakes.py`: kill switch 503, cota 429 (perguntas do dia desde a
+  meia-noite de `CHAT_QUOTA_TIMEZONE`, `resets_at`), lease 409 com a mensagem em execução.
+- `agent_loop.py`: `run_message(MessageJob)` — escopo por mensagem → prompt → histórico só
+  texto (`rows_before_current` + `history_messages`: respostas + SQL usado, sem resultado,
+  até `CHAT_HISTORY_MAX_CHARS`, turnos fundidos) → voltas com o breakpoint de cache no
+  último `tool_result` (movido a cada volta) → cleanup blindado. Tetos: 15ª volta e 3
+  falhas seguidas viram **volta final forçada** (`tool_choice: none` + instrução) →
+  `partial`; orçamento de entrada → `partial`/`failed` sem gastar outra chamada;
+  `max_tokens` → `partial`; 3 min → `failed`; `cancel_requested_at` entre voltas →
+  `cancelled`; task cancelada → `cancelled`. Título da 1ª resposta (fallback: a pergunta).
+- **Migration 150 ganhou `chat_claim_lease` / `chat_release_lease`** (a 150 ainda não
+  está em produção, então entrou nela e não numa 151): claim atômico por `ON CONFLICT …
+  WHERE busy_until <= now()`, release só pelo detentor. Teste `150_lease.test.sql` (7
+  checagens; sabotagens "sem WHERE" → L2 e "release sem message_id" → L3 provadas).
+- **Premissa do design derrubada**: `anyio.CancelScope(shield=True)` **não** segura um
+  `task.cancel()` nativo que chegue durante o cleanup (experimento: 2º cancel → nenhum
+  passo roda). Trocado por `_run_shielded` (`asyncio.shield` + re-espera, N cancels).
+  Teste cancela duas vezes; sabotagem (cleanup sem blindagem) derruba só ele.
+- Testes: 45 unitários novos (`test_chat_agent.py`, `test_chat_brakes.py`,
+  `test_chat_tools.py`, dublês em `tests/_chat_fakes.py`) — cada item da lista acima é
+  um teste, e 5 sabotagens do loop (shield, breakpoint, `tool_choice`, cancel, orçamento)
+  derrubam cada uma o seu. Lab após reaplicar a 150: sandbox 27 checagens, lease 7,
+  diferencial 0 divergências, 24 testes Python como `chat_readonly`. Suíte do backend:
+  733 passando.
+- Config nova: `ANTHROPIC_API_KEY`, `CHAT_PRICE_*`, `CHAT_HISTORY_MAX_CHARS`,
+  `CHAT_CREATIVES_MAX_ADS`, `CHAT_TRANSCRIPTS_MAX_ADS`, `CHAT_TRANSCRIPT_MAX_CHARS`,
+  `CHAT_QUOTA_TIMEZONE` (`ENV_TEMPLATE.md` atualizado).
+- Fica para o passo 5: quem chama `run_message` (rota: freios → `insert` da pergunta e da
+  linha `pending` → claim → 202 → `asyncio.create_task`), `SupabaseChatStore` contra o
+  banco real, órfã → `failed` na leitura, regra de rate limit.
 
 ---
 

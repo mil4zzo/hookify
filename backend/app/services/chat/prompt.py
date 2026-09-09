@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.services.chat.scope import ChatScope
+from app.services.chat.tools import TOOL_NAMES
 
 _DICTIONARY_PATH = Path(__file__).with_name("metrics_dictionary.md")
 
@@ -36,7 +37,9 @@ Como você trabalha:
 - Pergunta ambígua: escolha a leitura mais provável, responda, e diga qual escolheu.
 - Quando uma consulta falha, leia a mensagem do Postgres, corrija e tente de novo.
   Depois de 3 falhas seguidas, pare e explique o que tentou.
-- Copy e headline estão em `ads`. Use quando a pergunta for sobre o que o anúncio DIZ.
+- Copy e headline estão em `ads` e na ferramenta get_creatives (até {creatives} anúncios
+  por chamada); transcrições de vídeo só pela ferramenta get_transcripts (até
+  {transcripts} anúncios). Use quando a pergunta for sobre o que o anúncio DIZ.
 - Domínio: tudo sobre os dados dos packs desta conversa, inclusive sugestões de copy,
   headline e criativo a partir do que funcionou. Fora do domínio: assuntos sem relação
   (recuse em uma frase e volte ao assunto) e ações na Meta — você não pausa, não ativa,
@@ -54,6 +57,13 @@ Como você responde:
 """
 
 
+def _rules_text() -> str:
+    from app.core import config
+
+    assert {"run_query", "get_creatives", "get_transcripts"} <= set(TOOL_NAMES)
+    return RULES.format(creatives=config.CHAT_CREATIVES_MAX_ADS, transcripts=config.CHAT_TRANSCRIPTS_MAX_ADS)
+
+
 @lru_cache(maxsize=1)
 def load_dictionary() -> str:
     return _DICTIONARY_PATH.read_text(encoding="utf-8")
@@ -62,7 +72,7 @@ def load_dictionary() -> str:
 def static_blocks() -> list[dict]:
     """Os blocos identicos para todo usuario — o ultimo leva o cache_control."""
     return [
-        {"type": "text", "text": RULES},
+        {"type": "text", "text": _rules_text()},
         {"type": "text", "text": load_dictionary(), "cache_control": {"type": "ephemeral"}},
     ]
 
