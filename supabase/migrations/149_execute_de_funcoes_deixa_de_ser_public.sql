@@ -1,5 +1,5 @@
 -- ===========================================================================
--- 147. EXECUTE das funcoes de public deixa de pertencer a PUBLIC.
+-- 149. EXECUTE das funcoes de public deixa de pertencer a PUBLIC.
 --
 -- O Postgres concede EXECUTE a PUBLIC em toda funcao nova por default. As
 -- migrations do projeto revogaram isso em 16 das 37 funcoes de public (as de
@@ -38,7 +38,7 @@
 --
 -- Rollback: 147_rollback.sql (devolve EXECUTE a PUBLIC nas rotinas e nos
 -- default privileges). Aplicar em producao fora de horario, depois de o teste
--- 147 passar no laboratorio restaurado COM owners e ACLs do dump atual.
+-- 149 passar no laboratorio restaurado COM owners e ACLs do dump atual.
 -- ===========================================================================
 BEGIN;
 
@@ -83,14 +83,14 @@ BEGIN
   SELECT coalesce(array_agg(x), '{}') INTO v_inesperados
   FROM unnest(v_perdidos) x WHERE x <> ALL (v_esperados);
   IF array_length(v_inesperados, 1) > 0 THEN
-    RAISE EXCEPTION '147 abortada: papel do app perderia EXECUTE fora da lista esperada: %',
+    RAISE EXCEPTION '149 abortada: papel do app perderia EXECUTE fora da lista esperada: %',
       array_to_string(v_inesperados, ', ');
   END IF;
   -- Ganho nunca e esperado: revogar de PUBLIC nao pode dar acesso a ninguem.
   IF EXISTS (SELECT 1 FROM _acl_147 a WHERE NOT a.ok AND has_function_privilege(a.rolname, a.fn, 'execute')) THEN
-    RAISE EXCEPTION '147 abortada: um papel do app GANHOU EXECUTE — impossivel, investigar';
+    RAISE EXCEPTION '149 abortada: um papel do app GANHOU EXECUTE — impossivel, investigar';
   END IF;
-  RAISE NOTICE '147: pares perdidos (todos esperados): %', array_to_string(v_perdidos, ', ');
+  RAISE NOTICE '149: pares perdidos (todos esperados): %', array_to_string(v_perdidos, ', ');
 END $$;
 
 -- Prova 2: PUBLIC nao executa mais nada em public.
@@ -104,7 +104,7 @@ BEGIN
   WHERE n.nspname = 'public'
     AND has_function_privilege('public', p.oid, 'execute');
   IF v_abertas IS NOT NULL THEN
-    RAISE EXCEPTION '147 abortada: ainda executavel por PUBLIC: %', v_abertas;
+    RAISE EXCEPTION '149 abortada: ainda executavel por PUBLIC: %', v_abertas;
   END IF;
 END $$;
 
@@ -114,12 +114,12 @@ CREATE FUNCTION public._prova_147() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 DO $$
 BEGIN
   IF has_function_privilege('public', 'public._prova_147()', 'execute') THEN
-    RAISE EXCEPTION '147 abortada: funcao nova ainda nasce executavel por PUBLIC (revoke default nao pegou)';
+    RAISE EXCEPTION '149 abortada: funcao nova ainda nasce executavel por PUBLIC (revoke default nao pegou)';
   END IF;
   IF NOT (has_function_privilege('authenticated', 'public._prova_147()', 'execute')
           AND has_function_privilege('service_role', 'public._prova_147()', 'execute')
           AND has_function_privilege('anon', 'public._prova_147()', 'execute')) THEN
-    RAISE EXCEPTION '147 abortada: funcao nova perdeu o default dos papeis do app';
+    RAISE EXCEPTION '149 abortada: funcao nova perdeu o default dos papeis do app';
   END IF;
 END $$;
 DROP FUNCTION public._prova_147();

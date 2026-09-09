@@ -30,7 +30,7 @@ refresh, `default_pool_size` (dashboard), modelo/preço.
 
 ---
 
-## Passo 1 — Migration 147: fechar `public` a PUBLIC (1 dia, vale por si)
+## Passo 1 — Migration 149: fechar `public` a PUBLIC (1 dia, vale por si)
 
 **Entregável**: `supabase/migrations/147_revoke_public.sql`
 ```sql
@@ -69,15 +69,15 @@ deploy sem erro 42501 no Sentry.
 **Estado em 2026-09-08 — lab verde, produção pendente.**
 - Lab refeito do dump de produção do dia **com owners e ACLs** (o roteiro do
   `tests/README.md` usava `--no-owner --no-acl`, o que tornaria qualquer teste de
-  privilégio inútil). Paridade provada: 148 pares (função × papel) de
+  privilégio inútil). Paridade provada: 150 pares (função × papel) de
   `has_function_privilege` idênticos a produção; contagens, constraints, índices,
   triggers e policies iguais.
 - Migration `147_execute_de_funcoes_deixa_de_ser_public.sql` + `147_rollback.sql` +
   `tests/147_execute_nao_e_public.test.sql` (14 asserções). Sequência executada:
   sabotagem antes (falha em A0) → aplicar (COMMIT, 6 pares perdidos, todos os
-  esperados) → teste OK → rollback (estado volta a ser idêntico a produção, 148 pares)
+  esperados) → teste OK → rollback (estado volta a ser idêntico a produção, 150 pares)
   → teste falha de novo → reaplicar OK → aplicar por cima: idempotente.
-- Regressão: 128 (32), 140 (17), 144 (12), 146 (5) OK. **134 e 142 já estavam quebrados antes da 147**:
+- Regressão: 128 (32), 140 (17), 144 (12), 146 (5) OK. **134 e 142 já estavam quebrados antes da 149**:
   chamam `fetch_entity_performance_v133` e `fetch_manager_performance_base_v140`,
   apagadas pela 145 — dívida de teste, não regressão (registrar, arrumar à parte).
 - O que o lab ensinou e mudou a migration: (1) `ALTER DEFAULT PRIVILEGES … IN SCHEMA`
@@ -91,12 +91,12 @@ deploy sem erro 42501 no Sentry.
   aceita exatamente esses e aborta em qualquer outro.
 - USAGE no schema `public` **fica** com PUBLIC (11 papéis internos do Supabase
   dependem dele; sem grant em objeto, só expõe nomes).
-- Próximo: aplicar em produção fora de horário (`psql "$DB_URL" -f …147…`), com
+- Próximo: aplicar em produção fora de horário (`psql "$DB_URL" -f …149…`), com
   `147_rollback.sql` à mão; depois `chore(schema)` regenerando `schema.sql`.
 
 ---
 
-## Passo 2 — Migration 148: schema `chat` (2–3 dias, a peça de risco)
+## Passo 2 — Migration 150: schema `chat` (2–3 dias, a peça de risco)
 
 **Entregável**: `supabase/migrations/148_chat_schema.sql`, na ordem:
 1. Papel `chat_readonly` LOGIN **sem senha** (bloco `DO … IF NOT EXISTS`), `NOBYPASSRLS
@@ -147,7 +147,7 @@ deploy sem erro 42501 no Sentry.
 conexão de teste via pooler como `chat_readonly.<ref>` devolve `select 1`; `schema.sql`
 regenerado.
 
-**Estado em 2026-09-08 — lab verde, produção pendente (depende da 147 em produção).**
+**Estado em 2026-09-08 — lab verde, produção pendente (depende da 149 em produção).**
 - `148_chat_schema.sql` + `148_rollback.sql` aplicados/desfeitos/reaplicados no lab
   (rollback provado: o diferencial volta a passar depois de rollback + reaplicação).
 - **Sandbox** (`tests/148_sandbox.test.sql`, rodado **como `chat_readonly`**): 25
@@ -177,7 +177,7 @@ regenerado.
   `round()` do Postgres arredonda meio para cima e o do Python é bancário — p50/p75
   no dicionário são `round()` em SQL; (4) a senha do papel no lab é `lab_chat`
   (só lab; em produção entra via `psql -v pw=…`).
-- Próximo: 147 e 148 em produção (nessa ordem, fora de horário), senha do papel,
+- Próximo: 149 e 150 em produção (nessa ordem, fora de horário), senha do papel,
   `select 1` via pooler como `chat_readonly.<ref>`, `chore(schema)`.
 
 ---
@@ -277,8 +277,8 @@ Mobile, sugestões de pergunta, `manager_ranking`, gerador do dicionário, renom
 arquivar, contexto de tela, mídia, MCP externo, Python.
 
 ## Rollback por passo
-- 147: `147_rollback.sql` (grants de volta).
-- 148: `drop schema chat cascade; drop role chat_readonly; drop table chat_*` — nada do
+- 149: `147_rollback.sql` (grants de volta).
+- 150: `drop schema chat cascade; drop role chat_readonly; drop table chat_*` — nada do
   app depende delas até o passo 5.
 - 3–6: código atrás de `CHAT_ENABLED=false` (503) e ícone escondido por flag
   `NEXT_PUBLIC_CHAT_ENABLED`; desligar não exige deploy de banco.

@@ -1,4 +1,4 @@
--- Teste da 147: nenhuma rotina de public e executavel por um papel sem GRANT,
+-- Teste da 149: nenhuma rotina de public e executavel por um papel sem GRANT,
 -- e os papeis do app continuam executando exatamente o que executavam.
 --
 -- Pre-requisito: laboratorio restaurado COM owners e ACLs do dump atual
@@ -6,7 +6,7 @@
 -- Rodar como superusuario do lab (hookify_lab); o teste troca de papel por dentro.
 --
 -- Sabotagens que TEM de fazer este teste falhar:
---   1. Rodar ANTES de aplicar a 147                          -> falha em A1
+--   1. Rodar ANTES de aplicar a 149                          -> falha em A1
 --   2. Aplicar 147_rollback.sql                              -> falha em A1 e D1
 --   3. Tirar o ALTER DEFAULT PRIVILEGES da migration         -> falha em C1
 \set ON_ERROR_STOP on
@@ -41,7 +41,7 @@ SET ROLE lab_probe_147;
 
 -- A RPC do Manager e testada por has_function_privilege (A0), nao por chamada:
 -- o "Forbidden" dela tambem usa 42501, e mascararia a diferenca. A chamada de
--- verdade (A1) usa purge_pack_action_log, que nao se auto-verifica: antes da 147
+-- verdade (A1) usa purge_pack_action_log, que nao se auto-verifica: antes da 149
 -- o papel sem grant a executa; depois, 42501.
 CREATE TEMP TABLE t_a AS SELECT 'nao rodou'::text AS rpc, 'nao rodou'::text AS tabela, 'nao rodou'::text AS acesso;
 DO $$

@@ -82,7 +82,7 @@ Sabotagens provadas em 2026-09-03 (o teste TEM de falhar com cada uma):
   (a função da 128 nem roda: `EXCEPT` com número de colunas diferente da `derive_row` nova);
 - `fetch_manager_performance_base_v140` com `max(v.value::bigint)` em vez de `sum(...)` no `custom_by_group` → falha em D1.
 
-## Migrations 147 e 148 (privilegios e sandbox do Chat Analista)
+## Migrations 149 e 150 (privilegios e sandbox do Chat Analista)
 
 Testes de **privilegio** so valem num lab restaurado **com owners e ACLs** — o roteiro
 acima usa `--no-owner --no-acl`, o que deixa tudo da `hookify_lab` sem GRANT nenhum.
@@ -102,16 +102,16 @@ pg_restore -d hookify_lab --section=post-data hookify.dump
 # auth.users e recrie as 6 constraints (schema.sql, "REFERENCES auth.users").
 ```
 
-Paridade com producao: compare `has_function_privilege` par a par (148 pares em
+Paridade com producao: compare `has_function_privilege` par a par (150 pares em
 2026-09-08), nao o md5 de `proacl` — a ordem das entradas muda com re-grant.
 
 ```bash
-# 147 — aplicar como postgres (e como o psql de producao roda), depois o teste
+# 149 — aplicar como postgres (e como o psql de producao roda), depois o teste
 (echo "SET ROLE postgres;"; cat supabase/migrations/147_execute_de_funcoes_deixa_de_ser_public.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
 psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/147_execute_nao_e_public.test.sql   # OK: 14 assercoes
-# sabotagens: rodar ANTES da 147 (falha A0); aplicar 147_rollback.sql (falha A0)
+# sabotagens: rodar ANTES da 149 (falha A0); aplicar 147_rollback.sql (falha A0)
 
-# 148 — aplicar, dar senha de lab ao papel, abrir um escopo e testar COMO chat_readonly
+# 150 — aplicar, dar senha de lab ao papel, abrir um escopo e testar COMO chat_readonly
 (echo "SET ROLE postgres;"; cat supabase/migrations/148_chat_schema.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
 psql -d hookify_lab -c "alter role chat_readonly password 'lab_chat'"
 TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope('[{\"pack_id\":\"<pack>\",\"owner_id\":\"<dono>\"}]', <conv_key_id>, <mql_cut>, '<ini>', '<fim>', 900)")

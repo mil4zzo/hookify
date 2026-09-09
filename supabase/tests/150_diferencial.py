@@ -1,4 +1,4 @@
-"""Diferencial da 148: as views de `chat` dao o MESMO numero que a RPC do Manager.
+"""Diferencial da 150: as views de `chat` dao o MESMO numero que a RPC do Manager.
 
 Para cada cenario (pack proprio maior; pack compartilhado lido pelo convidado):
   * RPC  : fetch_manager_performance_base_v145(group_by=ad_id, o pack, a cerca
@@ -16,7 +16,7 @@ Convencao unica aceita: razao sem denominador e 0 na RPC e NULL na view.
 
 Uso (laboratorio; recusa URL do Supabase):
   python supabase/tests/148_diferencial.py
-Exige: 148 aplicada no lab; `alter role chat_readonly password 'lab_chat'`.
+Exige: 150 aplicada no lab; `alter role chat_readonly password 'lab_chat'`.
 """
 from __future__ import annotations
 

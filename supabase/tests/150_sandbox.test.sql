@@ -1,4 +1,4 @@
--- Teste de sabotagem do sandbox da 148. RODAR CONECTADO COMO chat_readonly
+-- Teste de sabotagem do sandbox da 150. RODAR CONECTADO COMO chat_readonly
 -- (nunca como superusuario: superusuario passa por qualquer buraco e nao prova nada):
 --
 --   TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope(...)")   # como hookify_lab
@@ -201,4 +201,4 @@ BEGIN
   RAISE NOTICE 'OK S11-S12 papel sem membership, sem atributos, read-only';
 END $$;
 
-DO $$ BEGIN RAISE NOTICE 'OK: sandbox 148 — 25 checagens'; END $$;
+DO $$ BEGIN RAISE NOTICE 'OK: sandbox 150 — 25 checagens'; END $$;

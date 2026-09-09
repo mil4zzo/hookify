@@ -1,8 +1,8 @@
 -- ===========================================================================
--- 148. Schema `chat`: o sandbox de SQL do Chat Analista.
+-- 150. Schema `chat`: o sandbox de SQL do Chat Analista.
 --
 -- Spec: documentation/chat-analista-design.md (6.2, 6.5) e o passo 2 de
--- documentation/chat-analista-implementacao.md. Pre-requisito: 147 aplicada
+-- documentation/chat-analista-implementacao.md. Pre-requisito: 149 aplicada
 -- (sem ela, todo papel novo executa a RPC do Manager com user_id alheio).
 --
 -- O que entra, na ordem:
@@ -347,20 +347,20 @@ REVOKE ALL ON public.chat_conversations, public.chat_messages, public.chat_user_
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_auth_members WHERE member = 'chat_readonly'::regrole) THEN
-    RAISE EXCEPTION '148 abortada: chat_readonly e membro de outro papel';
+    RAISE EXCEPTION '150 abortada: chat_readonly e membro de outro papel';
   END IF;
   IF has_function_privilege('public', 'chat.scope()', 'execute')
      OR has_function_privilege('public', 'public.chat_open_scope(jsonb,integer,numeric,date,date,integer)', 'execute')
      OR has_function_privilege('public', 'public.chat_close_scope(uuid)', 'execute') THEN
-    RAISE EXCEPTION '148 abortada: funcao do chat executavel por PUBLIC';
+    RAISE EXCEPTION '150 abortada: funcao do chat executavel por PUBLIC';
   END IF;
   IF has_table_privilege('chat_readonly', 'chat.query_scopes', 'select')
      OR has_table_privilege('chat_readonly', 'public.ad_performance_daily', 'select')
      OR has_table_privilege('chat_readonly', 'public.chat_messages', 'select') THEN
-    RAISE EXCEPTION '148 abortada: chat_readonly le tabela que nao devia';
+    RAISE EXCEPTION '150 abortada: chat_readonly le tabela que nao devia';
   END IF;
   IF NOT has_table_privilege('chat_readonly', 'chat.ad_daily', 'select') THEN
-    RAISE EXCEPTION '148 abortada: chat_readonly nao le chat.ad_daily';
+    RAISE EXCEPTION '150 abortada: chat_readonly nao le chat.ad_daily';
   END IF;
 END $$;
 

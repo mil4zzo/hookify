@@ -1,4 +1,4 @@
--- Rollback da 148: remove tudo que ela criou. Nada do app depende disto ate o
+-- Rollback da 150: remove tudo que ela criou. Nada do app depende disto ate o
 -- passo 5 do plano do Chat Analista; conversas gravadas (se houver) sao perdidas.
 BEGIN;
 DO $$

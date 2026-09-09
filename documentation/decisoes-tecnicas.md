@@ -4384,7 +4384,7 @@ sem sinal); vocabulário paritário com a tela ("sem dado", "indisponível" com 
 topbar); custo como produto (~R$800/usuário/mês a 10 msg/dia com Opus) registrado como
 fato aberto, não decidido.
 
-**Migration 147 no laboratório (mesmo dia).** Quatro coisas que o lab pegou e a leitura
+**Migration 149 no laboratório (mesmo dia).** Quatro coisas que o lab pegou e a leitura
 do dump não pegaria: (1) `ALTER DEFAULT PRIVILEGES … IN SCHEMA public REVOKE … FROM
 PUBLIC` não tira nada — privilégio default por schema é somado ao global; o projeto já
 tinha esse revoke por schema e toda função nova continuava nascendo com PUBLIC. Só o
@@ -4393,11 +4393,11 @@ criando uma função e conferindo. (2) O `Forbidden` das RPCs usa errcode 42501,
 "papel sem grant recebe 42501" não distingue nada. (3) Um rollback ingênuo (`GRANT … ON
 ALL ROUTINES TO PUBLIC`) abre 16 funções que já eram fechadas; o rollback certo lista as
 21 que tinham PUBLIC. (4) O lab só serve para privilégio se restaurado com owners e ACLs
-— e a paridade se mede por `has_function_privilege` par a par (148 pares), não por md5
+— e a paridade se mede por `has_function_privilege` par a par (150 pares), não por md5
 do `proacl`, cuja ordem muda com re-grant. Regressão: 134 e 142 já estavam quebrados
 antes (apontam para RPCs apagadas pela 145).
 
-**Migration 148 no laboratório (mesmo dia).** O sandbox provado como `chat_readonly`
+**Migration 150 no laboratório (mesmo dia).** O sandbox provado como `chat_readonly`
 (25 checagens, 3 sabotagens) e o diferencial views × RPC v145 com 0 divergências em
 10.744 anúncios × 23 métricas (pack próprio e compartilhado). Duas correções ao design
 que só a leitura da RPC real deu: desde a 145 a RPC **não deduplica** (cada pack tem a
@@ -4410,7 +4410,7 @@ meio-para-cima — o diferencial acusou 27 "divergências" de p50/p75 que eram d
 comparador. Performance: 77 mil linhas somadas por anúncio em 46–65 ms (teto 2 s).
 
 Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
-que a 147 ensinou).
+que a 149 ensinou).
 
 ## O pré-filtro que escondia o conflito (migration 146) — 2026-09-08
 
