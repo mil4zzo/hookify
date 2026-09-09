@@ -230,6 +230,35 @@ regenerado.
   `asyncio.run` por chamada precisa criar e fechar o pool no mesmo loop; worktree novo
   não tem `backend/.env` (gitignored) e um teste antigo depende dele.
 
+**Revisão de código do branch (2026-09-09, 8 buscadores, `high`) — o que mudou:**
+- **Furo real**: `chat_open_scope`/`chat_close_scope` em `public` eram executáveis por
+  `anon` e `authenticated` (default privileges do Supabase); a prova da migration olhava
+  só o pseudo-papel `public`. Confirmado no lab; revogado e a prova passou a checar os
+  três papéis **e** um inventário positivo (o papel alcança exatamente 4 views + 2
+  funções em `public`+`chat` — que também prova que a 149 foi aplicada antes).
+- **Fronteira de confiança**: `chat_open_scope(ator, packs, evento)` deriva tudo no
+  banco; `scope.py` só traduz o jsonb. Cinco idas ao PostgREST viraram uma; a terceira
+  cópia da regra de MQL em Python sumiu. Conflito de packs (`detect_pack_conflicts`) na
+  criação da conversa.
+- **Performance**: `chat.ads` partia de `public.ads` inteira (seq scan de 60 k anúncios
+  de todos os usuários); agora parte do escopo e cai no índice — 15 ms. `chat.scope()`
+  ganhou `ROWS 5 COST 10`; leads/MQL em uma lateral em vez de 3 subplans.
+- **`.dockerignore` excluía `*.md`**: o dicionário não entraria na imagem (500 só em
+  produção). Exceção + teste.
+- **Sandbox**: `pool.acquire` esgotado era reportado como timeout de consulta (o modelo
+  reescreveria uma consulta que não rodou) → `BUSY` próprio; `get_pool` dentro do try;
+  `select …; -- comentário` aceito; um backstop de cliente só.
+- **Hook**: `--diff-filter=A` não vê `git mv` — exatamente a correção de uma colisão;
+  `--no-renames` + `core.quotePath=false`; provado com um branch temporário.
+- **Teste S10 mentia**: sessões do mesmo papel são visíveis em `pg_stat_activity`
+  (residual aceito no design); o teste passou a checar o invariante honesto.
+- Rejeitados com verificação: `drill` "não existe" (o Manager lê `?drill=a:<nome>`),
+  referências 147/148 (leitura anterior à renumeração), cursor server-side para bytes,
+  `git fetch` no pre-commit.
+- Lição de processo: um `git reset --hard` num teste de hook apagou as correções
+  não commitadas — refeitas a partir dos scripts de patch. Teste de hook roda em
+  worktree descartável (`git worktree add --detach`), nunca na árvore de trabalho.
+
 ---
 
 ## Passo 4 — Backend: agente e freios (2 dias)

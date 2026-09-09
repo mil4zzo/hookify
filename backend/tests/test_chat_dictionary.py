@@ -41,6 +41,13 @@ class TestDictionaryMatchesRegistry(unittest.TestCase):
             f"faltam no .md: {sorted(expected - got)}; sobram no .md: {sorted(got - expected)}",
         )
 
+    def test_dictionary_is_not_dockerignored(self) -> None:
+        """backend/.dockerignore exclui *.md; sem a excecao o prompt quebra so em
+        producao (FileNotFoundError na imagem) e nenhum teste local ve."""
+        rules = (ROOT / "backend" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("!app/services/chat/metrics_dictionary.md", [r.strip() for r in rules])
+        self.assertTrue(MD.exists())
+
     def test_every_metric_has_a_sum_formula(self) -> None:
         for key, body in _dictionary_sections().items():
             self.assertIn("Fórmula:", body, f"{key}: sem Fórmula")

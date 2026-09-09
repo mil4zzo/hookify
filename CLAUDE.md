@@ -178,7 +178,8 @@ git for-each-ref --format='%(refname:short)' refs/heads refs/remotes |
 O pre-commit roda `supabase/check_migration_numbers.sh` e recusa o commit quando o
 número já pertence a outra migration (em qualquer branch ou no próprio commit).
 `NNN_rollback.sql` e `NNN_x.template.sql` acompanham a migration `NNN` e não contam
-como número novo.
+como número novo. Limite: ele lê os branches locais e os remotos **já buscados** — dê um
+`git fetch` antes de numerar quando houver trabalho em outra máquina.
 
 **Worktree novo:** `frontend/.husky/_` e `frontend/node_modules` são gerados pelo
 `npm install` e não vão para o git — sem eles o git não acha hook nenhum e os checks

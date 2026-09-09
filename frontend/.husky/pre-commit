@@ -7,7 +7,7 @@ sh supabase/check_migration_numbers.sh
 # node_modules DESTE worktree (o `_` do husky e o node_modules sao gerados pelo
 # npm install e nao vao para o git — num worktree novo eles nao existem, e sem
 # eles o git nao acha hook nenhum).
-if git diff --cached --name-only | grep '^frontend/' | grep -qv '^frontend/\.husky/'; then
+if git -c core.quotePath=false diff --cached --name-only | grep '^frontend/' | grep -qv '^frontend/\.husky/'; then
   if [ ! -d frontend/node_modules ]; then
     echo "ERRO: ha arquivos de frontend/ neste commit e frontend/node_modules nao existe."
     echo "      Rode 'npm install' em frontend/ neste worktree — sem isso o"

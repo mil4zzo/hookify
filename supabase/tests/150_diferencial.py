@@ -92,9 +92,20 @@ def run_scenario(sc) -> int:
     print(f"\n== {sc['label']}: {sc['name']} ({sc['ds']}..{sc['de']}, evento={sc['event']})")
     ev = sc["event"] or ""
     key = ev if (ev.startswith("conversion:") or ev.startswith("action:") or ev == "") else f"conversion:{ev}"
-    conv_key_id = q(SUPER, f"select coalesce((select id from public.conversion_keys where key='{key}')::text,'')") or None
-    mql_cut = q(SUPER, f"select coalesce(public.resolve_pack_mql_leadscore_min('{sc['actor']}'::uuid, array['{sc['pack_id']}']::uuid[])::text,'')") or None
-    print(f"   conv_key_id={conv_key_id} mql_cut={mql_cut}")
+    # O escopo e resolvido PELO BANCO (chat_open_scope: acesso, dono, evento, corte,
+    # cerca); o diferencial usa o que a RPC devolveu — e confere evento e corte
+    # contra as fontes que a RPC do Manager usa.
+    opened = qj(SUPER, f"""select public.chat_open_scope('{sc['actor']}'::uuid, array['{sc['pack_id']}']::uuid[],
+        {('null' if not ev else "'" + ev.replace("'", "''") + "'")}, 600)""")
+    token = opened["token"]
+    conv_key_id = None if opened["conv_key_id"] is None else str(opened["conv_key_id"])
+    mql_cut = None if opened["mql_cut"] is None else str(opened["mql_cut"])
+    exp_key_id = q(SUPER, f"select coalesce((select id from public.conversion_keys where key='{key}')::text,'')") or None
+    exp_mql = q(SUPER, f"select coalesce(public.resolve_pack_mql_leadscore_min('{sc['actor']}'::uuid, array['{sc['pack_id']}']::uuid[])::text,'')") or None
+    assert conv_key_id == exp_key_id, f"conv_key_id da RPC {conv_key_id} != esperado {exp_key_id}"
+    assert (None if mql_cut is None else float(mql_cut)) == (None if exp_mql is None else float(exp_mql)), f"mql_cut {mql_cut} != {exp_mql}"
+    assert opened["packs"][0]["owner_id"] == sc["owner"], "dono resolvido pelo banco difere"
+    print(f"   conv_key_id={conv_key_id} mql_cut={mql_cut} (resolvidos por chat_open_scope, conferidos)")
 
     claims = json.dumps({"sub": sc["actor"], "role": "authenticated"})
     rpc = qj(SUPER, f"""
@@ -105,9 +116,6 @@ def run_scenario(sc) -> int:
     rpc_rows = {r["ad_id"]: r for r in rpc["data"]}
     print(f"   RPC: {len(rpc_rows)} anuncios; total spend={rpc['header_aggregates']['sums']['spend']}")
 
-    token = q(SUPER, f"""
-      select public.chat_open_scope(jsonb_build_array(jsonb_build_object('pack_id','{sc['pack_id']}','owner_id','{sc['owner']}')),
-        {conv_key_id or 'null'}, {mql_cut or 'null'}, '{sc['ds']}'::date, '{sc['de']}'::date, 600)""")
     view = qj(CHAT, f"""
       select jsonb_agg(t) from (
         select ad_id, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
@@ -184,8 +192,7 @@ def run_scenario(sc) -> int:
       from (select jsonb_array_elements(public.fetch_manager_performance_base_v145('{sc['actor']}'::uuid, '{sc['ds']}'::date, '{sc['de']}'::date,
         'ad_name', array['{sc['pack_id']}']::uuid[], null, null, null, null, null, false, false, 10000, 0, 'spend', null, false)->'data') d) x""",
       pre=[f"set \"request.jwt.claims\" to '{claims}'"]) or []
-    token = q(SUPER, f"""select public.chat_open_scope(jsonb_build_array(jsonb_build_object('pack_id','{sc['pack_id']}','owner_id','{sc['owner']}')),
-        null, null, '{sc['ds']}'::date, '{sc['de']}'::date, 600)""")
+    token = qj(SUPER, f"select public.chat_open_scope('{sc['actor']}'::uuid, array['{sc['pack_id']}']::uuid[], null, 600)")["token"]
     ads = qj(CHAT, f"""select jsonb_object_agg(anuncio, jsonb_build_object('mt', tipo_midia, 'tr', tem_transcricao))
       from (select distinct on (anuncio) anuncio, tipo_midia, tem_transcricao from chat.ads) a""",
       pre=[f"set app.chat_scope_token to '{token}'"]) or {}

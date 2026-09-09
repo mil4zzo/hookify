@@ -25,10 +25,26 @@ class TestWrapper(unittest.TestCase):
         w = build_wrapper("select 1; drop table x")
         self.assertIn("select 1; drop table x", w)
 
-    def test_newline_guard_against_trailing_line_comment(self) -> None:
+    def test_trailing_line_comment_is_stripped(self) -> None:
+        # comentario no FIM do texto sai (o modelo faz isso); a quebra de linha antes
+        # do fechamento continua la para qualquer '--' que sobreviva
         w = build_wrapper("select 1 -- comentario")
-        # o fechamento fica na linha seguinte: o '--' nao engole o ') q'
-        self.assertTrue(w.endswith("-- comentario\n) q limit 501) t"))
+        self.assertTrue(w.endswith("\nselect 1\n) q limit 501) t"), w)
+
+    def test_trailing_comment_after_semicolon(self) -> None:
+        # a forma mais comum do modelo: `select ...; -- top gastos`
+        w = build_wrapper("select 1; -- top gastos")
+        self.assertIn("\nselect 1\n) q limit 501) t", w)
+        self.assertNotIn(";", w)
+        self.assertNotIn("top gastos", w)
+
+    def test_comment_then_semicolon_then_comment(self) -> None:
+        w = build_wrapper("select 1 -- a\n; -- b")
+        self.assertTrue(w.endswith("\nselect 1\n) q limit 501) t"), w)
+
+    def test_inner_line_comment_kept(self) -> None:
+        w = build_wrapper("select 1 -- a\nfrom ad_daily")
+        self.assertIn("select 1 -- a\nfrom ad_daily", w)
 
     def test_empty_sql_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -79,6 +95,43 @@ class TestRunQueryWithoutDatabase(unittest.TestCase):
     def test_empty_sql_is_an_error_result(self) -> None:
         res = asyncio.run(sandbox.run_query("", "t"))
         self.assertEqual(res.sqlstate, "EMPTY")
+
+    def test_pool_creation_failure_is_unavailable_not_exception(self) -> None:
+        """asyncpg ausente na imagem, pooler recusando: tool_result, nao traceback."""
+        from unittest import mock
+
+        async def _boom():
+            raise ImportError("No module named asyncpg")
+
+        with mock.patch.object(sandbox, "get_pool", _boom):
+            res = asyncio.run(sandbox.run_query("select 1", "t"))
+        self.assertFalse(res.ok)
+        self.assertEqual(res.sqlstate, "UNAVAILABLE")
+
+    def test_pool_busy_is_reported_as_busy_not_timeout(self) -> None:
+        """Esperar pela unica conexao e capacidade: o modelo nao pode reescrever a
+        consulta (ela nao rodou) nem ler 'passou do limite de 12 s'."""
+        from unittest import mock
+
+        class _Acquire:
+            async def __aenter__(self):
+                raise asyncio.TimeoutError()
+
+            async def __aexit__(self, *a):
+                return False
+
+        class _Pool:
+            def acquire(self, timeout=None):
+                return _Acquire()
+
+        async def _pool():
+            return _Pool()
+
+        with mock.patch.object(sandbox, "get_pool", _pool):
+            res = asyncio.run(sandbox.run_query("select 1", "t"))
+        self.assertEqual(res.sqlstate, "BUSY")
+        self.assertIn("NAO rodou", res.error)
+        self.assertNotIn("limite", res.error)
 
 
 LAB = os.environ.get("CHAT_DATABASE_URL", "")

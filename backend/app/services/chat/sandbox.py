@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -52,15 +53,18 @@ class SandboxUnavailable(RuntimeError):
 @dataclass
 class QueryResult:
     rows: list[dict]
-    truncated: bool
     truncated_reason: Optional[str]     # 'rows' | 'bytes' | None
     duration_ms: int
     error: Optional[str] = None         # mensagem legivel pelo modelo (e pelo usuario)
-    sqlstate: Optional[str] = None
+    sqlstate: Optional[str] = None      # do Postgres, ou um dos nossos: EMPTY | UNAVAILABLE | BUSY
 
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def truncated(self) -> bool:
+        return self.truncated_reason is not None
 
     def as_tool_payload(self) -> dict:
         """O que volta para o modelo como tool_result."""
@@ -77,17 +81,28 @@ class QueryResult:
         return payload
 
 
+# comentario de linha no FIM do texto (sem quebra de linha depois dele)
+_TRAILING_LINE_COMMENT = re.compile(r"--[^\n]*\Z")
+
+
 def build_wrapper(sql: str, max_rows: int = config.CHAT_SANDBOX_MAX_ROWS) -> str:
     """Embute o SQL do modelo como subquery.
 
-    Um ';' no FIM e inofensivo e comum (o modelo termina a frase) — sai. Um ';'
-    no MEIO continua dentro da subquery e vira erro de sintaxe, que e o que deve
-    ser: a gramatica, nao uma blocklist, e o que impede DDL/DML. A quebra de
-    linha antes do fechamento impede que um '--' no fim do SQL engula o ') q'.
+    Um ';' no FIM e inofensivo e comum (o modelo termina a frase) — sai, assim
+    como um comentario '-- ...' de fim de texto (`select ...; -- top gastos`).
+    Um ';' no MEIO continua dentro da subquery e vira erro de sintaxe, que e o
+    que deve ser: a gramatica, nao uma blocklist, e o que impede DDL/DML. A
+    quebra de linha antes do fechamento impede que um '--' remanescente engula
+    o ') q'.
     """
     body = (sql or "").strip()
-    while body.endswith(";"):
-        body = body[:-1].rstrip()
+    while True:
+        before = body
+        body = _TRAILING_LINE_COMMENT.sub("", body).rstrip()
+        while body.endswith(";"):
+            body = body[:-1].rstrip()
+        if body == before:
+            break
     if not body:
         raise ValueError("SQL vazio")
     return (
@@ -133,7 +148,6 @@ async def get_pool():
                 min_size=0,
                 max_size=config.CHAT_SANDBOX_POOL_SIZE,
                 statement_cache_size=0,
-                command_timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S,
             )
             logger.info("[chat] pool do sandbox criado (max_size=%s)", config.CHAT_SANDBOX_POOL_SIZE)
     return _pool
@@ -151,6 +165,10 @@ _TIMEOUT_MSG = (
     "A consulta passou do limite de {s} s e foi cancelada. Filtre mais (menos dias, "
     "menos anuncios) ou agregue no banco em vez de listar linhas."
 )
+_BUSY_MSG = (
+    "O sandbox esta ocupado com outra consulta (uma conexao por processo). Esta consulta "
+    "NAO rodou — nao a reescreva; tente de novo em alguns segundos."
+)
 
 
 async def run_query(sql: str, token: str) -> QueryResult:
@@ -160,32 +178,52 @@ async def run_query(sql: str, token: str) -> QueryResult:
     def _ms() -> int:
         return int((time.perf_counter() - t0) * 1000)
 
+    def _fail(error: str, sqlstate: str) -> QueryResult:
+        return QueryResult([], None, _ms(), error=error, sqlstate=sqlstate)
+
     try:
         wrapper = build_wrapper(sql)
     except ValueError as exc:
-        return QueryResult([], False, None, _ms(), error=str(exc), sqlstate="EMPTY")
+        return _fail(str(exc), "EMPTY")
 
+    # Tudo que pode dar errado ANTES de a consulta existir (sem URL, asyncpg
+    # ausente na imagem, pooler recusando a conexao) e "sandbox indisponivel",
+    # nunca uma excecao: o loop do agente le um tool_result, nao um traceback.
     try:
         pool = await get_pool()
     except SandboxUnavailable as exc:
-        return QueryResult([], False, None, _ms(), error=str(exc), sqlstate="UNAVAILABLE")
+        return _fail(str(exc), "UNAVAILABLE")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[chat] pool do sandbox indisponivel")
+        return _fail(f"Sandbox indisponivel: {type(exc).__name__}", "UNAVAILABLE")
 
     import asyncpg
 
+    # Esperar pela UNICA conexao do processo e capacidade, nao custo da consulta:
+    # o modelo precisa saber que a consulta nao rodou (senao reescreve o que
+    # estava certo e queima as 3 tentativas).
     try:
-        async with pool.acquire(timeout=15) as conn:
-            async with conn.transaction(readonly=True):
-                await conn.execute(
-                    f"SET LOCAL statement_timeout = '{int(config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S)}s'"
-                )
-                await conn.fetchval("select set_config('app.chat_scope_token', $1, true)", str(token))
-                raw = await asyncio.wait_for(
-                    conn.fetchval(wrapper), timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S
-                )
+        conn_ctx = pool.acquire(timeout=15)
+        conn = await conn_ctx.__aenter__()
+    except (asyncio.TimeoutError, TimeoutError):
+        return _fail(_BUSY_MSG, "BUSY")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[chat] falha ao pegar conexao do sandbox")
+        return _fail(f"Sandbox indisponivel: {type(exc).__name__}", "UNAVAILABLE")
+
+    try:
+        async with conn.transaction(readonly=True):
+            # statement PROPRIO, anterior ao do modelo: e o teto de CUSTO no
+            # servidor. O ALTER ROLE de 10 s e a rede de seguranca por baixo.
+            await conn.execute(
+                f"SET LOCAL statement_timeout = '{int(config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S)}s'"
+            )
+            await conn.fetchval("select set_config('app.chat_scope_token', $1, true)", str(token))
+            # Um unico backstop no cliente (cancela no servidor se o pooler engolir
+            # o timeout); o asyncpg ja levanta TimeoutError por si.
+            raw = await conn.fetchval(wrapper, timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S)
     except asyncpg.QueryCanceledError:
-        return QueryResult([], False, None, _ms(),
-                           error=_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S),
-                           sqlstate="57014")
+        return _fail(_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S), "57014")
     except asyncpg.PostgresError as exc:
         # A mensagem do Postgres e o que o modelo precisa para corrigir a consulta
         # (coluna inexistente, tipo errado). detail/hint quando existem.
@@ -194,18 +232,16 @@ async def run_query(sql: str, token: str) -> QueryResult:
             v = getattr(exc, attr, None)
             if v:
                 parts.append(v)
-        return QueryResult([], False, None, _ms(), error=" — ".join(parts),
-                           sqlstate=getattr(exc, "sqlstate", None) or "XX000")
+        return _fail(" — ".join(parts), getattr(exc, "sqlstate", None) or "XX000")
     except (asyncio.TimeoutError, TimeoutError):
-        return QueryResult([], False, None, _ms(),
-                           error=_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S),
-                           sqlstate="57014")
+        return _fail(_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S), "57014")
     except Exception as exc:  # noqa: BLE001 — o loop do agente nunca pode cair por causa do sandbox
         logger.exception("[chat] falha inesperada no sandbox")
-        return QueryResult([], False, None, _ms(),
-                           error=f"Falha no sandbox: {type(exc).__name__}", sqlstate="XX000")
+        return _fail(f"Falha no sandbox: {type(exc).__name__}", "XX000")
+    finally:
+        await conn_ctx.__aexit__(None, None, None)
 
     rows_any = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or [])
     rows = [r for r in rows_any if isinstance(r, dict)]
     kept, reason = cap_rows(rows, config.CHAT_SANDBOX_MAX_ROWS, config.CHAT_SANDBOX_MAX_BYTES)
-    return QueryResult(kept, reason is not None, reason, _ms())
+    return QueryResult(kept, reason, _ms())

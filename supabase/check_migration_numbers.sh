@@ -14,10 +14,14 @@
 # Duas migrations sao a MESMA quando o texto entre o numero e o primeiro ponto
 # e igual; diferentes => colisao.
 #
+# --no-renames: um `git mv 147_x 149_x` (a correcao de uma colisao) e R, nao A,
+# para o git — sem isto o hook nao veria exatamente o commit que o motivou.
+# Limite conhecido: le refs locais e remotos JA BUSCADOS; nao faz fetch no commit.
+#
 # Rodar a mao:  sh supabase/check_migration_numbers.sh
 set -e
 
-novos=$(git diff --cached --name-only --diff-filter=A -- supabase/migrations/ || true)
+novos=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=A -- supabase/migrations/ || true)
 [ -z "$novos" ] && exit 0
 
 falhou=0
@@ -32,7 +36,7 @@ for arquivo in $novos; do
   # o proprio commit conta: dois arquivos novos com o mesmo numero sao duas migrations
   for ref in "(este commit)" $(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes); do
     if [ "$ref" = "(este commit)" ]; then
-      lista=$(git diff --cached --name-only --diff-filter=A -- supabase/migrations/ || true)
+      lista=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=A -- supabase/migrations/ || true)
     else
       lista=$(git ls-tree -r --name-only "$ref" -- supabase/migrations/ 2>/dev/null || true)
     fi
@@ -53,7 +57,7 @@ if [ "$falhou" -ne 0 ]; then
   proximo=$(
     { git for-each-ref --format='%(refname:short)' refs/heads refs/remotes |
         while read -r r; do git ls-tree -r --name-only "$r" -- supabase/migrations/ 2>/dev/null; done
-      git diff --cached --name-only -- supabase/migrations/
+      git -c core.quotePath=false diff --cached --name-only --no-renames -- supabase/migrations/
     } | sed -n 's|.*/\([0-9][0-9][0-9]\)_.*|\1|p' | sort -u | tail -1
   )
   echo ""

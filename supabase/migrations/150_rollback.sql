@@ -8,7 +8,8 @@ BEGIN
   END IF;
 EXCEPTION WHEN OTHERS THEN NULL;  -- job inexistente
 END $$;
-DROP FUNCTION IF EXISTS public.chat_open_scope(jsonb, integer, numeric, date, date, integer);
+DROP FUNCTION IF EXISTS public.chat_open_scope(uuid, uuid[], text, integer);
+DROP FUNCTION IF EXISTS public.chat_open_scope(jsonb, integer, numeric, date, date, integer);  -- assinatura da 1a versao
 DROP FUNCTION IF EXISTS public.chat_close_scope(uuid);
 DROP TABLE IF EXISTS public.chat_user_leases;
 DROP TABLE IF EXISTS public.chat_messages;

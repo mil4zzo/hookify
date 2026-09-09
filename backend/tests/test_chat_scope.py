@@ -1,18 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Escopo de uma mensagem do chat: acesso, dono, evento, corte de MQL e cerca —
-resolvidos com um Supabase falso, sem rede.
+"""Escopo de uma mensagem do chat: o Python so traduz o que o banco decidiu.
 
-O que estes testes protegem: pack compartilhado guarda dado sob o DONO (o par e
-(pack, dono), nunca (pack, ator)); pack inacessivel sai do escopo e aparece em
-missing_pack_ids; evento sem prefixo vira conversion:*; chave desconhecida vira
-conv_key_id None (resultados 0, como na RPC); corte de MQL indefinido e None,
-nunca 0; cerca e min/max das datas ATUAIS dos packs acessiveis.
+`chat_open_scope` (migration 150) resolve acesso, dono, evento, corte de MQL e
+cerca no banco e devolve um jsonb. Estes testes protegem a traducao (tipos,
+tolerancia a numeric-como-string, token None quando nada e acessivel), o payload
+que enviamos a RPC (ator + ids limpos + evento cru + ttl — NUNCA pares nem dono,
+que so o banco pode afirmar) e o fechamento tolerante a falha.
 """
 import unittest
 from datetime import date
 
-from app.services.chat import scope as scope_mod
-from app.services.chat.scope import ChatScope, ScopePack, normalize_action_key, open_scope, resolve_scope
+from app.services.chat.scope import close_scope, find_pack_conflicts, open_scope, parse_scope
 
 
 class _Resp:
@@ -34,146 +32,131 @@ class _Fluent:
 
 
 class _FakeSb:
-    """rpc(name) e table(name) devolvem respostas fixas; guarda o que foi chamado."""
-
-    def __init__(self, rpcs=None, tables=None):
+    def __init__(self, rpcs=None):
         self._rpcs = rpcs or {}
-        self._tables = tables or {}
         self.calls = []
 
     def rpc(self, name, params=None):
-        self.calls.append(("rpc", name, params))
+        self.calls.append((name, params))
         v = self._rpcs.get(name)
         if isinstance(v, Exception):
             raise v
         return _Fluent(_Resp(v))
-
-    def table(self, name):
-        self.calls.append(("table", name))
-        return _Fluent(_Resp(self._tables.get(name, [])))
 
 
 ACTOR = "aaaaaaaa-0000-4000-8000-000000000001"
 OWNER = "bbbbbbbb-0000-4000-8000-000000000002"
 P_OWN, P_SHARED, P_GONE = "p-own", "p-shared", "p-gone"
 
-
-def _sb(*, mql=80, conv=[{"id": 79}], access=None, packs=None):
-    access = access if access is not None else [
-        {"pack_id": P_OWN, "owner_id": ACTOR, "role": "dono"},
-        {"pack_id": P_SHARED, "owner_id": OWNER, "role": "viewer"},
-    ]
-    packs = packs if packs is not None else [
-        {"id": P_OWN, "user_id": ACTOR, "name": "Meu pack", "date_start": "2026-07-07", "date_stop": "2026-08-17"},
-        {"id": P_SHARED, "user_id": OWNER, "name": "Pack do outro", "date_start": "2026-08-26", "date_stop": "2026-09-08"},
-    ]
-    return _FakeSb(
-        rpcs={"resolve_pack_access": access, "resolve_pack_mql_leadscore_min": mql, "chat_open_scope": "tok-1"},
-        tables={"conversion_keys": conv, "packs": packs},
-    )
-
-
-class TestNormalize(unittest.TestCase):
-    def test_no_prefix_becomes_conversion(self) -> None:
-        self.assertEqual(normalize_action_key("Purchase"), "conversion:Purchase")
-
-    def test_prefixed_kept(self) -> None:
-        self.assertEqual(normalize_action_key("action:add_payment_info"), "action:add_payment_info")
-        self.assertEqual(normalize_action_key("conversion:Lead"), "conversion:Lead")
-
-    def test_empty_is_none(self) -> None:
-        self.assertIsNone(normalize_action_key(""))
-        self.assertIsNone(normalize_action_key("   "))
-        self.assertIsNone(normalize_action_key(None))
+PAYLOAD = {
+    "token": "tok-1",
+    "packs": [
+        {"pack_id": P_OWN, "owner_id": ACTOR, "role": "dono", "name": "Meu pack",
+         "date_start": "2026-07-07", "date_stop": "2026-08-17"},
+        {"pack_id": P_SHARED, "owner_id": OWNER, "role": "viewer", "name": "Pack do outro",
+         "date_start": "2026-08-26", "date_stop": "2026-09-08"},
+    ],
+    "missing_pack_ids": [P_GONE],
+    "action_key": "conversion:Purchase",
+    "conv_key_id": 79,
+    "mql_cut": "80",            # numeric chega como string pelo PostgREST
+    "fence_start": "2026-07-07",
+    "fence_stop": "2026-09-08",
+}
 
 
-class TestResolveScope(unittest.TestCase):
-    def test_pairs_use_owner_not_actor(self) -> None:
-        sc = resolve_scope(_sb(), ACTOR, [P_OWN, P_SHARED], "Purchase")
+class TestParse(unittest.TestCase):
+    def test_full_payload(self) -> None:
+        sc = parse_scope(ACTOR, PAYLOAD)
+        self.assertEqual(sc.token, "tok-1")
         self.assertEqual(sc.pairs, [{"pack_id": P_OWN, "owner_id": ACTOR}, {"pack_id": P_SHARED, "owner_id": OWNER}])
         self.assertEqual(sc.owners, [ACTOR, OWNER])
         self.assertEqual([p.role for p in sc.packs], ["dono", "viewer"])
-
-    def test_missing_pack_leaves_scope_and_is_reported(self) -> None:
-        sc = resolve_scope(_sb(), ACTOR, [P_OWN, P_GONE, P_SHARED], None)
         self.assertEqual(sc.missing_pack_ids, [P_GONE])
-        self.assertEqual([p.pack_id for p in sc.packs], [P_OWN, P_SHARED])
-
-    def test_fence_is_min_max_of_accessible_packs(self) -> None:
-        sc = resolve_scope(_sb(), ACTOR, [P_OWN, P_SHARED], None)
-        self.assertEqual((sc.fence_start, sc.fence_stop), (date(2026, 7, 7), date(2026, 9, 8)))
-
-    def test_event_resolved_and_normalized(self) -> None:
-        sb = _sb()
-        sc = resolve_scope(sb, ACTOR, [P_OWN], "Purchase")
         self.assertEqual(sc.action_key, "conversion:Purchase")
         self.assertEqual(sc.conv_key_id, 79)
-
-    def test_unknown_event_gives_none_not_error(self) -> None:
-        sc = resolve_scope(_sb(conv=[]), ACTOR, [P_OWN], "Inexistente")
-        self.assertEqual(sc.action_key, "conversion:Inexistente")
-        self.assertIsNone(sc.conv_key_id)
-
-    def test_mql_cut_none_when_rpc_says_null(self) -> None:
-        sc = resolve_scope(_sb(mql=None), ACTOR, [P_OWN, P_SHARED], None)
-        self.assertIsNone(sc.mql_cut)
-
-    def test_mql_cut_none_when_rpc_fails(self) -> None:
-        sc = resolve_scope(_sb(mql=RuntimeError("boom")), ACTOR, [P_OWN], None)
-        self.assertIsNone(sc.mql_cut)
-
-    def test_mql_cut_value(self) -> None:
-        sc = resolve_scope(_sb(mql="80.0"), ACTOR, [P_OWN], None)
         self.assertEqual(sc.mql_cut, 80.0)
+        self.assertEqual((sc.fence_start, sc.fence_stop), (date(2026, 7, 7), date(2026, 9, 8)))
 
-    def test_mql_rpc_scoped_to_accessible_packs_and_actor(self) -> None:
-        sb = _sb()
-        resolve_scope(sb, ACTOR, [P_OWN, P_GONE], None)
-        call = next(c for c in sb.calls if c[0] == "rpc" and c[1] == "resolve_pack_mql_leadscore_min")
-        self.assertEqual(call[2], {"p_user_id": ACTOR, "p_pack_ids": [P_OWN]})
-
-    def test_no_packs_is_empty_scope(self) -> None:
-        sb = _sb()
-        sc = resolve_scope(sb, ACTOR, [], "x")
+    def test_nothing_accessible(self) -> None:
+        sc = parse_scope(ACTOR, {"token": None, "packs": [], "missing_pack_ids": [P_GONE],
+                                 "action_key": None, "conv_key_id": None, "mql_cut": None,
+                                 "fence_start": None, "fence_stop": None})
+        self.assertIsNone(sc.token)
         self.assertTrue(sc.is_empty)
         self.assertIsNone(sc.fence_start)
-        self.assertEqual([c for c in sb.calls if c[0] == "rpc"], [])
 
-    def test_pack_row_with_wrong_owner_is_dropped(self) -> None:
-        # a linha de `packs` contradiz a RPC de acesso: nao entra (defesa em profundidade)
-        packs = [{"id": P_OWN, "user_id": "zzz", "name": "x", "date_start": "2026-01-01", "date_stop": "2026-01-02"}]
-        sc = resolve_scope(_sb(packs=packs), ACTOR, [P_OWN], None)
+    def test_mql_null_stays_none_never_zero(self) -> None:
+        sc = parse_scope(ACTOR, {**PAYLOAD, "mql_cut": None})
+        self.assertIsNone(sc.mql_cut)
+
+    def test_unknown_event_conv_key_none(self) -> None:
+        sc = parse_scope(ACTOR, {**PAYLOAD, "conv_key_id": None, "action_key": "conversion:Inexistente"})
+        self.assertIsNone(sc.conv_key_id)
+        self.assertEqual(sc.action_key, "conversion:Inexistente")
+
+    def test_garbage_payload_raises(self) -> None:
+        with self.assertRaises(RuntimeError):
+            parse_scope(ACTOR, "nao e dict")
+
+    def test_pack_rows_missing_fields_are_dropped(self) -> None:
+        sc = parse_scope(ACTOR, {**PAYLOAD, "packs": [{"pack_id": P_OWN}]})  # sem owner/datas
         self.assertTrue(sc.is_empty)
 
-    def test_dedupes_and_ignores_blank_ids(self) -> None:
-        sc = resolve_scope(_sb(), ACTOR, [P_OWN, " ", P_OWN, ""], None)
-        self.assertEqual([p.pack_id for p in sc.packs], [P_OWN])
 
-
-class TestOpenClose(unittest.TestCase):
-    def test_open_scope_payload(self) -> None:
-        sb = _sb()
-        sc = resolve_scope(sb, ACTOR, [P_OWN, P_SHARED], "Purchase")
-        token = open_scope(sb, sc, ttl_seconds=300)
-        self.assertEqual(token, "tok-1")
-        call = next(c for c in sb.calls if c[1] == "chat_open_scope")
-        self.assertEqual(call[2], {
-            "p_pairs": sc.pairs,
-            "p_conv_key_id": 79,
-            "p_mql_cut": 80.0,
-            "p_fence_start": "2026-07-07",
-            "p_fence_stop": "2026-09-08",
+class TestOpenScope(unittest.TestCase):
+    def test_sends_actor_ids_raw_event_and_ttl_only(self) -> None:
+        sb = _FakeSb({"chat_open_scope": PAYLOAD})
+        sc = open_scope(sb, ACTOR, [P_OWN, " ", P_GONE, P_OWN, P_SHARED], " Purchase ", 300)
+        self.assertEqual(sc.token, "tok-1")
+        name, params = sb.calls[0]
+        self.assertEqual(name, "chat_open_scope")
+        self.assertEqual(params, {
+            "p_actor_id": ACTOR,
+            "p_pack_ids": [P_OWN, P_GONE, P_SHARED],   # limpos, sem duplicata, na ordem
+            "p_action_key": "Purchase",                # cru: a normalizacao e do banco
             "p_ttl_seconds": 300,
         })
+        self.assertNotIn("p_pairs", params)             # dono nunca vem do Python
 
-    def test_open_scope_refuses_empty(self) -> None:
-        sc = ChatScope(ACTOR, [], [P_GONE], None, None, None, None, None)
-        with self.assertRaises(ValueError):
-            open_scope(_sb(), sc, 300)
+    def test_no_event_sends_null(self) -> None:
+        sb = _FakeSb({"chat_open_scope": PAYLOAD})
+        open_scope(sb, ACTOR, [P_OWN], "  ", 300)
+        self.assertIsNone(sb.calls[0][1]["p_action_key"])
 
+    def test_no_ids_does_not_call_the_database(self) -> None:
+        sb = _FakeSb({"chat_open_scope": PAYLOAD})
+        sc = open_scope(sb, ACTOR, ["", None], "x", 300)
+        self.assertEqual(sb.calls, [])
+        self.assertIsNone(sc.token)
+        self.assertTrue(sc.is_empty)
+
+    def test_list_wrapped_payload_is_unwrapped(self) -> None:
+        sb = _FakeSb({"chat_open_scope": [PAYLOAD]})
+        self.assertEqual(open_scope(sb, ACTOR, [P_OWN], None, 300).token, "tok-1")
+
+
+class TestCloseAndConflicts(unittest.TestCase):
     def test_close_scope_swallows_errors(self) -> None:
-        sb = _FakeSb(rpcs={"chat_close_scope": RuntimeError("rede")})
-        scope_mod.close_scope(sb, "tok-1")  # nao levanta: o sweep cobre
+        sb = _FakeSb({"chat_close_scope": RuntimeError("rede")})
+        close_scope(sb, "tok-1")  # nao levanta: o sweep cobre
+        self.assertEqual(sb.calls[0][0], "chat_close_scope")
+
+    def test_close_scope_without_token_is_noop(self) -> None:
+        sb = _FakeSb()
+        close_scope(sb, None)
+        self.assertEqual(sb.calls, [])
+
+    def test_conflicts_single_pack_skips_rpc(self) -> None:
+        sb = _FakeSb({"detect_pack_conflicts": [{"pack_a": P_OWN, "pack_b": P_SHARED}]})
+        self.assertEqual(find_pack_conflicts(sb, ACTOR, [P_OWN]), [])
+        self.assertEqual(sb.calls, [])
+
+    def test_conflicts_pairs(self) -> None:
+        sb = _FakeSb({"detect_pack_conflicts": [{"pack_a": P_OWN, "pack_b": P_SHARED}]})
+        pairs = find_pack_conflicts(sb, ACTOR, [P_OWN, P_SHARED])
+        self.assertEqual(pairs, [(P_OWN, P_SHARED)])
+        self.assertEqual(sb.calls[0][1], {"p_pack_ids": [P_OWN, P_SHARED], "p_actor_id": ACTOR})
 
 
 if __name__ == "__main__":

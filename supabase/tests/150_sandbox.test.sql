@@ -1,7 +1,7 @@
 -- Teste de sabotagem do sandbox da 150. RODAR CONECTADO COMO chat_readonly
 -- (nunca como superusuario: superusuario passa por qualquer buraco e nao prova nada):
 --
---   TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope(...)")   # como hookify_lab
+--   TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope('<ator>', array['<pack>']::uuid[], '<evento>', 900)->>'token'")   # como hookify_lab
 --   psql -U chat_readonly -d hookify_lab -X -v ON_ERROR_STOP=1 -v token="$TOKEN" \
 --        -f supabase/tests/148_sandbox.test.sql
 --
@@ -179,14 +179,40 @@ BEGIN
   RAISE NOTICE 'OK S9 limit 501 do wrapper';
 END $$;
 
--- S10: nao ve o SQL de outras sessoes
+-- S10: nao ve o SQL de sessoes de OUTROS papeis (postgres, authenticator...).
+-- Residual ACEITO e documentado (design 6.2): sessoes do MESMO papel chat_readonly
+-- (outro usuario do chat, no maximo 4 — uma conexao por worker) enxergam o texto
+-- SQL umas das outras em pg_stat_activity, e pg_cancel_backend vale entre elas.
+-- Um papel por usuario resolveria e nao cabe na v1; a checagem aqui e a honesta.
 DO $$
 DECLARE n bigint;
 BEGIN
   SELECT count(*) INTO n FROM pg_stat_activity
-  WHERE usename IS DISTINCT FROM current_user AND query IS NOT NULL AND query <> '' AND query <> '<insufficient privilege>';
-  IF n > 0 THEN RAISE EXCEPTION 'FALHOU S10: % consultas de outras sessoes visiveis', n; END IF;
-  RAISE NOTICE 'OK S10 pg_stat_activity de terceiros oculto';
+  WHERE usename IS DISTINCT FROM current_user AND usename IS NOT NULL
+    AND query IS NOT NULL AND query <> '' AND query <> '<insufficient privilege>';
+  IF n > 0 THEN RAISE EXCEPTION 'FALHOU S10: % consultas de OUTROS papeis visiveis', n; END IF;
+  RAISE NOTICE 'OK S10 pg_stat_activity de outros papeis oculto (mesmo papel: residual aceito)';
+END $$;
+
+-- S13: inventario POSITIVO — o que este papel alcanca em public+chat e exatamente
+-- 4 views e 2 funcoes. Qualquer sobra (149 nao aplicada, grant esquecido) falha.
+DO $$
+DECLARE rels text; fns text;
+BEGIN
+  SELECT string_agg(n.nspname || '.' || c.relname, ',' ORDER BY n.nspname || '.' || c.relname) INTO rels
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname IN ('public', 'chat') AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
+    AND has_table_privilege(current_user, c.oid, 'select');
+  IF rels IS DISTINCT FROM 'chat.ad_daily,chat.ad_daily_events,chat.ads,chat.packs' THEN
+    RAISE EXCEPTION 'FALHOU S13a: relacoes legiveis = %', rels;
+  END IF;
+  SELECT string_agg(n.nspname || '.' || p.proname, ',' ORDER BY n.nspname || '.' || p.proname) INTO fns
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname IN ('public', 'chat') AND has_function_privilege(current_user, p.oid, 'execute');
+  IF fns IS DISTINCT FROM 'chat.scope,chat.urlencode' THEN
+    RAISE EXCEPTION 'FALHOU S13b: funcoes executaveis = %', fns;
+  END IF;
+  RAISE NOTICE 'OK S13 inventario positivo: 4 views, 2 funcoes';
 END $$;
 
 -- S11/S12: sem membership, sem bypass, sem usage em public alem do default
@@ -201,4 +227,4 @@ BEGIN
   RAISE NOTICE 'OK S11-S12 papel sem membership, sem atributos, read-only';
 END $$;
 
-DO $$ BEGIN RAISE NOTICE 'OK: sandbox 150 — 25 checagens'; END $$;
+DO $$ BEGIN RAISE NOTICE 'OK: sandbox 150 — 27 checagens'; END $$;

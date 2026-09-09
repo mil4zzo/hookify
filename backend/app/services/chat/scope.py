@@ -7,26 +7,25 @@ verificacao barata na leitura > invalidacao por evento) e gravado em
 chat.query_scopes por um token que o sandbox passa no GUC — as views do schema
 `chat` so devolvem o que esta na linha do token.
 
-Regras que espelham a RPC do Manager (v145), para o numero do chat ser o da tela:
-  * acesso e dono vem de `resolve_pack_access` (proprio OU compartilhado); pack
-    inacessivel simplesmente nao entra — e aparece em `missing_pack_ids` para a
-    conversa virar `pack_unavailable`;
-  * evento sem prefixo vira `conversion:<evento>` e e procurado em
-    `conversion_keys`; chave desconhecida => resultados 0, como na RPC;
-  * corte de MQL e UM para a selecao (`resolve_pack_mql_leadscore_min`): packs
-    com cortes divergentes => NULL => MQL "indisponivel", nunca 0;
-  * cerca = [min(date_start), max(date_stop)] dos packs ACESSIVEIS, lida agora
-    (packs com auto_refresh ganham dias novos; dec. 24).
+Quem resolve e o BANCO, nao este modulo: `public.chat_open_scope(ator, packs,
+evento)` (migration 150) aplica resolve_pack_access, le as datas atuais dos
+packs, normaliza o evento como a RPC do Manager, calcula o corte unico de MQL
+(resolve_pack_mql_leadscore_min), grava a linha e devolve tudo num jsonb. Assim
+nao existe segunda copia da regra em Python (a revisao de codigo achou tres
+copias da regra de MQL no projeto), e nao ha como cunhar token para pack que o
+ator nao le — nem por engano do backend.
 
-Tudo aqui e sincrono (PostgREST via supabase-py): o loop do agente chama por
-asyncio.to_thread.
+Este modulo so traduz o jsonb para tipos, e chama close. Tudo sincrono
+(PostgREST via supabase-py): o loop do agente chama por asyncio.to_thread.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Optional, Sequence
+
+from app.core.supabase_retry import with_postgrest_retry
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +43,7 @@ class ScopePack:
 @dataclass
 class ChatScope:
     actor_id: str
+    token: Optional[str]           # None quando nenhum pack e acessivel
     packs: list[ScopePack]
     missing_pack_ids: list[str]
     action_key: Optional[str]      # normalizado ('conversion:x' | 'action:x') ou None
@@ -69,16 +69,6 @@ class ChatScope:
         return not self.packs
 
 
-def normalize_action_key(raw: Optional[str]) -> Optional[str]:
-    """Mesma normalizacao da RPC: sem prefixo => 'conversion:'; vazio => None."""
-    key = (raw or "").strip()
-    if not key:
-        return None
-    if key.startswith("conversion:") or key.startswith("action:"):
-        return key
-    return f"conversion:{key}"
-
-
 def _to_date(v: Any) -> Optional[date]:
     if v is None or v == "":
         return None
@@ -90,119 +80,111 @@ def _to_date(v: Any) -> Optional[date]:
         return None
 
 
-def _resolve_conv_key_id(sb: Any, key: Optional[str]) -> Optional[int]:
-    if not key:
-        return None
-    res = sb.table("conversion_keys").select("id").eq("key", key).limit(1).execute()
-    rows = res.data or []
-    if not rows:
-        return None
-    try:
-        return int(rows[0]["id"])
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _resolve_mql_cut(sb: Any, actor_id: str, pack_ids: Sequence[str]) -> Optional[float]:
-    """Espelho de routes/analytics._resolve_mql_leadscore_min (nao importa a rota
-    para nao inverter a dependencia services -> routes). NULL = indefinido."""
-    if not pack_ids:
-        return None
-    try:
-        res = sb.rpc(
-            "resolve_pack_mql_leadscore_min",
-            {"p_user_id": str(actor_id), "p_pack_ids": [str(p) for p in pack_ids]},
-        ).execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[chat] corte de MQL nao resolvido: %s", exc)
-        return None
-    raw = res.data if res else None
-    if raw is None:
-        return None
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        return None
-    return v if v >= 0 else None
-
-
-def resolve_scope(sb: Any, actor_id: str, pack_ids: Sequence[str], action_type: Optional[str]) -> ChatScope:
-    """Resolve o escopo do ator sobre os packs pedidos. `sb` e o cliente service role."""
-    cleaned: list[str] = []
+def _clean_ids(pack_ids: Sequence[str]) -> list[str]:
+    out: list[str] = []
     for p in pack_ids or []:
         s = str(p or "").strip()
-        if s and s not in cleaned:
-            cleaned.append(s)
-    if not cleaned:
-        return ChatScope(str(actor_id), [], [], normalize_action_key(action_type), None, None, None, None)
+        if s and s not in out:
+            out.append(s)
+    return out
 
-    access = sb.rpc("resolve_pack_access", {"p_pack_ids": cleaned, "p_actor_id": str(actor_id)}).execute()
-    accessible: dict[str, tuple[str, str]] = {}
-    for row in access.data or []:
-        if not isinstance(row, dict):
-            continue
-        pid, owner, role = str(row.get("pack_id") or ""), str(row.get("owner_id") or ""), str(row.get("role") or "")
-        if pid and owner:
-            accessible[pid] = (owner, role)
-    missing = [p for p in cleaned if p not in accessible]
 
+def parse_scope(actor_id: str, payload: Any) -> ChatScope:
+    """jsonb de chat_open_scope -> ChatScope. Tolerante a tipos (numeric vem como str)."""
+    if not isinstance(payload, dict):
+        raise RuntimeError("chat_open_scope devolveu payload inesperado")
     packs: list[ScopePack] = []
-    if accessible:
-        rows = (
-            sb.table("packs")
-            .select("id,user_id,name,date_start,date_stop")
-            .in_("id", list(accessible))
-            .execute()
-        ).data or []
-        by_id = {str(r.get("id")): r for r in rows if isinstance(r, dict)}
-        for pid in cleaned:
-            if pid not in accessible:
-                continue
-            owner, role = accessible[pid]
-            r = by_id.get(pid)
-            # o dono que a RPC devolveu e o que vale; a linha de `packs` so confirma
-            if not r or str(r.get("user_id")) != owner:
-                logger.warning("[chat] pack %s sem linha coerente em packs (dono %s)", pid, owner)
-                continue
-            ds, de = _to_date(r.get("date_start")), _to_date(r.get("date_stop"))
-            if ds is None or de is None:
-                continue
-            packs.append(ScopePack(pid, owner, role, str(r.get("name") or pid), min(ds, de), max(ds, de)))
-
-    key = normalize_action_key(action_type)
-    conv_key_id = _resolve_conv_key_id(sb, key)
-    mql_cut = _resolve_mql_cut(sb, actor_id, [p.pack_id for p in packs])
-    fence_start = min((p.date_start for p in packs), default=None)
-    fence_stop = max((p.date_stop for p in packs), default=None)
-    return ChatScope(str(actor_id), packs, missing, key, conv_key_id, mql_cut, fence_start, fence_stop)
-
-
-def open_scope(sb: Any, scope: ChatScope, ttl_seconds: int) -> str:
-    """Grava a linha em chat.query_scopes e devolve o token (uuid)."""
-    if scope.is_empty or scope.fence_start is None or scope.fence_stop is None:
-        raise ValueError("escopo vazio: nenhum pack acessivel")
-    res = sb.rpc(
-        "chat_open_scope",
-        {
-            "p_pairs": scope.pairs,
-            "p_conv_key_id": scope.conv_key_id,
-            "p_mql_cut": scope.mql_cut,
-            "p_fence_start": scope.fence_start.isoformat(),
-            "p_fence_stop": scope.fence_stop.isoformat(),
-            "p_ttl_seconds": int(ttl_seconds),
-        },
-    ).execute()
-    token = res.data if res else None
-    if isinstance(token, list) and token:
-        token = token[0]
-    if not token or not isinstance(token, str):
-        raise RuntimeError("chat_open_scope nao devolveu token")
-    return token
-
-
-def close_scope(sb: Any, token: str) -> None:
-    """Apaga a linha. Falha aqui nao e fatal: o sweep do pg_cron pega o orfao."""
+    for r in payload.get("packs") or []:
+        if not isinstance(r, dict):
+            continue
+        ds, de = _to_date(r.get("date_start")), _to_date(r.get("date_stop"))
+        if not r.get("pack_id") or not r.get("owner_id") or ds is None or de is None:
+            continue
+        packs.append(ScopePack(
+            str(r["pack_id"]), str(r["owner_id"]), str(r.get("role") or ""),
+            str(r.get("name") or r["pack_id"]), min(ds, de), max(ds, de),
+        ))
+    mql = payload.get("mql_cut")
     try:
-        sb.rpc("chat_close_scope", {"p_token": str(token)}).execute()
+        mql_f: Optional[float] = None if mql is None else float(mql)
+    except (TypeError, ValueError):
+        mql_f = None
+    conv = payload.get("conv_key_id")
+    try:
+        conv_i: Optional[int] = None if conv is None else int(conv)
+    except (TypeError, ValueError):
+        conv_i = None
+    token = payload.get("token")
+    return ChatScope(
+        actor_id=str(actor_id),
+        token=str(token) if token else None,
+        packs=packs,
+        missing_pack_ids=[str(x) for x in (payload.get("missing_pack_ids") or [])],
+        action_key=payload.get("action_key") or None,
+        conv_key_id=conv_i,
+        mql_cut=mql_f,
+        fence_start=_to_date(payload.get("fence_start")),
+        fence_stop=_to_date(payload.get("fence_stop")),
+    )
+
+
+def open_scope(sb: Any, actor_id: str, pack_ids: Sequence[str], action_type: Optional[str], ttl_seconds: int) -> ChatScope:
+    """Resolve e abre o escopo numa ida ao banco. `sb` e o cliente service role.
+
+    Escopo vazio (nenhum pack acessivel) volta com token None — quem chama
+    decide (a conversa vira `pack_unavailable`). Nunca cunha token para pack
+    que o ator nao le: isso e propriedade da RPC, nao deste codigo.
+    """
+    cleaned = _clean_ids(pack_ids)
+    if not cleaned:
+        return ChatScope(str(actor_id), None, [], [], None, None, None, None, None)
+    res = with_postgrest_retry(
+        "chat:open_scope",
+        lambda: sb.rpc(
+            "chat_open_scope",
+            {
+                "p_actor_id": str(actor_id),
+                "p_pack_ids": cleaned,
+                "p_action_key": (action_type or "").strip() or None,
+                "p_ttl_seconds": int(ttl_seconds),
+            },
+        ).execute(),
+    )
+    payload = res.data if res else None
+    if isinstance(payload, list) and payload:
+        payload = payload[0]
+    return parse_scope(actor_id, payload)
+
+
+def close_scope(sb: Any, token: Optional[str]) -> None:
+    """Apaga a linha. Falha aqui nao e fatal: o sweep do pg_cron pega o orfao."""
+    if not token:
+        return
+    try:
+        with_postgrest_retry("chat:close_scope", lambda: sb.rpc("chat_close_scope", {"p_token": str(token)}).execute())
     except Exception as exc:  # noqa: BLE001
         logger.warning("[chat] chat_close_scope falhou (sweep cobre): %s", exc)
+
+
+def find_pack_conflicts(sb: Any, actor_id: str, pack_ids: Sequence[str]) -> list[tuple[str, str]]:
+    """Pares de packs que compartilham um anuncio-dia (detect_pack_conflicts, 146).
+
+    O Manager recusa selecionar packs sobrepostos; a API do chat recebe pack_ids do
+    cliente e precisa recusar tambem — senao `sum(spend)` conta o mesmo dia duas
+    vezes e o chat diverge da tela. Chamado na CRIACAO da conversa (custo medido
+    da RPC em producao: 1,3–2,4 s), nao por mensagem: os packs da conversa nao
+    mudam, e a sobreposicao que aparece depois via auto_refresh e o mesmo
+    residual que o Manager aceita (grafo de conflito com cache de 5 min).
+    """
+    cleaned = _clean_ids(pack_ids)
+    if len(cleaned) < 2:
+        return []
+    res = with_postgrest_retry(
+        "chat:pack_conflicts",
+        lambda: sb.rpc("detect_pack_conflicts", {"p_pack_ids": cleaned, "p_actor_id": str(actor_id)}).execute(),
+    )
+    pairs: list[tuple[str, str]] = []
+    for row in res.data or []:
+        if isinstance(row, dict) and row.get("pack_a") and row.get("pack_b"):
+            pairs.append((str(row["pack_a"]), str(row["pack_b"])))
+    return pairs

@@ -22,8 +22,14 @@
 --      diferencial (tests/148_diferencial.py) e o que prova isso.
 --      Grao de ad_daily = pack x anuncio x dia, igual ao CTE `keys` da v145
 --      (desde a 145 nao ha dedup: packs sobrepostos sao bloqueados na selecao).
---   5. RPCs public.chat_open_scope / chat_close_scope (so service_role) e
---      chat.sweep_query_scopes no pg_cron (escopos orfaos de crash/deploy).
+--   5. RPCs public.chat_open_scope / chat_close_scope (so service_role — e
+--      REVOGADAS de anon/authenticated, que em public herdam EXECUTE pelos
+--      default privileges do Supabase) e chat.sweep_query_scopes no pg_cron.
+--      chat_open_scope recebe (ator, packs, evento) e deriva TUDO no banco:
+--      acesso e dono (resolve_pack_access), datas atuais dos packs, evento em
+--      conversion_keys com a normalizacao da RPC, corte unico de MQL
+--      (resolve_pack_mql_leadscore_min). O Python nao consegue cunhar token
+--      para pack que o ator nao le: a fronteira de confianca e o banco.
 --   6. Tabelas do produto: chat_conversations, chat_messages, chat_user_leases,
 --      RLS por user_id como o resto do app.
 --
@@ -91,6 +97,9 @@ AS $$
                   END
     AND s.expires_at > pg_catalog.now();
 $$;
+-- SECURITY DEFINER + SET search_path nunca e inlinada: sem isto o planner assume
+-- 1000 pares e prefere hash join sobre o rollup inteiro; sao 1-5 pares.
+ALTER FUNCTION chat.scope() ROWS 5 COST 10;
 REVOKE ALL ON FUNCTION chat.scope() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION chat.scope() TO chat_readonly;
 
@@ -154,15 +163,11 @@ SELECT
   (d.video_watched_p75 * d.plays)::numeric       AS p75_wsum,
   (d.scroll_stop_value * d.plays)::numeric       AS scroll_stop_wsum,
   (d.frequency * d.impressions)::numeric         AS freq_wsum,
-  -- leads/MQL do histograma (lead_scores x lead_qtys), corte unico do setup
-  CASE WHEN cardinality(d.lead_qtys) > 0
-       THEN (SELECT sum(q) FROM unnest(d.lead_qtys) q) ELSE 0 END::bigint        AS leads,
-  CASE WHEN cardinality(d.lead_qtys) > 0
-       THEN (SELECT sum(sc * q) FROM unnest(d.lead_scores, d.lead_qtys) x(sc, q)) ELSE 0 END::numeric AS leadscore_soma,
-  CASE WHEN s.mql_cut IS NULL THEN NULL
-       WHEN cardinality(d.lead_qtys) > 0
-       THEN (SELECT coalesce(sum(q), 0) FROM unnest(d.lead_scores, d.lead_qtys) x(sc, q) WHERE sc >= s.mql_cut)
-       ELSE 0 END::bigint                                                         AS mql,
+  -- leads/MQL do histograma (lead_scores x lead_qtys): UMA passada pelos arrays
+  -- por linha (lateral), como o leads_by_group da v145; corte unico do setup
+  h.leads,
+  h.leadscore_soma,
+  CASE WHEN s.mql_cut IS NULL THEN NULL ELSE h.mql END               AS mql,
   -- evento do setup por posicao no array (identico a `results` na v145)
   coalesce(d.conv_values[array_position(d.conv_key_ids, s.conv_key_id)], 0)::numeric AS resultados
 FROM chat.scope() s
@@ -170,7 +175,13 @@ JOIN public.ad_performance_daily d
   ON d.user_id = s.owner_id AND d.pack_id = s.pack_id
  AND d.date >= s.fence_start AND d.date <= s.fence_stop
 JOIN public.packs p ON p.id = s.pack_id
-LEFT JOIN public.ad_accounts acc ON acc.user_id = s.owner_id AND acc.id = d.account_id;
+LEFT JOIN public.ad_accounts acc ON acc.user_id = s.owner_id AND acc.id = d.account_id
+CROSS JOIN LATERAL (
+  SELECT coalesce(sum(q), 0)::bigint                                   AS leads,
+         coalesce(sum(sc * q), 0)::numeric                             AS leadscore_soma,
+         coalesce(sum(q) FILTER (WHERE sc >= s.mql_cut), 0)::bigint    AS mql
+  FROM unnest(d.lead_scores, d.lead_qtys) AS x(sc, q)
+) h;
 
 CREATE VIEW chat.ad_daily_events AS
 SELECT
@@ -202,27 +213,28 @@ SELECT
   a.creative ->> 'body'   AS copy,
   a.creative ->> 'title'  AS headline,
   coalesce(tr.tem_transcricao, false) AS tem_transcricao,
-  '/manager?drill=a:' || chat.urlencode(coalesce(nullif(a.ad_name, ''), a.ad_id)) AS url_hookify
-FROM public.ads a
-JOIN LATERAL (
-  SELECT array_agg(DISTINCT s.owner_id) AS owners
-  FROM chat.scope() s
-  WHERE s.owner_id = a.user_id AND a.pack_ids @> ARRAY[s.pack_id]
-) sc ON sc.owners IS NOT NULL
+  '/manager?drill=a:' || chat.urlencode(k.nome) AS url_hookify
+-- Parte dos 1-5 pares do escopo e cai em ads pelo indice (user_id) + GIN de
+-- pack_ids — nunca varre o inventario de todos os usuarios.
+FROM chat.scope() s
+JOIN public.ads a
+  ON a.user_id = s.owner_id AND a.pack_ids @> ARRAY[s.pack_id]
 LEFT JOIN public.ad_accounts acc ON acc.user_id = a.user_id AND acc.id = a.account_id
+CROSS JOIN LATERAL (
+  SELECT coalesce(nullif(a.ad_name, ''), a.ad_id) AS nome,
+         ARRAY(SELECT DISTINCT o.owner_id FROM chat.scope() o) AS owners
+) k
 -- tipo de midia e transcricao por NOME, entre os donos do escopo, como na v145
 LEFT JOIN LATERAL (
   SELECT CASE max(CASE x.media_type WHEN 'video' THEN 2 WHEN 'image' THEN 1 END)
            WHEN 2 THEN 'video' WHEN 1 THEN 'image' END AS tipo_midia
   FROM public.ads x
-  WHERE x.user_id = ANY (SELECT owner_id FROM chat.scope())
-    AND x.ad_name = coalesce(nullif(a.ad_name, ''), a.ad_id)
+  WHERE x.user_id = ANY (k.owners) AND x.ad_name = k.nome
 ) mt ON true
 LEFT JOIN LATERAL (
   SELECT bool_or(t.status = 'completed') AS tem_transcricao
   FROM public.ad_transcriptions t
-  WHERE t.user_id = ANY (SELECT owner_id FROM chat.scope())
-    AND t.ad_name = coalesce(nullif(a.ad_name, ''), a.ad_id)
+  WHERE t.user_id = ANY (k.owners) AND t.ad_name = k.nome
 ) tr ON true;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA chat FROM PUBLIC;
@@ -232,34 +244,94 @@ GRANT SELECT ON chat.packs, chat.ads, chat.ad_daily, chat.ad_daily_events TO cha
 -- 5. RPCs do backend (service_role) e varredura
 -- ---------------------------------------------------------------------------
 CREATE FUNCTION public.chat_open_scope(
-  p_pairs jsonb, p_conv_key_id integer, p_mql_cut numeric,
-  p_fence_start date, p_fence_stop date, p_ttl_seconds integer DEFAULT 300)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER
+  p_actor_id uuid, p_pack_ids uuid[], p_action_key text DEFAULT NULL, p_ttl_seconds integer DEFAULT 300)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = ''
 AS $$
-DECLARE v_token uuid := pg_catalog.gen_random_uuid();
+DECLARE
+  v_token uuid := pg_catalog.gen_random_uuid();
+  v_key text := pg_catalog.btrim(coalesce(p_action_key, ''));
+  v_key_id integer;
+  v_mql numeric;
+  v_packs jsonb;
+  v_pairs jsonb;
+  v_ids uuid[];
+  v_missing jsonb;
+  v_start date;
+  v_stop date;
 BEGIN
-  IF pg_catalog.jsonb_typeof(p_pairs) <> 'array' OR pg_catalog.jsonb_array_length(p_pairs) = 0 THEN
-    RAISE EXCEPTION 'chat_open_scope: p_pairs precisa ser um array nao vazio' USING ERRCODE = '22023';
+  IF p_actor_id IS NULL OR p_pack_ids IS NULL OR pg_catalog.cardinality(p_pack_ids) = 0 THEN
+    RAISE EXCEPTION 'chat_open_scope: ator e packs sao obrigatorios' USING ERRCODE = '22023';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(p_pairs) e
-             WHERE (e ->> 'pack_id') IS NULL OR (e ->> 'owner_id') IS NULL) THEN
-    RAISE EXCEPTION 'chat_open_scope: cada par precisa de pack_id e owner_id' USING ERRCODE = '22023';
+
+  -- Acesso e dono: proprio OU compartilhado. Pack inacessivel nao entra.
+  -- Datas ATUAIS dos packs (auto_refresh avança date_stop). Ordem = a pedida.
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'pack_id', x.pack_id, 'owner_id', x.owner_id, 'role', x.role, 'name', x.name,
+           'date_start', x.date_start, 'date_stop', x.date_stop) ORDER BY x.ord), '[]'::jsonb),
+         coalesce(jsonb_agg(jsonb_build_object('pack_id', x.pack_id, 'owner_id', x.owner_id) ORDER BY x.ord), '[]'::jsonb),
+         pg_catalog.array_agg(x.pack_id ORDER BY x.ord),
+         min(least(x.date_start, x.date_stop)),
+         max(greatest(x.date_start, x.date_stop))
+    INTO v_packs, v_pairs, v_ids, v_start, v_stop
+  FROM (
+    SELECT DISTINCT ON (a.pack_id) a.pack_id, a.owner_id, a.role, p.name, p.date_start, p.date_stop, req.ord
+    FROM pg_catalog.unnest(p_pack_ids) WITH ORDINALITY AS req(pack_id, ord)
+    JOIN public.resolve_pack_access(p_pack_ids, p_actor_id) a ON a.pack_id = req.pack_id
+    JOIN public.packs p ON p.id = a.pack_id AND p.user_id = a.owner_id
+    ORDER BY a.pack_id, req.ord
+  ) x;
+
+  SELECT coalesce(jsonb_agg(req.pack_id ORDER BY req.ord), '[]'::jsonb) INTO v_missing
+  FROM pg_catalog.unnest(p_pack_ids) WITH ORDINALITY AS req(pack_id, ord)
+  WHERE NOT (req.pack_id = ANY (coalesce(v_ids, ARRAY[]::uuid[])));
+
+  -- Evento: mesma normalizacao da RPC do Manager (sem prefixo => 'conversion:').
+  -- Chave desconhecida => NULL => `resultados` 0, como na v145.
+  IF v_key <> '' AND v_key NOT LIKE 'conversion:%' AND v_key NOT LIKE 'action:%' THEN
+    v_key := 'conversion:' || v_key;
   END IF;
-  INSERT INTO chat.query_scopes (token, pairs, conv_key_id, mql_cut, fence_start, fence_stop, expires_at)
-  VALUES (v_token, p_pairs, p_conv_key_id, p_mql_cut,
-          least(p_fence_start, p_fence_stop), greatest(p_fence_start, p_fence_stop),
-          pg_catalog.now() + make_interval(secs => greatest(30, least(coalesce(p_ttl_seconds, 300), 900))));
-  RETURN v_token;
+  IF v_key = '' THEN
+    v_key := NULL;
+  ELSE
+    SELECT ck.id INTO v_key_id FROM public.conversion_keys ck WHERE ck.key = v_key;
+  END IF;
+
+  -- Corte unico de MQL para a selecao acessivel; NULL = indisponivel (nunca 0).
+  IF v_ids IS NOT NULL THEN
+    v_mql := public.resolve_pack_mql_leadscore_min(p_actor_id, v_ids);
+    IF v_mql IS NOT NULL AND v_mql < 0 THEN v_mql := NULL; END IF;
+  END IF;
+
+  IF v_ids IS NOT NULL THEN
+    INSERT INTO chat.query_scopes (token, pairs, conv_key_id, mql_cut, fence_start, fence_stop, expires_at)
+    VALUES (v_token, v_pairs, v_key_id, v_mql, v_start, v_stop,
+            pg_catalog.now() + make_interval(secs => greatest(30, least(coalesce(p_ttl_seconds, 300), 900))));
+  ELSE
+    v_token := NULL;   -- nada acessivel: nao ha escopo a abrir
+  END IF;
+
+  RETURN jsonb_build_object(
+    'token', v_token,
+    'packs', v_packs,
+    'missing_pack_ids', v_missing,
+    'action_key', v_key,
+    'conv_key_id', v_key_id,
+    'mql_cut', v_mql,
+    'fence_start', v_start,
+    'fence_stop', v_stop
+  );
 END $$;
-REVOKE ALL ON FUNCTION public.chat_open_scope(jsonb, integer, numeric, date, date, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.chat_open_scope(jsonb, integer, numeric, date, date, integer) TO service_role;
+-- Em public, os default privileges do Supabase dao EXECUTE a anon/authenticated:
+-- revogar de PUBLIC nao basta (revisao de codigo do passo 3).
+REVOKE ALL ON FUNCTION public.chat_open_scope(uuid, uuid[], text, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.chat_open_scope(uuid, uuid[], text, integer) TO service_role;
 
 CREATE FUNCTION public.chat_close_scope(p_token uuid)
 RETURNS void LANGUAGE sql SECURITY DEFINER
 SET search_path = ''
 AS $$ DELETE FROM chat.query_scopes WHERE token = p_token; $$;
-REVOKE ALL ON FUNCTION public.chat_close_scope(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.chat_close_scope(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.chat_close_scope(uuid) TO service_role;
 
 CREATE FUNCTION chat.sweep_query_scopes()
@@ -349,10 +421,40 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_auth_members WHERE member = 'chat_readonly'::regrole) THEN
     RAISE EXCEPTION '150 abortada: chat_readonly e membro de outro papel';
   END IF;
-  IF has_function_privilege('public', 'chat.scope()', 'execute')
-     OR has_function_privilege('public', 'public.chat_open_scope(jsonb,integer,numeric,date,date,integer)', 'execute')
-     OR has_function_privilege('public', 'public.chat_close_scope(uuid)', 'execute') THEN
-    RAISE EXCEPTION '150 abortada: funcao do chat executavel por PUBLIC';
+  IF EXISTS (
+    SELECT 1 FROM unnest(ARRAY['public', 'anon', 'authenticated']) r
+    WHERE has_function_privilege(r, 'chat.scope()', 'execute')
+       OR has_function_privilege(r, 'chat.urlencode(text)', 'execute')
+       OR has_function_privilege(r, 'public.chat_open_scope(uuid,uuid[],text,integer)', 'execute')
+       OR has_function_privilege(r, 'public.chat_close_scope(uuid)', 'execute')
+  ) THEN
+    RAISE EXCEPTION '150 abortada: funcao do chat executavel por public/anon/authenticated';
+  END IF;
+  -- Inventario POSITIVO do papel nos schemas que controlamos: exatamente as 4
+  -- views e as 2 funcoes. Qualquer coisa a mais em public/chat (uma funcao
+  -- ainda aberta a PUBLIC porque a 149 nao foi aplicada, um grant esquecido)
+  -- aborta aqui — e o teste 150_sandbox repete a checagem como o proprio papel.
+  IF (SELECT string_agg(n.nspname || '.' || c.relname, ',' ORDER BY n.nspname || '.' || c.relname)
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname IN ('public', 'chat') AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
+        AND has_table_privilege('chat_readonly', c.oid, 'select'))
+     IS DISTINCT FROM 'chat.ad_daily,chat.ad_daily_events,chat.ads,chat.packs' THEN
+    RAISE EXCEPTION '150 abortada: chat_readonly le relacao alem das 4 views: %',
+      (SELECT string_agg(n.nspname || '.' || c.relname, ',' ORDER BY n.nspname || '.' || c.relname)
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname IN ('public', 'chat') AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
+         AND has_table_privilege('chat_readonly', c.oid, 'select'));
+  END IF;
+  IF (SELECT string_agg(n.nspname || '.' || p.proname, ',' ORDER BY n.nspname || '.' || p.proname)
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname IN ('public', 'chat')
+        AND has_function_privilege('chat_readonly', p.oid, 'execute'))
+     IS DISTINCT FROM 'chat.scope,chat.urlencode' THEN
+    RAISE EXCEPTION '150 abortada: chat_readonly executa funcao alem de scope/urlencode (149 aplicada?): %',
+      (SELECT string_agg(n.nspname || '.' || p.proname, ',' ORDER BY n.nspname || '.' || p.proname)
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname IN ('public', 'chat')
+         AND has_function_privilege('chat_readonly', p.oid, 'execute'));
   END IF;
   IF has_table_privilege('chat_readonly', 'chat.query_scopes', 'select')
      OR has_table_privilege('chat_readonly', 'public.ad_performance_daily', 'select')

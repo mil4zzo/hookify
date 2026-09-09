@@ -4409,8 +4409,18 @@ capturável dentro de um `DO` (checagem de tempo vai para statement de topo com
 meio-para-cima — o diferencial acusou 27 "divergências" de p50/p75 que eram do
 comparador. Performance: 77 mil linhas somadas por anúncio em 46–65 ms (teto 2 s).
 
+**Revisão de código do passo 3 (2026-09-09).** Dois achados que valem além do chat:
+(1) em `public`, os default privileges do Supabase dão EXECUTE a `anon` e `authenticated`
+em toda função nova — `REVOKE … FROM PUBLIC` não basta, e uma prova que só olha o
+pseudo-papel `public` passa com o furo aberto (a RPC de abrir escopo do chat ficou 1
+commit executável por qualquer anon key). Prova certa é o inventário POSITIVO do papel:
+"alcança exatamente isto". (2) `backend/.dockerignore` exclui `*.md`: arquivo de dado
+lido em runtime com essa extensão some da imagem e só quebra em produção. E uma de
+processo: `git reset --hard` num teste de hook apaga a árvore inteira, não só o commit
+temporário — teste de hook roda em worktree descartável.
+
 Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
-que a 149 ensinou).
+que a 149 ensinou e com o achado dos default privileges de anon/authenticated).
 
 ## O pré-filtro que escondia o conflito (migration 146) — 2026-09-08
 

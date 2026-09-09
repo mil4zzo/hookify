@@ -13,6 +13,8 @@ ENV/
 .env
 .env.local
 *.md
+# o dicionario de metricas do chat vai no prompt: entra na imagem (revisao do passo 3)
+!app/services/chat/metrics_dictionary.md
 scripts/
 test_*.py
 *_test.py

@@ -247,6 +247,20 @@ pré-cálculo).
 Risco residual aceito (BAIXO): `pg_proc.prosrc`/`pg_views` são legíveis por qualquer
 papel — o modelo pode ler o corpo das RPCs. Código não é dado de usuário.
 
+Risco residual aceito (BAIXO, um papel só): todo usuário do chat é a mesma sessão
+`chat_readonly` (no máximo 4, uma conexão por worker). Sessões do **mesmo** papel
+enxergam o texto SQL umas das outras em `pg_stat_activity` (literais com nomes de pack e
+anúncio) e `pg_cancel_backend` vale entre elas. Sessões de outros papéis ficam ocultas
+(testado). Um papel por usuário resolveria e não cabe na v1; reavaliar como produto.
+
+**Fronteira de confiança é o banco** (revisão de código do passo 3): `chat_open_scope`
+recebe `(ator, packs, evento)` e deriva acesso, dono, datas atuais, evento normalizado e
+corte de MQL **dentro** da RPC (SECURITY DEFINER, só `service_role` — e revogada de
+`anon`/`authenticated`, que em `public` herdam EXECUTE pelos default privileges do
+Supabase). O Python não consegue cunhar token para pack que o ator não lê, e não existe
+segunda cópia da regra de MQL. Packs sobrepostos são recusados na **criação** da
+conversa (`detect_pack_conflicts`, custo 1,3–2,4 s), não por mensagem.
+
 Risco residual aceito (MÉDIO): `work_mem` é USERSET — `set_config('work_mem', …, true)`
 dentro da subquery sobe a memória de **uma** consulta, e não há como proibir para
 não-superuser. Teto real = `statement_timeout` 10 s × 1 conexão por worker (≤ 4
