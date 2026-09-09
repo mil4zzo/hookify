@@ -69,13 +69,13 @@ deploy sem erro 42501 no Sentry.
 **Estado em 2026-09-08 — lab verde, produção pendente.**
 - Lab refeito do dump de produção do dia **com owners e ACLs** (o roteiro do
   `tests/README.md` usava `--no-owner --no-acl`, o que tornaria qualquer teste de
-  privilégio inútil). Paridade provada: 150 pares (função × papel) de
+  privilégio inútil). Paridade provada: 148 pares (função × papel) de
   `has_function_privilege` idênticos a produção; contagens, constraints, índices,
   triggers e policies iguais.
 - Migration `147_execute_de_funcoes_deixa_de_ser_public.sql` + `147_rollback.sql` +
   `tests/147_execute_nao_e_public.test.sql` (14 asserções). Sequência executada:
   sabotagem antes (falha em A0) → aplicar (COMMIT, 6 pares perdidos, todos os
-  esperados) → teste OK → rollback (estado volta a ser idêntico a produção, 150 pares)
+  esperados) → teste OK → rollback (estado volta a ser idêntico a produção, 148 pares)
   → teste falha de novo → reaplicar OK → aplicar por cima: idempotente.
 - Regressão: 128 (32), 140 (17), 144 (12), 146 (5) OK. **134 e 142 já estavam quebrados antes da 149**:
   chamam `fetch_entity_performance_v133` e `fetch_manager_performance_base_v140`,

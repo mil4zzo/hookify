@@ -2,7 +2,7 @@
 -- 21 rotinas que o tinham (12 SECURITY DEFINER + 9 auxiliares; as outras 16 ja
 -- eram fechadas por migrations anteriores e continuam fechadas) e o built-in de
 -- PUBLIC nos default privileges globais do papel postgres. Lista conferida par a
--- par contra producao em 2026-09-08 (150 pares funcao x papel identicos ao lab).
+-- par contra producao em 2026-09-08 (148 pares funcao x papel identicos ao lab).
 -- So para emergencia (uma tela do app quebrando com 42501 depois do deploy);
 -- nao e para ficar aplicado.
 BEGIN;

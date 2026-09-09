@@ -4393,7 +4393,7 @@ criando uma função e conferindo. (2) O `Forbidden` das RPCs usa errcode 42501,
 "papel sem grant recebe 42501" não distingue nada. (3) Um rollback ingênuo (`GRANT … ON
 ALL ROUTINES TO PUBLIC`) abre 16 funções que já eram fechadas; o rollback certo lista as
 21 que tinham PUBLIC. (4) O lab só serve para privilégio se restaurado com owners e ACLs
-— e a paridade se mede por `has_function_privilege` par a par (150 pares), não por md5
+— e a paridade se mede por `has_function_privilege` par a par (148 pares), não por md5
 do `proacl`, cuja ordem muda com re-grant. Regressão: 134 e 142 já estavam quebrados
 antes (apontam para RPCs apagadas pela 145).
 

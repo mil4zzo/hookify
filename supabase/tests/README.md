@@ -102,7 +102,7 @@ pg_restore -d hookify_lab --section=post-data hookify.dump
 # auth.users e recrie as 6 constraints (schema.sql, "REFERENCES auth.users").
 ```
 
-Paridade com producao: compare `has_function_privilege` par a par (150 pares em
+Paridade com producao: compare `has_function_privilege` par a par (148 pares em
 2026-09-08), nao o md5 de `proacl` — a ordem das entradas muda com re-grant.
 
 ```bash
