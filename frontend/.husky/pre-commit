@@ -1,4 +1,20 @@
 set -e
-cd frontend
-npm run check:design-system
-npx tsc --noEmit
+
+# Numeracao de migration: nao depende de node, roda em qualquer worktree.
+sh supabase/check_migration_numbers.sh
+
+# Checagens do frontend: so quando ha arquivo de frontend/ no commit, e exigem
+# node_modules DESTE worktree (o `_` do husky e o node_modules sao gerados pelo
+# npm install e nao vao para o git — num worktree novo eles nao existem, e sem
+# eles o git nao acha hook nenhum).
+if git diff --cached --name-only | grep '^frontend/' | grep -qv '^frontend/\.husky/'; then
+  if [ ! -d frontend/node_modules ]; then
+    echo "ERRO: ha arquivos de frontend/ neste commit e frontend/node_modules nao existe."
+    echo "      Rode 'npm install' em frontend/ neste worktree — sem isso o"
+    echo "      check:design-system e o tsc nao rodam e a drift passa batida."
+    exit 1
+  fi
+  cd frontend
+  npm run check:design-system
+  npx tsc --noEmit
+fi

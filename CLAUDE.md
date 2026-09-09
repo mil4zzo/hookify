@@ -164,6 +164,27 @@ Tabelas: `ad_accounts`, `ad_metric_pack_map`, `ad_metrics`, `ad_sheet_integratio
 
 All schema changes must go through migration files — never edit `schema.sql` directly without a corresponding migration.
 
+**Numeração de migration (sessões em paralelo):** o próximo número é o maior encontrado
+em **todos os branches e worktrees**, não só no atual — duas sessões olhando o próprio
+branch chegam ao mesmo "próximo" e colidem (aconteceu em 2026-09-09: a marca de
+renomeação da planilha e o sandbox do chat pegaram 147/148 juntas).
+
+```bash
+git for-each-ref --format='%(refname:short)' refs/heads refs/remotes |
+  while read -r r; do git ls-tree -r --name-only "$r" -- supabase/migrations/; done |
+  sed -n 's|.*/\([0-9][0-9][0-9]\)_.*|\1|p' | sort -u | tail -1
+```
+
+O pre-commit roda `supabase/check_migration_numbers.sh` e recusa o commit quando o
+número já pertence a outra migration (em qualquer branch ou no próprio commit).
+`NNN_rollback.sql` e `NNN_x.template.sql` acompanham a migration `NNN` e não contam
+como número novo.
+
+**Worktree novo:** `frontend/.husky/_` e `frontend/node_modules` são gerados pelo
+`npm install` e não vão para o git — sem eles o git não acha hook nenhum e os checks
+passam batido. Ao criar um worktree, copie `frontend/.husky/_` de outro worktree (ou
+rode `npm install` em `frontend/`, necessário de qualquer forma para mexer no frontend).
+
 ---
 
 ## Documentation

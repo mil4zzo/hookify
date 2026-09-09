@@ -82,6 +82,12 @@ Sabotagens provadas em 2026-09-03 (o teste TEM de falhar com cada uma):
   (a função da 128 nem roda: `EXCEPT` com número de colunas diferente da `derive_row` nova);
 - `fetch_manager_performance_base_v140` com `max(v.value::bigint)` em vez de `sum(...)` no `custom_by_group` → falha em D1.
 
+## Numeracao de migration
+
+O proximo numero e o maior de TODOS os branches, nao so do atual (`CLAUDE.md`, secao
+Database). O pre-commit roda `supabase/check_migration_numbers.sh` e recusa numero ja
+usado; para checar a mao: `sh supabase/check_migration_numbers.sh`.
+
 ## Migrations 149 e 150 (privilegios e sandbox do Chat Analista)
 
 Testes de **privilegio** so valem num lab restaurado **com owners e ACLs** — o roteiro
