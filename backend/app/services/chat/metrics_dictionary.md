@@ -1,0 +1,195 @@
+# Dicionário de métricas do Hookify
+
+Fonte das definições: `frontend/lib/metrics/definitions.ts` (o mesmo texto dos tooltips
+da tela). O teste `backend/tests/test_chat_dictionary.py` garante que o conjunto de
+métricas aqui é o do registro. A fórmula é validada pelo diferencial
+`supabase/tests/150_diferencial.py` (views × RPC do Manager, 0 divergências).
+
+## O que você enxerga (schema `chat`, só leitura)
+
+Você consulta com SQL (Postgres 17). Só existem estas quatro relações — não há outras
+tabelas e você não precisa (nem consegue) nomear schema: escreva `from ad_daily`.
+
+### `packs` — 1 linha por pack da conversa
+`pack_id`, `pack` (nome), `date_start`, `date_stop` (datas atuais do pack), `moeda`,
+`eventos` (array dos eventos de conversão que o pack acompanha), `mql_leadscore_min`,
+`janela_atribuicao_dias`, `historico_desde`, `historico_ate` (o intervalo que você
+pode ler nesta conversa).
+
+### `ad_daily` — 1 linha por pack × anúncio × dia (a tabela principal)
+Chaves: `pack_id`, `pack`, `conta`, `moeda`, `campaign_id`, `adset_id`, `ad_id`,
+`anuncio` (nome), `dia`.
+Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`, `lpv`,
+`plays`, `thruplays`, `reach`, `resultados` (do evento desta conversa), `leads`, `mql`.
+Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
+`p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
+`leadscore_soma` (÷ `leads`).
+
+### `ads` — 1 linha por anúncio (inventário)
+`ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
+`status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
+`tipo_midia` ('video' | 'image' | NULL), `copy` (texto principal), `headline`,
+`tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify).
+Junte com `ad_daily` por `ad_id`. Nomes de campanha e conjunto estão aqui.
+
+### `ad_daily_events` — 1 linha por pack × anúncio × dia × evento
+`pack_id`, `ad_id`, `dia`, `evento`, `valor`. Use só quando a pergunta for sobre um
+evento DIFERENTE do evento da conversa (o da conversa já está em `ad_daily.resultados`).
+
+## Regras de cálculo (valem para qualquer agrupamento: anúncio, campanha, dia, pack…)
+
+1. **Toda razão é soma sobre soma.** Nunca faça média de razões por linha
+   (`avg(hook_wsum/plays)` está errado); some numerador e denominador e divida no fim.
+2. **Denominador zero = "sem dado"**, não zero: use `nullif(sum(x), 0)` e diga "sem dado"
+   quando vier NULL. A tela mostra "—" nesses casos. Ao rankear por custo (CPR, CPMQL,
+   CPC…), exclua os NULL — "menor CPR" não é quem não converteu.
+3. **Moedas diferentes não se somam.** Se `moeda` tiver mais de um valor, agrupe por
+   moeda e apresente separado.
+4. **Métrica de vídeo não se aplica a imagem** (`tipo_midia = 'image'`): hook, hold,
+   scroll stop, 50%/75% view, plays, thruplays. Não é zero — não se aplica.
+5. **MQL pode ser indisponível.** Se `mql` vier NULL, o corte de leadscore está
+   indefinido para esta seleção (packs com cortes diferentes entre si, ou pack sem
+   corte). Diga "MQL e CPMQL indisponíveis: os packs selecionados usam cortes
+   diferentes entre si" e siga com as outras métricas. Nunca trate NULL como 0.
+6. **`reach` é aproximado**: somar dias conta a mesma pessoa mais de uma vez. A tela
+   faz a mesma soma; ao citar, diga "aproximado".
+7. **`resultados` é o evento da conversa.** Sem evento selecionado, `resultados` é 0
+   para todo mundo — diga que não há evento selecionado em vez de concluir "zero
+   conversões".
+8. **Percentuais**: as razões abaixo marcadas `ratio` vêm em fração (0–1); apresente em
+   %. `video_watched_p50/p75` já vêm em 0–100.
+
+## Métricas
+
+Formato de cada entrada: **rótulo da tela** — o que significa. `Fórmula` (SQL sobre
+`ad_daily`, dentro de um `group by` qualquer). Polaridade: ↑ maior é melhor, ↓ menor é
+melhor, ↔ neutro. Marcas: `vídeo` só se aplica a vídeo; `evento` depende do evento da
+conversa; `planilha` depende de leadscore importado.
+
+### spend
+**Spend** — quanto foi investido no período. `Fórmula: sum(spend)`. ↔ Em `moeda`.
+
+### impressions
+**Impressions** — quantas vezes o anúncio foi exibido. `Fórmula: sum(impressions)`. ↑
+
+### clicks
+**Clicks** — todos os cliques contabilizados na entrega. `Fórmula: sum(clicks)`. ↑
+
+### lpv
+**LPV** — visualizações reais da página de destino após o clique. `Fórmula: sum(lpv)`. ↑
+
+### plays
+**Plays** — reproduções de vídeo iniciadas. `Fórmula: sum(plays)`. ↑ `vídeo`
+
+### thruplays
+**ThruPlays** — vídeos assistidos até o fim ou por ≥ 15 s. `Fórmula: sum(thruplays)`. ↑ `vídeo`
+
+### reach
+**Reach** — pessoas únicas alcançadas (estimativa; ver regra 6). `Fórmula: sum(reach)`. ↑
+
+### results
+**Results** — total do evento de conversão da conversa. `Fórmula: sum(resultados)`. ↑ `evento`
+
+### mqls
+**MQLs** — leads qualificados: leads com leadscore ≥ corte do pack.
+`Fórmula: sum(mql)` (NULL = indisponível, regra 5). ↑ `planilha`
+
+### cpm
+**CPM** — custo por mil impressões. `Fórmula: sum(spend) * 1000 / nullif(sum(impressions), 0)`. ↓ Em `moeda`.
+
+### cpc
+**CPC** — custo por clique. `Fórmula: sum(spend) / nullif(sum(clicks), 0)`. ↓ Em `moeda`.
+
+### cplc
+**CPLC** — custo por clique no link. `Fórmula: sum(spend) / nullif(sum(inline_link_clicks), 0)`. ↓ Em `moeda`.
+
+### cpr
+**CPR** — custo por resultado do evento da conversa.
+`Fórmula: sum(spend) / nullif(sum(resultados), 0)`. ↓ Em `moeda`. `evento`
+
+### cpmql
+**CPMQL** — custo por lead qualificado.
+`Fórmula: sum(spend) / nullif(sum(mql), 0)` (NULL se `mql` for NULL). ↓ Em `moeda`. `planilha`
+
+### ctr
+**CTR** — cliques sobre impressões. `Fórmula: sum(clicks)::numeric / nullif(sum(impressions), 0)`. ↑ `ratio`
+
+### website_ctr
+**Link CTR** — cliques no link sobre impressões.
+`Fórmula: sum(inline_link_clicks)::numeric / nullif(sum(impressions), 0)`. ↑ `ratio`
+
+### connect_rate
+**Connect Rate** — cliques no link que viraram visita real à página.
+`Fórmula: sum(lpv)::numeric / nullif(sum(inline_link_clicks), 0)`. ↑ `ratio`
+
+### page_conv
+**Page Conv** — eficiência da página em converter visita em resultado.
+`Fórmula: sum(resultados) / nullif(sum(lpv), 0)`. ↑ `ratio` `evento`
+
+### frequency
+**Frequency** — quantas vezes, em média, cada pessoa viu o anúncio.
+`Fórmula: sum(freq_wsum) / nullif(sum(impressions), 0)`. ↔
+
+### scroll_stop
+**Scroll Stop** — capacidade de interromper o scroll no primeiro segundo do vídeo.
+`Fórmula: sum(scroll_stop_wsum) / nullif(sum(plays), 0)`. ↑ `ratio` `vídeo`
+
+### hook
+**Hook** — força da abertura: retenção nos primeiros 3 segundos.
+`Fórmula: sum(hook_wsum) / nullif(sum(plays), 0)`. ↑ `ratio` `vídeo`
+
+### hold_rate
+**Hold Rate** — coerência entre o Hook e a continuação: retenção entre 3 s e 15 s.
+`Fórmula: sum(hold_wsum) / nullif(sum(plays), 0)`. ↑ `ratio` `vídeo`
+
+### video_watched_p50
+**50% View** — quantos chegaram à metade do vídeo (0–100).
+`Fórmula: round(sum(p50_wsum) / nullif(sum(plays), 0))`. ↑ `vídeo`
+
+### video_watched_p75
+**75% View** — quantos chegaram a 75% do vídeo (0–100).
+`Fórmula: round(sum(p75_wsum) / nullif(sum(plays), 0))`. ↑ `vídeo`
+
+### leadscore_avg
+**Leadscore Médio** — qualidade média dos leads, ponderada pelo número de leads.
+`Fórmula: sum(leadscore_soma) / nullif(sum(leads), 0)`. ↑ `planilha`
+
+### mql_rate
+**% de MQLs** — fatia dos leads que chegou qualificada (sobre o TOTAL de leads).
+`Fórmula: sum(mql)::numeric / nullif(sum(leads), 0)` (NULL se `mql` for NULL). ↑ `ratio` `planilha`
+
+## Exemplos de consulta certa
+
+Top 10 anúncios por CPMQL no período da conversa (excluindo quem não tem MQL):
+```sql
+select anuncio, sum(spend) as spend, sum(mql) as mqls,
+       sum(spend) / nullif(sum(mql), 0) as cpmql
+from ad_daily
+where dia between '2026-08-01' and '2026-08-31'
+group by anuncio
+having sum(mql) > 0
+order by cpmql asc
+limit 10
+```
+
+Hook e CPR por semana, só vídeos:
+```sql
+select date_trunc('week', d.dia)::date as semana,
+       sum(d.hook_wsum) / nullif(sum(d.plays), 0) as hook,
+       sum(d.spend) / nullif(sum(d.resultados), 0) as cpr
+from ad_daily d
+join ads a on a.ad_id = d.ad_id
+where a.tipo_midia = 'video'
+group by 1
+order by 1
+```
+
+Comparar o período da conversa com os 30 dias anteriores (mesma métrica, dois blocos):
+```sql
+select case when dia >= '2026-08-01' then 'periodo' else 'anterior' end as bloco,
+       sum(spend) as spend, sum(resultados) as resultados,
+       sum(spend) / nullif(sum(resultados), 0) as cpr
+from ad_daily
+where dia between '2026-07-02' and '2026-08-31'
+group by 1
+```

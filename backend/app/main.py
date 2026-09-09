@@ -200,6 +200,21 @@ async def _cap_threadpool() -> None:
         logger.warning("[startup] nao foi possivel ajustar o threadpool: %s", exc)
 
 
+@app.on_event("shutdown")
+async def _close_chat_sandbox_pool() -> None:
+    """Fecha o pool do sandbox do chat (asyncpg), se ele chegou a ser criado.
+
+    O pool nasce na primeira consulta, nunca no startup — um worker que nunca
+    atendeu o chat nao segura conexao no banco de 60 (dec. 28 do design).
+    """
+    try:
+        from app.services.chat import sandbox as chat_sandbox
+
+        await chat_sandbox.close_pool()
+    except Exception as exc:  # nunca atrapalhar o shutdown
+        logger.warning("[shutdown] pool do sandbox do chat: %s", exc)
+
+
 @app.get("/")
 def root():
     """Health check endpoint."""

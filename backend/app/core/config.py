@@ -189,3 +189,44 @@ try:
 except ValueError:
     DB_BACKGROUND_MAX_CONCURRENT_CALLS = 5
 DB_BACKGROUND_MAX_CONCURRENT_CALLS = max(1, min(DB_BACKGROUND_MAX_CONCURRENT_CALLS, DB_MAX_CONCURRENT_CALLS))
+
+
+# ---------------------------------------------------------------------------
+# Chat Analista (documentation/chat-analista-design.md, secao 6.8)
+# ---------------------------------------------------------------------------
+# Kill switch: desligado => toda rota do chat responde 503 antes de tocar em
+# banco ou API. Padrao desligado: liga por ambiente, nunca por deploy.
+CHAT_ENABLED = os.getenv("CHAT_ENABLED", "false").lower() in ("true", "1", "yes")
+# Conexao DIRETA como o papel de login chat_readonly (migration 150), via pooler
+# do Supabase em transaction mode (usuario `chat_readonly.<ref>`). NUNCA a URL do
+# postgres nem do service role: o sandbox so e seguro porque este papel nao e
+# membro de nada e so enxerga o schema `chat`.
+CHAT_DATABASE_URL = os.getenv("CHAT_DATABASE_URL")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "claude-opus-5")
+
+
+def _chat_int(name: str, default: int, lo: int, hi: int) -> int:
+    try:
+        v = int(os.getenv(name) or default)
+    except ValueError:
+        v = default
+    return max(lo, min(v, hi))
+
+
+# Saida de uma consulta (entra no contexto do modelo): linhas e bytes.
+CHAT_SANDBOX_MAX_ROWS = _chat_int("CHAT_SANDBOX_MAX_ROWS", 500, 50, 5000)
+CHAT_SANDBOX_MAX_BYTES = _chat_int("CHAT_SANDBOX_MAX_BYTES", 40_000, 5_000, 400_000)
+# Timeout no servidor (tambem gravado no ALTER ROLE) e no cliente (cancela a query).
+CHAT_SANDBOX_STATEMENT_TIMEOUT_S = _chat_int("CHAT_SANDBOX_STATEMENT_TIMEOUT_S", 10, 2, 60)
+CHAT_SANDBOX_CLIENT_TIMEOUT_S = _chat_int("CHAT_SANDBOX_CLIENT_TIMEOUT_S", 12, 3, 90)
+# 1 conexao por worker (dec. 28): banco Micro de 60 conexoes ja caiu por esgotamento.
+CHAT_SANDBOX_POOL_SIZE = _chat_int("CHAT_SANDBOX_POOL_SIZE", 1, 1, 4)
+# Escopo de uma mensagem em chat.query_scopes (apagado no fim; sweep pega orfaos).
+CHAT_SCOPE_TTL_S = _chat_int("CHAT_SCOPE_TTL_S", 300, 30, 900)
+# Freios de custo (passo 4 do plano; declarados aqui para ficarem num lugar so).
+CHAT_DAILY_MESSAGE_QUOTA = _chat_int("CHAT_DAILY_MESSAGE_QUOTA", 40, 1, 10_000)
+CHAT_MAX_OUTPUT_TOKENS = _chat_int("CHAT_MAX_OUTPUT_TOKENS", 4_000, 256, 32_000)
+CHAT_MAX_INPUT_TOKENS_PER_MESSAGE = _chat_int("CHAT_MAX_INPUT_TOKENS_PER_MESSAGE", 400_000, 20_000, 4_000_000)
+CHAT_MAX_TURNS = _chat_int("CHAT_MAX_TURNS", 15, 1, 50)
+CHAT_MAX_SECONDS = _chat_int("CHAT_MAX_SECONDS", 180, 30, 900)
+

@@ -183,7 +183,8 @@ como número novo.
 **Worktree novo:** `frontend/.husky/_` e `frontend/node_modules` são gerados pelo
 `npm install` e não vão para o git — sem eles o git não acha hook nenhum e os checks
 passam batido. Ao criar um worktree, copie `frontend/.husky/_` de outro worktree (ou
-rode `npm install` em `frontend/`, necessário de qualquer forma para mexer no frontend).
+rode `npm install` em `frontend/`, necessário de qualquer forma para mexer no frontend). O mesmo vale para `backend/.env`: copie de outro worktree — parte da suíte do
+backend lê `SUPABASE_URL` do ambiente e falha sem ele.
 
 ---
 

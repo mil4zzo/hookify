@@ -1,0 +1,211 @@
+"""Sandbox de SQL do Chat Analista — a unica porta do modelo para o banco.
+
+O modelo escreve SQL livre; este modulo o executa numa CONEXAO DIRETA ao
+Postgres como o papel de login `chat_readonly` (migration 150), fora do
+PostgREST e fora do service role. O papel nao e membro de nada, nao tem
+BYPASSRLS, so enxerga o schema `chat` (views), e carrega no proprio ALTER ROLE
+o statement_timeout de 10 s, o read-only e o search_path. Por que nao por
+PostgREST: `SET ROLE` e proibido em SECURITY DEFINER e `set_config('role', …)`
+escapa via `authenticator` (revisao do design, 8.1 #1–#2).
+
+Como cada consulta roda (a ordem importa — ver 6.2 do design):
+  BEGIN (read only)
+  SET LOCAL statement_timeout = '10s'      -- statement PROPRIO, anterior ao do modelo
+  select set_config('app.chat_scope_token', $1, true)   -- token como bind param
+  select coalesce(jsonb_agg(t), '[]') from (select * from (
+    <SQL do modelo>
+  ) q limit 501) t                          -- subquery: ';', DDL, DML e comentario
+                                            -- aberto viram erro de sintaxe
+O escopo (packs, dono, evento, corte de MQL, cerca) esta em chat.query_scopes,
+que o papel NAO le: as views chamam chat.scope(), que so devolve a linha do
+token que esta no GUC. Token errado => 0 linhas.
+
+Limites: 500 linhas / ~40 KB sao limite de SAIDA (o resultado entra no
+contexto do modelo). O teto de CUSTO no banco e statement_timeout x tamanho do
+pool (1 conexao por worker, dec. 28 — banco Micro de 60 conexoes).
+
+Pool: asyncpg, min_size=0 (nao segura conexao a toa), max_size=1 por processo,
+statement_cache_size=0 (obrigatorio no Supavisor em transaction mode: prepared
+statement nomeado quebra com "prepared statement does not exist").
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from app.core import config
+
+logger = logging.getLogger(__name__)
+
+_pool: Any = None
+_pool_lock: Optional[asyncio.Lock] = None
+
+
+class SandboxUnavailable(RuntimeError):
+    """Sem CHAT_DATABASE_URL: o sandbox nao existe neste ambiente."""
+
+
+@dataclass
+class QueryResult:
+    rows: list[dict]
+    truncated: bool
+    truncated_reason: Optional[str]     # 'rows' | 'bytes' | None
+    duration_ms: int
+    error: Optional[str] = None         # mensagem legivel pelo modelo (e pelo usuario)
+    sqlstate: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    def as_tool_payload(self) -> dict:
+        """O que volta para o modelo como tool_result."""
+        if not self.ok:
+            return {"error": self.error, "sqlstate": self.sqlstate, "duration_ms": self.duration_ms}
+        payload: dict[str, Any] = {"rows": self.rows, "row_count": len(self.rows), "duration_ms": self.duration_ms}
+        if self.truncated:
+            payload["truncated"] = True
+            payload["truncated_reason"] = self.truncated_reason
+            payload["hint"] = (
+                "Resultado cortado. Agregue no banco (group by / sum) ou filtre mais — "
+                "o limite e de 500 linhas e ~40 KB por consulta."
+            )
+        return payload
+
+
+def build_wrapper(sql: str, max_rows: int = config.CHAT_SANDBOX_MAX_ROWS) -> str:
+    """Embute o SQL do modelo como subquery.
+
+    Um ';' no FIM e inofensivo e comum (o modelo termina a frase) — sai. Um ';'
+    no MEIO continua dentro da subquery e vira erro de sintaxe, que e o que deve
+    ser: a gramatica, nao uma blocklist, e o que impede DDL/DML. A quebra de
+    linha antes do fechamento impede que um '--' no fim do SQL engula o ') q'.
+    """
+    body = (sql or "").strip()
+    while body.endswith(";"):
+        body = body[:-1].rstrip()
+    if not body:
+        raise ValueError("SQL vazio")
+    return (
+        "select coalesce(jsonb_agg(t), '[]'::jsonb) from (select * from (\n"
+        f"{body}\n"
+        f") q limit {int(max_rows) + 1}) t"
+    )
+
+
+def cap_rows(rows: list[dict], max_rows: int, max_bytes: int) -> tuple[list[dict], Optional[str]]:
+    """Aplica os dois tetos de saida. Devolve (linhas, motivo do corte ou None)."""
+    reason: Optional[str] = None
+    if len(rows) > max_rows:
+        rows = rows[:max_rows]
+        reason = "rows"
+    total = 2  # "[]"
+    kept: list[dict] = []
+    for row in rows:
+        size = len(json.dumps(row, ensure_ascii=False, default=str)) + 1
+        if total + size > max_bytes and kept:
+            reason = reason or "bytes"
+            break
+        total += size
+        kept.append(row)
+    return kept, reason
+
+
+async def get_pool():
+    """Pool por processo, criado na primeira consulta (nunca no startup)."""
+    global _pool, _pool_lock
+    if _pool is not None:
+        return _pool
+    if not config.CHAT_DATABASE_URL:
+        raise SandboxUnavailable("CHAT_DATABASE_URL nao configurada — o sandbox do chat esta desligado")
+    if _pool_lock is None:
+        _pool_lock = asyncio.Lock()
+    async with _pool_lock:
+        if _pool is None:
+            import asyncpg  # dependencia so do chat; import tardio para a suite sem ele
+
+            _pool = await asyncpg.create_pool(
+                config.CHAT_DATABASE_URL,
+                min_size=0,
+                max_size=config.CHAT_SANDBOX_POOL_SIZE,
+                statement_cache_size=0,
+                command_timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S,
+            )
+            logger.info("[chat] pool do sandbox criado (max_size=%s)", config.CHAT_SANDBOX_POOL_SIZE)
+    return _pool
+
+
+async def close_pool() -> None:
+    """Fecha o pool E solta o lock: os dois pertencem ao event loop em que nasceram."""
+    global _pool, _pool_lock
+    pool, _pool, _pool_lock = _pool, None, None
+    if pool is not None:
+        await pool.close()
+
+
+_TIMEOUT_MSG = (
+    "A consulta passou do limite de {s} s e foi cancelada. Filtre mais (menos dias, "
+    "menos anuncios) ou agregue no banco em vez de listar linhas."
+)
+
+
+async def run_query(sql: str, token: str) -> QueryResult:
+    """Executa o SQL do modelo no sandbox. Nunca levanta: erro volta em QueryResult."""
+    t0 = time.perf_counter()
+
+    def _ms() -> int:
+        return int((time.perf_counter() - t0) * 1000)
+
+    try:
+        wrapper = build_wrapper(sql)
+    except ValueError as exc:
+        return QueryResult([], False, None, _ms(), error=str(exc), sqlstate="EMPTY")
+
+    try:
+        pool = await get_pool()
+    except SandboxUnavailable as exc:
+        return QueryResult([], False, None, _ms(), error=str(exc), sqlstate="UNAVAILABLE")
+
+    import asyncpg
+
+    try:
+        async with pool.acquire(timeout=15) as conn:
+            async with conn.transaction(readonly=True):
+                await conn.execute(
+                    f"SET LOCAL statement_timeout = '{int(config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S)}s'"
+                )
+                await conn.fetchval("select set_config('app.chat_scope_token', $1, true)", str(token))
+                raw = await asyncio.wait_for(
+                    conn.fetchval(wrapper), timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S
+                )
+    except asyncpg.QueryCanceledError:
+        return QueryResult([], False, None, _ms(),
+                           error=_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S),
+                           sqlstate="57014")
+    except asyncpg.PostgresError as exc:
+        # A mensagem do Postgres e o que o modelo precisa para corrigir a consulta
+        # (coluna inexistente, tipo errado). detail/hint quando existem.
+        parts = [getattr(exc, "message", None) or str(exc)]
+        for attr in ("detail", "hint"):
+            v = getattr(exc, attr, None)
+            if v:
+                parts.append(v)
+        return QueryResult([], False, None, _ms(), error=" — ".join(parts),
+                           sqlstate=getattr(exc, "sqlstate", None) or "XX000")
+    except (asyncio.TimeoutError, TimeoutError):
+        return QueryResult([], False, None, _ms(),
+                           error=_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S),
+                           sqlstate="57014")
+    except Exception as exc:  # noqa: BLE001 — o loop do agente nunca pode cair por causa do sandbox
+        logger.exception("[chat] falha inesperada no sandbox")
+        return QueryResult([], False, None, _ms(),
+                           error=f"Falha no sandbox: {type(exc).__name__}", sqlstate="XX000")
+
+    rows_any = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or [])
+    rows = [r for r in rows_any if isinstance(r, dict)]
+    kept, reason = cap_rows(rows, config.CHAT_SANDBOX_MAX_ROWS, config.CHAT_SANDBOX_MAX_BYTES)
+    return QueryResult(kept, reason is not None, reason, _ms())

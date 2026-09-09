@@ -206,6 +206,30 @@ regenerado.
 - `test_chat_dictionary.py`: chaves do `.md` = `MetricKey` de `definitions.ts` menos
   `score` (parser por regex do `.ts`).
 
+**Estado em 2026-09-09 — feito.**
+- `services/chat/sandbox.py`: pool `asyncpg` (1/worker, `min_size=0`,
+  `statement_cache_size=0`, criado na 1ª consulta, fechado no shutdown do app),
+  `build_wrapper` (subquery + `limit 501`, `;` final removido, quebra de linha antes do
+  fechamento contra `--`), `run_query` que nunca levanta (erro do Postgres volta legível
+  com sqlstate; 57014 vira mensagem de "filtre mais"), `cap_rows` (500 linhas / 40 KB).
+- `services/chat/scope.py`: `resolve_scope` (acesso e dono por `resolve_pack_access`;
+  pack inacessível → `missing_pack_ids`; evento normalizado e resolvido em
+  `conversion_keys`; corte único de MQL; cerca das datas atuais), `open_scope`/`close_scope`
+  pelas RPCs da 150.
+- `services/chat/metrics_dictionary.md` (26 métricas, 4 views, 8 regras, 3 exemplos) +
+  `prompt.py` (regras → dicionário com `cache_control` → setup por último; sem
+  "foco/cerca" no texto; ~10,9 k chars estáticos).
+- `config.py`: todos os `CHAT_*` de §6.8 num bloco só; `ENV_TEMPLATE.md` atualizado.
+- Testes: 33 unitários sem banco (wrapper, tetos, escopo com Supabase falso, dicionário ×
+  `definitions.ts`) + 9 no lab **como `chat_readonly`** (`CHAT_DATABASE_URL` de lab):
+  select, 501 → truncado, 42601, 42703 com a mensagem do Postgres, `public.*` → 42501,
+  `pg_sleep(20)` → 57014 em < 13 s, **`SET LOCAL` de 3 s cancela em ~3 s** (prova que o
+  wrapper vale, não só o `ALTER ROLE`), token desconhecido → 0 linhas. Suíte inteira do
+  backend: 507 passando.
+- Armadilhas: o pool do asyncpg pertence ao event loop em que nasceu — teste que usa
+  `asyncio.run` por chamada precisa criar e fechar o pool no mesmo loop; worktree novo
+  não tem `backend/.env` (gitignored) e um teste antigo depende dele.
+
 ---
 
 ## Passo 4 — Backend: agente e freios (2 dias)

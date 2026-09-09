@@ -45,6 +45,26 @@ ENCRYPTION_KEY=sua_chave_de_criptografia_aqui
 # AssemblyAI (transcrição de vídeos)
 ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 
+# Chat Analista (documentation/chat-analista-design.md, seção 6.8). Desligado por
+# padrão: toda rota do chat responde 503 até CHAT_ENABLED=true.
+# CHAT_ENABLED=false
+# ANTHROPIC_API_KEY=sk-ant-...
+# CHAT_MODEL=claude-opus-5
+# Conexão DIRETA do sandbox de SQL como o papel de login chat_readonly (migration
+# 150), pelo pooler do Supabase em transaction mode (usuário chat_readonly.<ref>,
+# porta 6543). NUNCA a URL do postgres/service role: o sandbox só é seguro porque
+# esse papel não é membro de nada e só enxerga o schema `chat`. A senha do papel
+# é definida FORA do git: psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD"
+#   -c "alter role chat_readonly password :'pw'".
+# CHAT_DATABASE_URL=postgresql://chat_readonly.<ref>:SENHA@aws-0-<regiao>.pooler.supabase.com:6543/postgres
+# Tetos (todos opcionais; os padrões são os da fase interna):
+# CHAT_SANDBOX_MAX_ROWS=500            CHAT_SANDBOX_MAX_BYTES=40000
+# CHAT_SANDBOX_STATEMENT_TIMEOUT_S=10  CHAT_SANDBOX_CLIENT_TIMEOUT_S=12
+# CHAT_SANDBOX_POOL_SIZE=1             CHAT_SCOPE_TTL_S=300
+# CHAT_DAILY_MESSAGE_QUOTA=40          CHAT_MAX_OUTPUT_TOKENS=4000
+# CHAT_MAX_INPUT_TOKENS_PER_MESSAGE=400000
+# CHAT_MAX_TURNS=15                    CHAT_MAX_SECONDS=180
+
 # Google OAuth (Leadscore via Google Sheets)
 GOOGLE_OAUTH_CLIENT_ID=seu_google_client_id_aqui
 GOOGLE_OAUTH_CLIENT_SECRET=seu_google_client_secret_aqui
