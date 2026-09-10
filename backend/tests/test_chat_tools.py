@@ -300,6 +300,63 @@ class TestOpenAIAdapter(unittest.TestCase):
         self.assertEqual(seen["tool_choice"], "auto")
         self.assertEqual(seen["messages"], [])   # sem system vazio
 
+    def test_reasoning_refusal_retries_once_with_none_and_remembers(self):
+        """A familia gpt-5.6 recusa ferramentas+raciocinio no chat/completions. O
+        cliente aprende pela mensagem da API (nao por lista de modelos), repete UMA
+        vez com 'none' e ja sai assim nas chamadas seguintes."""
+        try:
+            import openai
+        except ImportError:  # pragma: no cover
+            self.skipTest("sem SDK da OpenAI")
+        client = llm_client.OpenAILLMClient(api_key="k", model="gpt-5.6-terra")
+        enviados = []
+        ok = {"choices": [{"finish_reason": "stop", "message": {"content": "pronto"}}],
+              "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+        def _recusa():
+            return openai.APIStatusError(
+                "Function tools with reasoning_effort are not supported for gpt-5.6-terra "
+                "in /v1/chat/completions. To use function tools, use /v1/responses or set "
+                "reasoning_effort to 'none'.",
+                response=mock.Mock(status_code=400), body=None)
+
+        async def fake(**kw):
+            enviados.append(dict(kw))
+            if "reasoning_effort" not in kw:
+                raise _recusa()
+            return ok
+
+        ferramentas = [{"name": "run_query", "description": "d", "input_schema": {"type": "object"}}]
+        # o .env do desenvolvedor pode ter CHAT_OPENAI_REASONING_EFFORT=none; aqui
+        # queremos o caminho em que a recusa da API e quem ensina o cliente
+        with mock.patch.object(config, "CHAT_OPENAI_REASONING_EFFORT", ""),                 mock.patch.object(client._client.chat.completions, "create", fake):
+            r1 = asyncio.run(client.complete(system=[], tools=ferramentas, messages=[], max_tokens=10))
+            r2 = asyncio.run(client.complete(system=[], tools=ferramentas, messages=[], max_tokens=10))
+        self.assertEqual(r1.text, "pronto")
+        self.assertEqual(len(enviados), 3)                       # recusa + retentativa + 2a chamada direta
+        self.assertNotIn("reasoning_effort", enviados[0])
+        self.assertEqual(enviados[1]["reasoning_effort"], "none")
+        self.assertEqual(enviados[2]["reasoning_effort"], "none")  # aprendeu
+        self.assertEqual(r2.text, "pronto")
+
+    def test_reasoning_effort_from_config_is_sent(self):
+        try:
+            import openai  # noqa: F401
+        except ImportError:  # pragma: no cover
+            self.skipTest("sem SDK da OpenAI")
+        client = llm_client.OpenAILLMClient(api_key="k", model="m")
+        seen = {}
+
+        async def fake(**kw):
+            seen.update(kw)
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "x"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+        with mock.patch.object(config, "CHAT_OPENAI_REASONING_EFFORT", "low"), \
+                mock.patch.object(client._client.chat.completions, "create", fake):
+            asyncio.run(client.complete(system=[], tools=[], messages=[], max_tokens=10))
+        self.assertEqual(seen["reasoning_effort"], "low")
+
     def test_api_error_becomes_llm_error(self):
         try:
             import openai

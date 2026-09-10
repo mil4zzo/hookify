@@ -208,6 +208,12 @@ CHAT_MODEL = os.getenv("CHAT_MODEL", "claude-opus-5")
 CHAT_PROVIDER = (os.getenv("CHAT_PROVIDER") or "anthropic").strip().lower()
 CHAT_OPENAI_MODEL = os.getenv("CHAT_OPENAI_MODEL", "gpt-5")
 CHAT_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+# Esforco de raciocinio (familia gpt-5.6: none|low|medium|high|xhigh|max). Vazio =
+# nao enviar (o modelo usa o proprio padrao). ATENCAO: no /v1/chat/completions esses
+# modelos NAO aceitam ferramentas junto com raciocinio — e o chat sempre manda as 3
+# ferramentas. O cliente cai sozinho para 'none' quando a API recusa; raciocinio COM
+# ferramentas exigiria o endpoint /v1/responses, que ainda nao implementamos.
+CHAT_OPENAI_REASONING_EFFORT = (os.getenv("CHAT_OPENAI_REASONING_EFFORT") or "").strip().lower()
 
 
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:

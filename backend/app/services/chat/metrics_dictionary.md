@@ -51,20 +51,29 @@ evento DIFERENTE do evento da conversa (o da conversa já está em `ad_daily.res
 2. **Denominador zero = "sem dado"**, não zero: use `nullif(sum(x), 0)` e diga "sem dado"
    quando vier NULL. A tela mostra "—" nesses casos. Ao rankear por custo (CPR, CPMQL,
    CPC…), exclua os NULL — "menor CPR" não é quem não converteu.
-3. **Moedas diferentes não se somam.** Se `moeda` tiver mais de um valor, agrupe por
+3. **Ranking por razão exige volume.** Uma razão com denominador minúsculo vence
+   qualquer ordenação e não significa nada: no laboratório, o "melhor hook" era um
+   anúncio com **1 play** (100%), enquanto os bons de verdade tinham ~52% com 112 mil e
+   324 mil plays. Ao ordenar por QUALQUER razão (hook, hold, CTR, connect, page conv,
+   CPR, CPC, CPMQL…), filtre um mínimo no denominador e **diga o corte que usou e o
+   denominador do vencedor**. Regra prática, quando a pergunta não pedir outra coisa:
+   `plays >= 1000` (métricas de vídeo), `impressions >= 1000` (CTR, CPM),
+   `clicks >= 30` (CPC, connect), `resultados >= 10` (CPR, page conv), `leads >= 10`
+   (CPMQL). Se quase ninguém passar no corte, baixe o corte E avise.
+4. **Moedas diferentes não se somam.** Se `moeda` tiver mais de um valor, agrupe por
    moeda e apresente separado.
-4. **Métrica de vídeo não se aplica a imagem** (`tipo_midia = 'image'`): hook, hold,
+5. **Métrica de vídeo não se aplica a imagem** (`tipo_midia = 'image'`): hook, hold,
    scroll stop, 50%/75% view, plays, thruplays. Não é zero — não se aplica.
-5. **MQL pode ser indisponível.** Se `mql` vier NULL, o corte de leadscore está
+6. **MQL pode ser indisponível.** Se `mql` vier NULL, o corte de leadscore está
    indefinido para esta seleção (packs com cortes diferentes entre si, ou pack sem
    corte). Diga "MQL e CPMQL indisponíveis: os packs selecionados usam cortes
    diferentes entre si" e siga com as outras métricas. Nunca trate NULL como 0.
-6. **`reach` é aproximado**: somar dias conta a mesma pessoa mais de uma vez. A tela
+7. **`reach` é aproximado**: somar dias conta a mesma pessoa mais de uma vez. A tela
    faz a mesma soma; ao citar, diga "aproximado".
-7. **`resultados` é o evento da conversa.** Sem evento selecionado, `resultados` é 0
+8. **`resultados` é o evento da conversa.** Sem evento selecionado, `resultados` é 0
    para todo mundo — diga que não há evento selecionado em vez de concluir "zero
    conversões".
-8. **Percentuais**: as razões abaixo marcadas `ratio` vêm em fração (0–1); apresente em
+9. **Percentuais**: as razões abaixo marcadas `ratio` vêm em fração (0–1); apresente em
    %. `video_watched_p50/p75` já vêm em 0–100.
 
 ## Métricas

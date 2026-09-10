@@ -464,6 +464,25 @@ switch, cota, 409, cancelar, deploy no meio).
   organização ser verificada — o chat ficaria bloqueado por uma pendência de conta.
   9 testes novos do adaptador; `scripts/chat_models_probe.py` diz o que cada chave
   alcança. O cache da OpenAI é automático, então os `cache_control` são ignorados lá.
+- **Primeira resposta de verdade (2026-09-10)**, `gpt-5.6-terra` contra os dados do
+  laboratório, pelo caminho completo: 2 voltas, uma consulta, 6–10 s, **US$ 0,004–0,013**
+  por pergunta (cache da OpenAI pegou ~metade da entrada). O modelo seguiu as regras do
+  dicionário sem ajuda — disse "CPR sem dado (0 resultados)" em vez de zero, e nomeou
+  período e pack em toda afirmação.
+  - **Limite do endpoint**: a família `gpt-5.6` recusa ferramentas junto com raciocínio no
+    `/v1/chat/completions` ("use /v1/responses or set reasoning_effort to 'none'"), e o
+    loop sempre manda as 3 ferramentas. O cliente aprende pela mensagem da API, repete
+    uma vez com `none` e memoriza; `CHAT_OPENAI_REASONING_EFFORT=none` evita a ida e
+    volta recusada. Raciocínio + ferramentas exigiria implementar `/v1/responses` — não
+    feito, e só vale se a OpenAI virar o provedor definitivo.
+  - **Regra nova no dicionário (a 3), descoberta pela primeira resposta ruim**: o "melhor
+    hook rate" que ele deu era um anúncio com **1 play** (100%), enquanto os bons de
+    verdade tinham ~52% com 112 mil e 324 mil plays. Ranking por razão agora exige
+    mínimo no denominador e obriga a declarar o corte e o denominador do vencedor. Com a
+    regra, a mesma pergunta passou a responder "66,0%, com 3.606 plays (corte: mínimo de
+    1.000 plays)".
+  - **A decidir**: o chat agrupa por `ad_id`; a aba padrão do Manager ("Criativos")
+    agrupa por NOME. "Qual anúncio gastou mais" pode dar respostas diferentes da tela.
 - **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
   prática exigem 149/150 em produção — é o passo 7.
 

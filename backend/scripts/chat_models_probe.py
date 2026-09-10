@@ -77,7 +77,7 @@ def probe_openai(models: list[str]) -> None:
             print(f"   {model:30} (fora da lista desta chave)")
             continue
         try:
-            r = client.chat.completions.create(model=model, max_completion_tokens=1, messages=PING)
+            r = client.chat.completions.create(model=model, max_completion_tokens=16, messages=PING)
             print(f"   {model:30} OK  ({r.usage.prompt_tokens} tokens de entrada)")
         except Exception as exc:  # noqa: BLE001
             print(f"   {model:30} {_describe(exc)}")

@@ -299,6 +299,9 @@ class OpenAILLMClient:
         from openai import AsyncOpenAI  # import tardio: dependencia so do chat
 
         self.model = model or config.CHAT_OPENAI_MODEL
+        # Ligado quando a API recusa ferramentas+raciocinio: as chamadas seguintes
+        # deste processo ja saem com 'none' e nao gastam uma ida e volta a toa.
+        self._force_no_reasoning = False
         self._client = AsyncOpenAI(
             api_key=api_key or config.CHAT_OPENAI_API_KEY,
             max_retries=2,
@@ -325,19 +328,37 @@ class OpenAILLMClient:
             payload["tools"] = _tools_openai(tools)
             # {"type": "none"} da Anthropic = "none" no Chat Completions.
             payload["tool_choice"] = "none" if (tool_choice or {}).get("type") == "none" else "auto"
+        if self._force_no_reasoning and payload.get("tools"):
+            payload["reasoning_effort"] = "none"
+        elif config.CHAT_OPENAI_REASONING_EFFORT:
+            payload["reasoning_effort"] = config.CHAT_OPENAI_REASONING_EFFORT
         try:
             res = await self._client.chat.completions.create(**payload)
         except openai.APIStatusError as exc:
-            # Modelo antigo so aceita `max_tokens`; uma tentativa, sem insistir.
-            if exc.status_code == 400 and "max_completion_tokens" in str(exc):
+            # Duas incompatibilidades conhecidas, cada uma com UMA retentativa —
+            # ambas descobertas pela propria mensagem da API, nao por lista de modelos:
+            #   1. modelo antigo so aceita `max_tokens`;
+            #   2. modelo de raciocinio (familia gpt-5.6) NAO aceita ferramentas junto
+            #      com raciocinio neste endpoint: "use /v1/responses or set
+            #      reasoning_effort to 'none'". Como o loop SEMPRE manda ferramentas,
+            #      cair para 'none' e o que mantem o chat funcionando aqui.
+            text = str(exc)
+            retry = None
+            if exc.status_code == 400 and "max_completion_tokens" in text:
                 payload["max_tokens"] = payload.pop("max_completion_tokens")
-                try:
-                    res = await self._client.chat.completions.create(**payload)
-                except openai.APIError as exc2:
-                    raise LLMError(f"API da OpenAI falhou ({getattr(exc2, 'status_code', type(exc2).__name__)})") from exc2
-            else:
+                retry = "max_tokens"
+            elif exc.status_code == 400 and "reasoning_effort" in text and payload.get("tools"):
+                payload["reasoning_effort"] = "none"
+                self._force_no_reasoning = True
+                retry = "reasoning_effort=none"
+            if retry is None:
                 logger.warning("[chat] OpenAI falhou status=%s: %s", exc.status_code, exc)
                 raise LLMError(f"API da OpenAI falhou ({exc.status_code})") from exc
+            logger.info("[chat] OpenAI recusou o pedido; repetindo com %s", retry)
+            try:
+                res = await self._client.chat.completions.create(**payload)
+            except openai.APIError as exc2:
+                raise LLMError(f"API da OpenAI falhou ({getattr(exc2, 'status_code', type(exc2).__name__)})") from exc2
         except openai.APIError as exc:
             logger.warning("[chat] OpenAI falhou: %s", exc)
             raise LLMError(f"API da OpenAI falhou ({type(exc).__name__})") from exc
