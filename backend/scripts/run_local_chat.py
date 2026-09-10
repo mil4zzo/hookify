@@ -55,9 +55,12 @@ def _port_busy(port: int) -> bool:
 
 def run() -> int:
     # O .env do backend ja foi lido no import de app.main (config.load_dotenv).
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ERRO: ANTHROPIC_API_KEY vazia — toda pergunta falharia com 'api'.")
-        print("      Preencha a linha ANTHROPIC_API_KEY= no arquivo backend/.env e rode de novo.")
+    from app.core import config
+
+    needed = "OPENAI_API_KEY" if config.CHAT_PROVIDER == "openai" else "ANTHROPIC_API_KEY"
+    if not os.environ.get(needed):
+        print(f"ERRO: {needed} vazia — toda pergunta falharia com 'api'.")
+        print(f"      Preencha a linha {needed}= no arquivo backend/.env e rode de novo.")
         print("      (Sem chave, scripts/chat_smoke.py ainda roda no modo falso, de graca.)")
         return 1
 
@@ -75,6 +78,8 @@ def run() -> int:
     print(f"  sandbox : {os.environ['CHAT_DATABASE_URL'].split('@')[-1]}")
     print(f"  metadados: {os.environ.get('CHAT_LAB_DSN', 'hookify_lab (default)').split('@')[-1]}")
     print("  resto do app: Supabase de PRODUCAO (login, packs, Manager) — leitura normal")
+    print(f"  modelo   : {config.CHAT_PROVIDER} / "
+          f"{config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER == 'openai' else config.CHAT_MODEL}")
     print(f"  origens CORS: {os.environ['CORS_ORIGINS']}")
     print("=" * 72)
     try:

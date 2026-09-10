@@ -2,8 +2,15 @@
 
 Interface fina de proposito (dec. 10): o loop do agente fala com `LLMClient`
 e recebe `LLMReply` (blocos de texto, pedidos de ferramenta, motivo de parada,
-uso). A SDK so e importada dentro de `AnthropicLLMClient`, para a suite rodar
-sem rede e sem a dependencia; nos testes o loop recebe um cliente falso.
+uso). As SDKs so sao importadas dentro de cada cliente, para a suite rodar sem
+rede e sem as dependencias; nos testes o loop recebe um cliente falso.
+
+Dois provedores implementam a interface (`CHAT_PROVIDER`):
+  * `AnthropicLLMClient` — o desenhado, com os dois breakpoints de cache.
+  * `OpenAILLMClient` — traduz o formato Anthropic (que o loop fala) para o
+    Chat Completions e de volta. Existe porque a verificacao de identidade da
+    organizacao pode bloquear a API da Anthropic; o resto do sistema nao muda
+    uma linha. O cache da OpenAI e automatico, entao `cache_control` e ignorado.
 
 O que este modulo NAO decide: prompt (prompt.py), ferramentas (tools.py),
 tetos (agent_loop.py). Ele so traduz ida e volta e coloca o `cache_control`
@@ -12,6 +19,7 @@ ultimo `tool_result` de cada volta e marcado pelo loop.
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
@@ -176,3 +184,171 @@ def parse_message(msg: Any) -> LLMReply:
         usage=usage,
         content=raw,
     )
+
+
+# ---------------------------------------------------------------------------
+# OpenAI: traducao do formato que o loop fala
+# ---------------------------------------------------------------------------
+def _system_text(system: list[dict]) -> str:
+    """Os blocos do system viram um texto so (o Chat Completions nao tem blocos)."""
+    return "\n\n".join(str(b.get("text") or "") for b in (system or []) if isinstance(b, dict)).strip()
+
+
+def _tools_openai(tools: list[dict]) -> list[dict]:
+    return [
+        {"type": "function", "function": {
+            "name": t["name"], "description": t.get("description", ""),
+            "parameters": t.get("input_schema") or {"type": "object", "properties": {}},
+        }}
+        for t in (tools or [])
+    ]
+
+
+def _messages_openai(messages: list[dict]) -> list[dict]:
+    """Blocos Anthropic -> mensagens do Chat Completions.
+
+    Um turno do usuario com `tool_result` vira N mensagens `role="tool"` (uma por
+    resultado, na ordem); o texto que o loop acrescenta depois deles (a instrucao
+    da volta final) vira uma mensagem `role="user"` DEPOIS delas — a ordem importa,
+    a API recusa um tool_result que nao siga o tool_call correspondente.
+    """
+    out: list[dict] = []
+    for m in messages or []:
+        role = m.get("role")
+        blocks = m.get("content") or []
+        if isinstance(blocks, str):
+            out.append({"role": role, "content": blocks})
+            continue
+        texts: list[str] = []
+        calls: list[dict] = []
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            btype = b.get("type")
+            if btype == "text":
+                texts.append(str(b.get("text") or ""))
+            elif btype == "tool_use":
+                calls.append({"id": str(b.get("id")), "type": "function", "function": {
+                    "name": str(b.get("name")), "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}})
+            elif btype == "tool_result":
+                out.append({"role": "tool", "tool_call_id": str(b.get("tool_use_id")),
+                            "content": str(b.get("content") or "")})
+        if role == "assistant":
+            msg: dict[str, Any] = {"role": "assistant", "content": "\n\n".join(t for t in texts if t) or None}
+            if calls:
+                msg["tool_calls"] = calls
+            out.append(msg)
+        elif texts:
+            out.append({"role": "user", "content": "\n\n".join(t for t in texts if t)})
+    return out
+
+
+def parse_openai_completion(msg: Any) -> LLMReply:
+    """Resposta do Chat Completions (objeto da SDK ou dict) -> LLMReply."""
+    get = (lambda o, k, d=None: o.get(k, d)) if isinstance(msg, dict) else (lambda o, k, d=None: getattr(o, k, d))
+    usage_obj = get(msg, "usage")
+    usage = LLMUsage()
+    if usage_obj is not None:
+        ug = (lambda k: usage_obj.get(k)) if isinstance(usage_obj, dict) else (lambda k: getattr(usage_obj, k, None))
+        details = ug("prompt_tokens_details")
+        cached = 0
+        if details is not None:
+            dg = (lambda k: details.get(k)) if isinstance(details, dict) else (lambda k: getattr(details, k, None))
+            cached = int(dg("cached_tokens") or 0)
+        # Como na Anthropic: `input_tokens` e o que NAO veio do cache.
+        usage = LLMUsage(
+            input_tokens=max(0, int(ug("prompt_tokens") or 0) - cached),
+            output_tokens=int(ug("completion_tokens") or 0),
+            cache_read_input_tokens=cached,
+        )
+    choices = get(msg, "choices") or []
+    if not choices:
+        return LLMReply("end_turn", [], [], usage, [])
+    ch = choices[0]
+    cg = (lambda k, d=None: ch.get(k, d)) if isinstance(ch, dict) else (lambda k, d=None: getattr(ch, k, d))
+    message = cg("message") or {}
+    mg = (lambda k: message.get(k)) if isinstance(message, dict) else (lambda k: getattr(message, k, None))
+    text = str(mg("content") or "")
+    raw_calls = mg("tool_calls") or []
+    uses: list[ToolUse] = []
+    content: list[dict] = []
+    if text:
+        content.append({"type": "text", "text": text})
+    for c in raw_calls:
+        cgc = (lambda k: c.get(k)) if isinstance(c, dict) else (lambda k: getattr(c, k, None))
+        fn = cgc("function")
+        fg = (lambda k: fn.get(k)) if isinstance(fn, dict) else (lambda k: getattr(fn, k, None))
+        try:
+            args = json.loads(fg("arguments") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        cid, name = str(cgc("id")), str(fg("name"))
+        uses.append(ToolUse(cid, name, args))
+        content.append({"type": "tool_use", "id": cid, "name": name, "input": args})
+    finish = str(cg("finish_reason") or "")
+    stop = {"tool_calls": "tool_use", "length": "max_tokens", "stop": "end_turn"}.get(finish, finish or "end_turn")
+    return LLMReply(stop, [text] if text else [], uses, usage, content)
+
+
+class OpenAILLMClient:
+    """Mesma interface, provedor OpenAI. `api_key` None => le OPENAI_API_KEY."""
+
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, timeout_s: Optional[float] = None):
+        from openai import AsyncOpenAI  # import tardio: dependencia so do chat
+
+        self.model = model or config.CHAT_OPENAI_MODEL
+        self._client = AsyncOpenAI(
+            api_key=api_key or config.CHAT_OPENAI_API_KEY,
+            max_retries=2,
+            timeout=timeout_s or max(30.0, config.CHAT_MAX_SECONDS - 20),
+        )
+
+    async def complete(
+        self,
+        *,
+        system: list[dict],
+        tools: list[dict],
+        messages: list[dict],
+        max_tokens: int,
+        tool_choice: Optional[dict] = None,
+    ) -> LLMReply:
+        import openai
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": ([{"role": "system", "content": _system_text(system)}] if system else []) + _messages_openai(messages),
+            "max_completion_tokens": int(max_tokens),
+        }
+        if tools:
+            payload["tools"] = _tools_openai(tools)
+            # {"type": "none"} da Anthropic = "none" no Chat Completions.
+            payload["tool_choice"] = "none" if (tool_choice or {}).get("type") == "none" else "auto"
+        try:
+            res = await self._client.chat.completions.create(**payload)
+        except openai.APIStatusError as exc:
+            # Modelo antigo so aceita `max_tokens`; uma tentativa, sem insistir.
+            if exc.status_code == 400 and "max_completion_tokens" in str(exc):
+                payload["max_tokens"] = payload.pop("max_completion_tokens")
+                try:
+                    res = await self._client.chat.completions.create(**payload)
+                except openai.APIError as exc2:
+                    raise LLMError(f"API da OpenAI falhou ({getattr(exc2, 'status_code', type(exc2).__name__)})") from exc2
+            else:
+                logger.warning("[chat] OpenAI falhou status=%s: %s", exc.status_code, exc)
+                raise LLMError(f"API da OpenAI falhou ({exc.status_code})") from exc
+        except openai.APIError as exc:
+            logger.warning("[chat] OpenAI falhou: %s", exc)
+            raise LLMError(f"API da OpenAI falhou ({type(exc).__name__})") from exc
+        return parse_openai_completion(res)
+
+
+def build_llm_client() -> LLMClient:
+    """O cliente do provedor configurado (`CHAT_PROVIDER`)."""
+    if config.CHAT_PROVIDER == "openai":
+        return OpenAILLMClient()
+    if config.CHAT_PROVIDER not in ("anthropic", ""):
+        raise LLMError(f"CHAT_PROVIDER desconhecido: {config.CHAT_PROVIDER!r} (use 'anthropic' ou 'openai')")
+    return AnthropicLLMClient()
+

@@ -153,17 +153,23 @@ def main_cli() -> int:
         print("Com --pack explicito, informe tambem --user, --from e --to.")
         return 1
 
-    if args.real and not os.environ.get("ANTHROPIC_API_KEY"):
-        print("--real exige a chave: preencha ANTHROPIC_API_KEY= em backend/.env.")
-        return 1
+    if args.real:
+        from app.core import config as _cfg
+
+        needed = "OPENAI_API_KEY" if _cfg.CHAT_PROVIDER == "openai" else "ANTHROPIC_API_KEY"
+        if not os.environ.get(needed):
+            print(f"--real exige a chave: preencha {needed}= em backend/.env.")
+            return 1
 
     store, sb = install(chat_routes)
     scripted = ScriptedLLM(args.ask)
     if args.real:
-        from app.services.chat.llm_client import AnthropicLLMClient
+        from app.core import config as _cfg
+        from app.services.chat.llm_client import build_llm_client
 
-        chat_routes.get_llm = lambda: AnthropicLLMClient()
-        print("MODO REAL: chamando a Anthropic (isto custa dinheiro).")
+        chat_routes.get_llm = build_llm_client
+        modelo = _cfg.CHAT_OPENAI_MODEL if _cfg.CHAT_PROVIDER == "openai" else _cfg.CHAT_MODEL
+        print(f"MODO REAL: chamando {_cfg.CHAT_PROVIDER} / {modelo} (isto custa dinheiro).")
     else:
         chat_routes.get_llm = lambda: scripted
         print("MODO FALSO: modelo roteirizado, consultas reais, custo zero.")

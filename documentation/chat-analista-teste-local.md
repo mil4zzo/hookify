@@ -21,10 +21,25 @@ atalhos opcionais para conferir o motor sem abrir a tela (e o A não gasta nada)
 
 ## Antes de começar: duas coisas que só você pode fazer
 
-1. **Chave da Anthropic.** Crie em <https://console.anthropic.com> → API Keys e ponha um
+1. **Chave do modelo.** Crie em <https://console.anthropic.com> → API Keys e ponha um
    limite de gasto mensal (Settings → Limits). Cole na linha `ANTHROPIC_API_KEY=` que já
    está esperando no fim de `backend/.env` — o backend lê esse arquivo no boot, então não
    é preciso exportar nada. O arquivo é ignorado pelo git.
+
+   Se a Anthropic responder **"Identity verification is required to continue"**, a
+   organização precisa ser verificada no console e nenhum modelo responde até lá. Dá para
+   seguir com a OpenAI enquanto isso, sem mudar nada além de duas linhas do `.env`:
+
+   ```
+   CHAT_PROVIDER=openai
+   CHAT_OPENAI_MODEL=gpt-5
+   OPENAI_API_KEY=sk-...
+   ```
+
+   Para saber o que suas chaves alcançam antes de tentar na tela:
+   `python scripts/chat_models_probe.py` (lista os modelos e faz um ping de 1 token).
+   O custo estimado que aparece em `usage` usa os preços em `CHAT_PRICE_*`, que vêm
+   configurados para a Anthropic; ajuste se for medir gasto com a OpenAI.
 2. **Feche o backend que roda na porta 8000.** Ele é do worktree principal, num branch
    sem as rotas do chat; se ficar de pé, a tela recebe 404. O `run_local_chat.py` avisa
    antes de subir se a porta estiver ocupada.

@@ -203,6 +203,11 @@ CHAT_ENABLED = os.getenv("CHAT_ENABLED", "false").lower() in ("true", "1", "yes"
 # membro de nada e so enxerga o schema `chat`.
 CHAT_DATABASE_URL = os.getenv("CHAT_DATABASE_URL")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "claude-opus-5")
+# Provedor do modelo: 'anthropic' (padrao) ou 'openai'. A interface LLMClient e a
+# mesma para os dois (design dec. 10) — o loop, as ferramentas e o prompt nao mudam.
+CHAT_PROVIDER = (os.getenv("CHAT_PROVIDER") or "anthropic").strip().lower()
+CHAT_OPENAI_MODEL = os.getenv("CHAT_OPENAI_MODEL", "gpt-5")
+CHAT_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:

@@ -34,7 +34,7 @@ from app.core.auth import get_current_user
 from app.core.supabase_client import get_supabase_service
 from app.services.chat import brakes, scope as scope_mod
 from app.services.chat.agent_loop import MessageJob, run_message
-from app.services.chat.llm_client import AnthropicLLMClient, LLMClient
+from app.services.chat.llm_client import LLMClient, build_llm_client
 from app.services.chat.store import ChatStore, SupabaseChatStore, now_iso
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ def get_store() -> ChatStore:
 
 
 def get_llm() -> LLMClient:
-    return AnthropicLLMClient()
+    return build_llm_client()
 
 
 def require_chat_enabled() -> None:

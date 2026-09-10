@@ -2,6 +2,7 @@
 """As tres ferramentas do chat: validacao de entrada, SQL que vai ao sandbox,
 moldura de dado, e o cliente de LLM (traducao da resposta + custo)."""
 import asyncio
+import json
 import unittest
 from unittest import mock
 
@@ -198,6 +199,129 @@ class TestLLMClient(unittest.TestCase):
         self.assertEqual(r.text, "oi")
         self.assertEqual((seen["model"], seen["max_tokens"], seen["tool_choice"]), ("modelo-x", 77, {"type": "none"}))
         self.assertEqual(seen["system"][0]["text"], "s")
+
+
+class TestOpenAIAdapter(unittest.TestCase):
+    """O loop fala formato Anthropic; o cliente da OpenAI traduz ida e volta.
+    Um erro aqui nao aparece como erro: aparece como o modelo ignorando o
+    resultado da consulta — por isso cada peca da traducao tem assercao."""
+
+    CONVERSA = [
+        {"role": "user", "content": [{"type": "text", "text": "Qual o CPR?"}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "Vou consultar."},
+            {"type": "tool_use", "id": "t1", "name": "run_query", "input": {"sql": "select 1", "purpose": "p"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": '{"rows": [{"cpr": 3}]}',
+             "is_error": False, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "Responda agora."},
+        ]},
+    ]
+
+    def test_messages_keep_order_and_shape(self):
+        out = llm_client._messages_openai(self.CONVERSA)
+        self.assertEqual([m["role"] for m in out], ["user", "assistant", "tool", "user"])
+        self.assertEqual(out[0]["content"], "Qual o CPR?")
+        self.assertEqual(out[1]["content"], "Vou consultar.")
+        call = out[1]["tool_calls"][0]
+        self.assertEqual((call["id"], call["type"], call["function"]["name"]), ("t1", "function", "run_query"))
+        self.assertEqual(json.loads(call["function"]["arguments"])["sql"], "select 1")
+        # o resultado vira role=tool ligado pelo id, e o texto do loop vem DEPOIS dele
+        self.assertEqual(out[2]["tool_call_id"], "t1")
+        self.assertIn('"cpr": 3', out[2]["content"])
+        self.assertEqual(out[3]["content"], "Responda agora.")
+        self.assertNotIn("cache_control", json.dumps(out))   # so a Anthropic entende
+
+    def test_assistant_without_text_keeps_tool_calls(self):
+        out = llm_client._messages_openai([
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t9", "name": "get_creatives", "input": {"ad_ids": ["1"]}}]}
+        ])
+        self.assertIsNone(out[0]["content"])
+        self.assertEqual(out[0]["tool_calls"][0]["function"]["name"], "get_creatives")
+
+    def test_system_and_tools(self):
+        self.assertEqual(llm_client._system_text([{"text": "regras"}, {"text": "dicionario"}]), "regras\n\ndicionario")
+        t = llm_client._tools_openai([{"name": "run_query", "description": "d", "input_schema": {"type": "object", "properties": {}}}])
+        self.assertEqual(t[0]["type"], "function")
+        self.assertEqual(t[0]["function"]["parameters"]["type"], "object")
+
+    def test_parse_completion(self):
+        r = llm_client.parse_openai_completion({
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "content": "Vou olhar.",
+                "tool_calls": [{"id": "c1", "function": {"name": "run_query", "arguments": '{"sql":"select 1","purpose":"p"}'}}],
+            }}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 800}},
+        })
+        self.assertEqual(r.stop_reason, "tool_use")
+        self.assertEqual(r.text, "Vou olhar.")
+        self.assertEqual(r.tool_uses[0].input["sql"], "select 1")
+        # prompt_tokens inclui o cache; separamos como na Anthropic
+        self.assertEqual((r.usage.input_tokens, r.usage.cache_read_input_tokens), (200, 800))
+        self.assertEqual(r.usage.input_total, 1000)
+        self.assertEqual([b["type"] for b in r.content], ["text", "tool_use"])
+
+    def test_parse_finish_reasons_and_broken_arguments(self):
+        def reply(finish, calls=None, content="x"):
+            return {"choices": [{"finish_reason": finish, "message": {"content": content, "tool_calls": calls or []}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+        self.assertEqual(llm_client.parse_openai_completion(reply("stop")).stop_reason, "end_turn")
+        self.assertEqual(llm_client.parse_openai_completion(reply("length")).stop_reason, "max_tokens")
+        r = llm_client.parse_openai_completion(reply("tool_calls", [{"id": "c1", "function": {"name": "run_query", "arguments": "{quebrado"}}]))
+        self.assertEqual(r.tool_uses[0].input, {})   # nunca levanta: vira input vazio e a ferramenta reclama
+        self.assertEqual(llm_client.parse_openai_completion({"choices": []}).stop_reason, "end_turn")
+
+    def test_call_shape_and_tool_choice(self):
+        try:
+            import openai  # noqa: F401
+        except ImportError:  # pragma: no cover
+            self.skipTest("sem SDK da OpenAI")
+        client = llm_client.OpenAILLMClient(api_key="k", model="modelo-y")
+        seen = {}
+
+        async def fake(**kw):
+            seen.update(kw)
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "oi"}}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1}}
+
+        with mock.patch.object(client._client.chat.completions, "create", fake):
+            r = asyncio.run(client.complete(system=[{"type": "text", "text": "s"}],
+                                            tools=[{"name": "run_query", "description": "d", "input_schema": {"type": "object"}}],
+                                            messages=self.CONVERSA, max_tokens=77, tool_choice={"type": "none"}))
+        self.assertEqual(r.text, "oi")
+        self.assertEqual(seen["model"], "modelo-y")
+        self.assertEqual(seen["max_completion_tokens"], 77)
+        self.assertEqual(seen["tool_choice"], "none")
+        self.assertEqual(seen["messages"][0], {"role": "system", "content": "s"})
+        with mock.patch.object(client._client.chat.completions, "create", fake):
+            asyncio.run(client.complete(system=[], tools=[{"name": "t", "description": "", "input_schema": {}}],
+                                        messages=[], max_tokens=10))
+        self.assertEqual(seen["tool_choice"], "auto")
+        self.assertEqual(seen["messages"], [])   # sem system vazio
+
+    def test_api_error_becomes_llm_error(self):
+        try:
+            import openai
+        except ImportError:  # pragma: no cover
+            self.skipTest("sem SDK da OpenAI")
+        client = llm_client.OpenAILLMClient(api_key="k", model="m")
+
+        async def boom(**kw):
+            raise openai.APIConnectionError(request=mock.Mock())
+
+        with mock.patch.object(client._client.chat.completions, "create", boom):
+            with self.assertRaises(llm_client.LLMError):
+                asyncio.run(client.complete(system=[], tools=[], messages=[], max_tokens=10))
+
+    def test_factory_follows_provider(self):
+        with mock.patch.object(config, "CHAT_PROVIDER", "openai"), mock.patch.object(config, "CHAT_OPENAI_API_KEY", "k"):
+            self.assertIsInstance(llm_client.build_llm_client(), llm_client.OpenAILLMClient)
+        with mock.patch.object(config, "CHAT_PROVIDER", "anthropic"), mock.patch.object(config, "CHAT_ANTHROPIC_API_KEY", "k"):
+            self.assertIsInstance(llm_client.build_llm_client(), llm_client.AnthropicLLMClient)
+        with mock.patch.object(config, "CHAT_PROVIDER", "gemini"):
+            with self.assertRaises(llm_client.LLMError):
+                llm_client.build_llm_client()
 
 
 if __name__ == "__main__":

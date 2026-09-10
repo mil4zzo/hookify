@@ -453,6 +453,17 @@ switch, cota, 409, cancelar, deploy no meio).
   exigir "não tenho o texto deste anúncio" em vez de "o anúncio não tem texto", e a
   declarar sobre quantos anúncios a análise de texto falou. Memória:
   `ad_copy_missing_for_dynamic_creative.md`. Coletar esses textos é decisão de produto.
+- **Segundo provedor (2026-09-10)**: `OpenAILLMClient` + `build_llm_client()` atrás da
+  MESMA interface `LLMClient` (a dec. 10 previa exatamente isto). O loop, as ferramentas,
+  o prompt e as rotas não mudaram uma linha; o cliente traduz o formato Anthropic que o
+  loop fala para o Chat Completions e de volta (blocos do `system` concatenados,
+  `tool_use` → `tool_calls`, `tool_result` → `role: "tool"` na ordem certa, argumentos
+  como string JSON, `finish_reason` → `stop_reason`, `cached_tokens` → cache de leitura).
+  Ligado por `CHAT_PROVIDER=openai` + `CHAT_OPENAI_MODEL`. Motivo: a API da Anthropic
+  recusa **todos** os modelos com "Identity verification is required to continue" até a
+  organização ser verificada — o chat ficaria bloqueado por uma pendência de conta.
+  9 testes novos do adaptador; `scripts/chat_models_probe.py` diz o que cada chave
+  alcança. O cache da OpenAI é automático, então os `cache_control` são ignorados lá.
 - **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
   prática exigem 149/150 em produção — é o passo 7.
 
