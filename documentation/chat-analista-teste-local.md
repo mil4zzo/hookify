@@ -15,14 +15,22 @@ O que fala com o quê enquanto você testa:
 
 ---
 
+**O teste é no app, no navegador** — é o passo C. O terminal serve só para subir o
+backend e o frontend, como em qualquer dia de desenvolvimento. Os passos A e B são
+atalhos opcionais para conferir o motor sem abrir a tela (e o A não gasta nada).
+
 ## Antes de começar: duas coisas que só você pode fazer
 
-1. **Chave da Anthropic.** Crie em <https://console.anthropic.com> → API Keys, e ponha
-   um limite de gasto mensal antes de usar (Settings → Limits). Sem a chave, o passo A
-   ainda funciona; o B e o C não.
-2. **A porta 8000 já está ocupada** por um backend seu rodando do worktree principal.
-   Ele é de um branch sem as rotas do chat — se ficar de pé, a tela recebe 404. Feche
-   aquele terminal antes do passo C (ou use outra porta, como no fim deste arquivo).
+1. **Chave da Anthropic.** Crie em <https://console.anthropic.com> → API Keys e ponha um
+   limite de gasto mensal (Settings → Limits). Cole na linha `ANTHROPIC_API_KEY=` que já
+   está esperando no fim de `backend/.env` — o backend lê esse arquivo no boot, então não
+   é preciso exportar nada. O arquivo é ignorado pelo git.
+2. **Feche o backend que roda na porta 8000.** Ele é do worktree principal, num branch
+   sem as rotas do chat; se ficar de pé, a tela recebe 404. O `run_local_chat.py` avisa
+   antes de subir se a porta estiver ocupada.
+
+Não ponha `CHAT_ENABLED=true` no `.env`: o `python app/main.py` normal ligaria o chat
+contra o Supabase de produção, que ainda não tem as migrations. Quem liga é o script.
 
 O laboratório já está pronto: 149 e 150 aplicadas, senha do `chat_readonly` definida,
 dados até 2026-09-08.
@@ -54,8 +62,9 @@ python scripts/chat_smoke.py --pack <pack_id> --user <user_id> \
 
 ## Passo B — a mesma prova com o Opus de verdade (custa ~US$ 0,10 a 1,00)
 
+Com a chave já no `backend/.env`:
+
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...        # Windows cmd: set ANTHROPIC_API_KEY=sk-ant-...
 python scripts/chat_smoke.py --real --ask "Quais 3 anúncios devo pausar e por quê?"
 ```
 
@@ -69,7 +78,6 @@ Dois terminais.
 ```bash
 # 1) backend (feche antes o que estiver na porta 8000)
 cd C:/projetos/Hookify-chat/backend
-export ANTHROPIC_API_KEY=sk-ant-...
 ../../Hookify/backend/venv/Scripts/python.exe scripts/run_local_chat.py
 
 # 2) frontend

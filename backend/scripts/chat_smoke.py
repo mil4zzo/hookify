@@ -12,7 +12,7 @@ padrao, sem gastar um centavo de API (modelo roteirizado que emite SQL de verdad
     # de graca: modelo falso, consultas reais
     python scripts/chat_smoke.py
 
-    # de verdade: precisa de ANTHROPIC_API_KEY exportada (custa ~US$0,10-1,00)
+    # de verdade: precisa de ANTHROPIC_API_KEY preenchida em backend/.env (custa ~US$0,10-1,00)
     python scripts/chat_smoke.py --real --ask "Quais 3 anuncios tem o pior CPR?"
 
 Sem `--pack`, escolhe sozinho o pack com mais dados do lab e o periodo dele.
@@ -154,7 +154,7 @@ def main_cli() -> int:
         return 1
 
     if args.real and not os.environ.get("ANTHROPIC_API_KEY"):
-        print("--real exige ANTHROPIC_API_KEY exportada.")
+        print("--real exige a chave: preencha ANTHROPIC_API_KEY= em backend/.env.")
         return 1
 
     store, sb = install(chat_routes)

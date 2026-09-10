@@ -11,7 +11,7 @@ Como os ids do laboratorio SAO os de producao (o lab e um restore), o pack que
 voce seleciona no topbar e encontrado no lab, desde que ele exista no restore.
 `python scripts/chat_smoke.py --list` mostra quais existem.
 
-    set ANTHROPIC_API_KEY=...            (Windows: `set`; bash: `export`)
+    # com ANTHROPIC_API_KEY preenchida em backend/.env:
     python scripts/run_local_chat.py
 
 Recusa rodar se `CHAT_DATABASE_URL` ou `CHAT_LAB_DSN` apontarem para o Supabase.
@@ -20,6 +20,7 @@ Nao use este script em servidor: e um atalho de desenvolvimento.
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -38,10 +39,26 @@ import app.main as main  # noqa: E402
 from app.routes import chat as chat_routes  # noqa: E402
 
 
+def _port_busy(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 def run() -> int:
+    # O .env do backend ja foi lido no import de app.main (config.load_dotenv).
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ERRO: ANTHROPIC_API_KEY nao esta no ambiente — toda pergunta falharia com 'api'.")
-        print("      Exporte a chave e rode de novo (ou use scripts/chat_smoke.py, que tem modo falso).")
+        print("ERRO: ANTHROPIC_API_KEY vazia — toda pergunta falharia com 'api'.")
+        print("      Preencha a linha ANTHROPIC_API_KEY= no arquivo backend/.env e rode de novo.")
+        print("      (Sem chave, scripts/chat_smoke.py ainda roda no modo falso, de graca.)")
+        return 1
+
+    port = int(os.environ.get("BACKEND_PORT", "8000"))
+    if _port_busy(port):
+        print(f"ERRO: a porta {port} ja esta ocupada — provavelmente o backend do worktree")
+        print("      principal, que NAO tem as rotas do chat (a tela receberia 404).")
+        print(f"      Feche aquele terminal, ou rode: BACKEND_PORT=8010 python scripts/run_local_chat.py")
+        print("      (ao trocar a porta, ajuste NEXT_PUBLIC_API_BASE_URL em frontend/.env.local)")
         return 1
 
     install(chat_routes)
@@ -57,12 +74,12 @@ def run() -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"  (nao consegui listar packs do lab: {exc})")
     print("=" * 72)
-    print("Frontend: NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 e `npm run dev`.")
+    print(f"Frontend: NEXT_PUBLIC_API_BASE_URL=http://localhost:{port} e `npm run dev`.")
     print("No topbar, selecione um pack DA LISTA ACIMA e ligue 'datas do pack'.\n")
 
     import uvicorn
 
-    uvicorn.run(main.app, host="127.0.0.1", port=int(os.environ.get("BACKEND_PORT", "8000")), log_level="info")
+    uvicorn.run(main.app, host="127.0.0.1", port=port, log_level="info")
     return 0
 
 
