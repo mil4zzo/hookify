@@ -99,6 +99,15 @@ o evento (linha de sistema na conversa).
 
 ---
 
+## Se a tela disser "Servidor offline"
+
+Olhe o terminal do backend. `OPTIONS ... 400 Bad Request` em toda rota é CORS, e a
+causa conhecida é o Sentry do navegador: ele propaga `sentry-trace` e `baggage` para
+qualquer alvo `localhost`, e esses dois cabeçalhos não estavam na lista aceita pelo
+backend. Corrigido em `app/main.py` — se você subiu o backend antes dessa correção,
+basta reiniciar (Ctrl+C e rodar de novo). Em produção isso nunca apareceu porque a API
+fica noutro domínio, que o Sentry não instrumenta.
+
 ## O que este arranjo NÃO cobre
 
 - **PostgREST e RLS.** Contra o laboratório, o backend fala SQL direto; a classe que

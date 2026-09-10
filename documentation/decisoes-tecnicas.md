@@ -4434,6 +4434,15 @@ recuperaria 46 anúncios (0,08%) e criaria ambiguidade em 4 nomes. O que mudou f
 linguagem obrigatória do modelo: ausência é "não tenho o texto deste anúncio", nunca "o
 anúncio não tem texto". Memória: `ad_copy_missing_for_dynamic_creative.md`.
 
+O mesmo teste local desenterrou um bug que só aparece com **backend local**: o Sentry do
+navegador propaga `sentry-trace` e `baggage` para qualquer alvo `localhost` (por padrão,
+mesmo com tracing desligado), e o `allow_headers` do CORS listava só três cabeçalhos —
+todo preflight virava 400 e a tela mostrava "Servidor offline". Em produção não acontece
+porque a API fica noutro domínio, fora do `tracePropagationTargets` padrão. Os dois
+cabeçalhos entraram na lista (o backend não os lê; aceitá-los só destrava o navegador).
+Lição: o setup documentado no CLAUDE.md (`:8000` + `:3000`) precisa ser exercitado de
+vez em quando, senão apodrece sem ninguém ver.
+
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o
 desfecho, soltar o lease, apagar o escopo). Experimento antes de confiar: com UM

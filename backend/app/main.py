@@ -139,7 +139,13 @@ app.add_middleware(
     # superfície e faz um método/header novo aparecer como erro de CORS no dev
     # (sinal claro) em vez de passar despercebido.
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Page-Route"],
+    # sentry-trace/baggage: o Sentry do navegador propaga estes dois para qualquer
+    # alvo `localhost` por padrao (mesmo sem tracing ligado). Em producao a API fica
+    # noutro dominio e eles nao sao enviados; com backend LOCAL (o setup do
+    # CLAUDE.md: :8000 + :3000) eles chegam e, fora da lista, derrubavam TODO
+    # preflight com 400 "Disallowed CORS headers" — a tela via "Servidor offline".
+    # O backend nao le esses cabecalhos; aceita-los so destrava o navegador.
+    allow_headers=["Authorization", "Content-Type", "X-Page-Route", "sentry-trace", "baggage"],
 )
 
 # Detector de desconexão do cliente: registrado por ÚLTIMO = o MAIS EXTERNO de
