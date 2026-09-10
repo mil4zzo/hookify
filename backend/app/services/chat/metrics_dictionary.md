@@ -32,6 +32,14 @@ Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify).
 Junte com `ad_daily` por `ad_id`. Nomes de campanha e conjunto estão aqui.
 
+**`copy` e `headline` NULL não significam "anúncio sem texto".** O Hookify só guarda
+esses campos para criativo simples; em criativo dinâmico (várias variações de texto no
+mesmo anúncio) o texto fica na Meta e não é coletado — hoje isso é a MAIORIA do
+inventário. Diga "não tenho o texto deste anúncio", nunca "este anúncio não tem texto",
+e, ao analisar copy, conte quantos ficaram de fora
+(`count(*) filter (where copy is null)`). Mesma regra para `tem_transcricao = false`:
+é "não há transcrição guardada", não "o vídeo não fala".
+
 ### `ad_daily_events` — 1 linha por pack × anúncio × dia × evento
 `pack_id`, `ad_id`, `dia`, `evento`, `valor`. Use só quando a pergunta for sobre um
 evento DIFERENTE do evento da conversa (o da conversa já está em `ad_daily.resultados`).

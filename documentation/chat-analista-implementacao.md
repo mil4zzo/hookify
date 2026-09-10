@@ -432,8 +432,29 @@ switch, cota, 409, cancelar, deploy no meio).
   resumo do setup, tabela de estados, política de links, erros estruturados).
   `tsc --noEmit`, `check:design-system` e `next build` passam (`next lint` não está
   configurado no repo — dívida pré-existente, fora deste plano).
-- **Não testado ainda com o backend de verdade**: exige 149/150 em produção (ou um
-  backend local apontando para o lab + chave da Anthropic) — é o passo 7.
+- **Arranjo de teste local** (2026-09-09), sem tocar produção — roteiro em
+  `documentation/chat-analista-teste-local.md`:
+  - `backend/scripts/chat_local_lab.py`: `LabChatStore` + `LabSb` falam SQL com o
+    `hookify_lab` no lugar do PostgREST (conversas, mensagens, lease, `chat_open_scope`,
+    `detect_pack_conflicts`, `ad_transcriptions`); devolvem uuid/data como STRING, como o
+    PostgREST devolveria. Recusa DSN do Supabase. **Fica fora de `app/`**: os scripts
+    aplicam por monkeypatch, o código de produção não tem flag de dev.
+  - `scripts/chat_smoke.py`: uma pergunta inteira pelas rotas (TestClient), com modelo
+    **roteirizado** que emite SQL de verdade — custo zero — ou `--real`. Provado contra
+    o pack de 76.872 linhas: 3 ferramentas, `complete`, lease solto, escopo apagado, 2,5 s.
+  - `scripts/run_local_chat.py`: sobe o app em 127.0.0.1:8000 com o chat no lab (CORS do
+    Next incluído) para testar a tela. Boot verificado: `/chat/status` 401 sem token, as
+    6 rotas no OpenAPI, CORS de `localhost:3000`.
+  - Armadilha: se já houver backend na porta 8000 (worktree principal, branch sem o
+    chat), a tela recebe **404** nas rotas do chat — fechar aquele, ou `BACKEND_PORT=8010`.
+- **Achado com dados reais: copy/headline faltam em 72% do inventário** (criativo
+  dinâmico guarda o texto em `asset_feed_spec.bodies/titles`, que a coleta não pede;
+  medido: resolver por `ad_name` recuperaria 0,08%). Dicionário e regras passaram a
+  exigir "não tenho o texto deste anúncio" em vez de "o anúncio não tem texto", e a
+  declarar sobre quantos anúncios a análise de texto falou. Memória:
+  `ad_copy_missing_for_dynamic_creative.md`. Coletar esses textos é decisão de produto.
+- **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
+  prática exigem 149/150 em produção — é o passo 7.
 
 ---
 

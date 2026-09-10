@@ -1,0 +1,118 @@
+# Chat Analista — testar na sua máquina, sem tocar em produção
+
+As migrations **149** e **150** ainda não estão em produção, então as tabelas e as
+funções do chat só existem no laboratório (`hookify_lab`). Este roteiro liga o chat
+contra o laboratório: os números são reais (o lab é um restore de produção), e o banco
+de produção não é tocado em momento algum.
+
+O que fala com o quê enquanto você testa:
+
+| Parte | Vai para |
+|---|---|
+| Login, packs do topbar, Manager, tudo o mais | Supabase de **produção** (leitura normal) |
+| Conversas, mensagens, escopo e consultas do chat | **laboratório local** |
+| O modelo | API da Anthropic (só no modo real) |
+
+---
+
+## Antes de começar: duas coisas que só você pode fazer
+
+1. **Chave da Anthropic.** Crie em <https://console.anthropic.com> → API Keys, e ponha
+   um limite de gasto mensal antes de usar (Settings → Limits). Sem a chave, o passo A
+   ainda funciona; o B e o C não.
+2. **A porta 8000 já está ocupada** por um backend seu rodando do worktree principal.
+   Ele é de um branch sem as rotas do chat — se ficar de pé, a tela recebe 404. Feche
+   aquele terminal antes do passo C (ou use outra porta, como no fim deste arquivo).
+
+O laboratório já está pronto: 149 e 150 aplicadas, senha do `chat_readonly` definida,
+dados até 2026-09-08.
+
+---
+
+## Passo A — a prova de graça (2 minutos, custo zero)
+
+Roda uma pergunta inteira pelo caminho real (rota → freios → escopo → consultas → tela
+de progresso → resposta gravada), com um modelo **roteirizado** no lugar do Opus. As
+consultas SQL são de verdade; só o texto final é falso.
+
+```bash
+cd C:/projetos/Hookify-chat/backend
+../../Hookify/backend/venv/Scripts/python.exe scripts/chat_smoke.py --list   # o que dá para analisar
+../../Hookify/backend/venv/Scripts/python.exe scripts/chat_smoke.py          # a pergunta completa
+```
+
+Esperado ao final: `status: complete`, três passos de progresso, `lease SOLTO`,
+`escopos abertos: 0` e `OK`.
+
+Para escolher o recorte:
+
+```bash
+python scripts/chat_smoke.py --pack <pack_id> --user <user_id> \
+  --from 2026-07-07 --to 2026-08-17 --event add_payment_info \
+  --ask "Qual anúncio tem o pior CPR?"
+```
+
+## Passo B — a mesma prova com o Opus de verdade (custa ~US$ 0,10 a 1,00)
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...        # Windows cmd: set ANTHROPIC_API_KEY=sk-ant-...
+python scripts/chat_smoke.py --real --ask "Quais 3 anúncios devo pausar e por quê?"
+```
+
+É aqui que se vê a qualidade da resposta: se ele usa a fórmula certa, se respeita o
+período, se diz "sem dado" em vez de zero. O rodapé mostra o custo real da pergunta.
+
+## Passo C — a tela
+
+Dois terminais.
+
+```bash
+# 1) backend (feche antes o que estiver na porta 8000)
+cd C:/projetos/Hookify-chat/backend
+export ANTHROPIC_API_KEY=sk-ant-...
+../../Hookify/backend/venv/Scripts/python.exe scripts/run_local_chat.py
+
+# 2) frontend
+cd C:/projetos/Hookify-chat/frontend
+npm run dev
+```
+
+Abra <http://localhost:3000>, faça login normalmente e:
+
+1. No topbar, selecione **um pack que apareça no `--list`** (packs criados depois do
+   restore do laboratório não existem lá e o chat responde "pack não acessível").
+2. Ligue **"datas do pack"** — o padrão de 30 dias pode cair fora do período do pack.
+3. Clique no ícone de balão (**Analista**), à direita do topbar.
+
+O que vale olhar: o cabeçalho com o setup, o progresso crescendo com o contador, a
+resposta em markdown, o "N consultas · T" que abre, o botão Parar, fechar e reabrir o
+drawer (a resposta continua), mudar o período no topo (aviso + "Nova conversa") e mudar
+o evento (linha de sistema na conversa).
+
+---
+
+## O que este arranjo NÃO cobre
+
+- **PostgREST e RLS.** Contra o laboratório, o backend fala SQL direto; a classe que
+  conversa com o Supabase (`SupabaseChatStore`) e a RLS só são exercitadas depois da
+  149/150 em produção. A RLS em si está provada em `supabase/tests/150_rls.test.sql`.
+- **Vários workers.** Local roda um processo só; em produção são 4, e o lease é o que
+  garante uma resposta por usuário.
+- **Dados novos.** O laboratório é um retrato; packs e anúncios criados depois não estão lá.
+
+## Voltar ao normal
+
+Nada a desfazer: os scripts não escrevem em produção. As conversas de teste ficam no
+laboratório (`public.chat_conversations`); para limpar:
+
+```sql
+truncate public.chat_messages, public.chat_conversations, public.chat_user_leases;
+```
+
+Se preferir não fechar o backend da porta 8000, suba o do chat em outra e aponte o
+frontend para ela:
+
+```bash
+BACKEND_PORT=8010 python scripts/run_local_chat.py
+# frontend/.env.local → NEXT_PUBLIC_API_BASE_URL=http://localhost:8010
+```

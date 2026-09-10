@@ -4422,6 +4422,18 @@ temporário — teste de hook roda em worktree descartável.
 Memória: `postgres_public_execute_default_cross_tenant_hole.md` (nova; atualizada com o
 que a 149 ensinou e com o achado dos default privileges de anon/authenticated).
 
+**Testar com dados reais antes de produção (2026-09-09).** Como as migrations do chat
+ainda não estão em produção, o backend local passou a falar com o `hookify_lab` por dois
+dublês (`backend/scripts/chat_local_lab.py`) aplicados por monkeypatch — nenhum flag de
+desenvolvimento entrou em `app/`. A primeira pergunta de verdade (modelo roteirizado,
+consultas reais) revelou o que nenhum teste com dado sintético revelaria: **72% dos
+anúncios não têm copy guardada**, porque criativo dinâmico guarda o texto na Meta
+(`asset_feed_spec.bodies/titles`) e a coleta pede só `creative.body/title`. A hipótese
+natural — "copy deve ser por `ad_name`, como a transcrição" — foi medida e descartada:
+recuperaria 46 anúncios (0,08%) e criaria ambiguidade em 4 nomes. O que mudou foi a
+linguagem obrigatória do modelo: ausência é "não tenho o texto deste anúncio", nunca "o
+anúncio não tem texto". Memória: `ad_copy_missing_for_dynamic_creative.md`.
+
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o
 desfecho, soltar o lease, apagar o escopo). Experimento antes de confiar: com UM
