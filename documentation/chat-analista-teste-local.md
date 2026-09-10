@@ -80,12 +80,15 @@ Dois terminais.
 cd C:/projetos/Hookify-chat/backend
 ../../Hookify/backend/venv/Scripts/python.exe scripts/run_local_chat.py
 
-# 2) frontend
+# 2) frontend — DESTE worktree (os outros não têm o chat) e em HTTPS, como você usa
 cd C:/projetos/Hookify-chat/frontend
-npm run dev
+npx next dev --experimental-https -p 3000
 ```
 
-Abra <http://localhost:3000>, faça login normalmente e:
+Abrir <https://localhost:3000> a partir de outro worktree (`Hookify`, `Hookify-ds`) mostra
+o app sem o ícone do Analista: o código do chat só existe no branch `feat/chat-analista`.
+
+Abra <https://localhost:3000>, faça login normalmente e:
 
 1. No topbar, selecione **um pack que apareça no `--list`** (packs criados depois do
    restore do laboratório não existem lá e o chat responde "pack não acessível").
@@ -101,12 +104,16 @@ o evento (linha de sistema na conversa).
 
 ## Se a tela disser "Servidor offline"
 
-Olhe o terminal do backend. `OPTIONS ... 400 Bad Request` em toda rota é CORS, e a
-causa conhecida é o Sentry do navegador: ele propaga `sentry-trace` e `baggage` para
-qualquer alvo `localhost`, e esses dois cabeçalhos não estavam na lista aceita pelo
-backend. Corrigido em `app/main.py` — se você subiu o backend antes dessa correção,
-basta reiniciar (Ctrl+C e rodar de novo). Em produção isso nunca apareceu porque a API
-fica noutro domínio, que o Sentry não instrumenta.
+`OPTIONS ... 400 Bad Request` em toda rota, no terminal do backend, é CORS. Duas causas
+já encontradas e corrigidas, ambas exigindo apenas **reiniciar o backend**:
+
+- **Origem.** O frontend em dev serve **HTTPS**, então a origem é `https://localhost:3000`.
+  O `run_local_chat.py` chegou a sobrescrever a lista de origens do `.env` (que já tinha a
+  variante https) por uma só com `http` — hoje ele **estende** a lista e imprime as origens
+  aceitas no cabeçalho, para conferência.
+- **Cabeçalhos.** O Sentry do navegador propaga `sentry-trace` e `baggage` para qualquer
+  alvo `localhost`; os dois entraram no `allow_headers` de `app/main.py`. Em produção não
+  aparecia porque a API fica noutro domínio, fora do alvo padrão do Sentry.
 
 ## O que este arranjo NÃO cobre
 

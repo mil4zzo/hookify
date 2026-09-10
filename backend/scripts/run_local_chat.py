@@ -31,9 +31,17 @@ os.environ["CHAT_ENABLED"] = "true"
 from scripts.chat_local_lab import assert_sandbox_is_lab, install, list_lab_packs  # noqa: E402
 
 assert_sandbox_is_lab()
-_cors = os.environ.get("CORS_ORIGINS", "")
-if "localhost:3000" not in _cors:
-    os.environ["CORS_ORIGINS"] = ",".join(x for x in [_cors, "http://localhost:3000", "http://127.0.0.1:3000"] if x)
+# O .env do backend PRECISA ser lido antes: senao a lista dele (que ja tem
+# https://localhost:3000, e o frontend em dev serve HTTPS) seria SOBRESCRITA por
+# esta linha, e todo preflight voltaria 400 "Disallowed CORS origin".
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+_cors = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
+for _o in ("http://localhost:3000", "https://localhost:3000", "http://127.0.0.1:3000", "https://127.0.0.1:3000"):
+    if _o not in _cors:
+        _cors.append(_o)
+os.environ["CORS_ORIGINS"] = ",".join(_cors)
 
 import app.main as main  # noqa: E402
 from app.routes import chat as chat_routes  # noqa: E402
@@ -67,6 +75,7 @@ def run() -> int:
     print(f"  sandbox : {os.environ['CHAT_DATABASE_URL'].split('@')[-1]}")
     print(f"  metadados: {os.environ.get('CHAT_LAB_DSN', 'hookify_lab (default)').split('@')[-1]}")
     print("  resto do app: Supabase de PRODUCAO (login, packs, Manager) — leitura normal")
+    print(f"  origens CORS: {os.environ['CORS_ORIGINS']}")
     print("=" * 72)
     try:
         for p in list_lab_packs(limit=5):
