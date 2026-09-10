@@ -334,6 +334,44 @@ Regra em `rate_limit._RULES`. `schemas.ts` do frontend atualizado.
 polling até `complete`; órfã → `failed` na leitura; 409/429/503 nos freios; RLS —
 usuário B não lê conversa de A (teste contra o lab com JWT falso).
 
+**Estado em 2026-09-09 — feito** (`backend/app/routes/chat.py`, prefixo `/chat`):
+- `GET /status` (ligado?, cota do dia, mensagem em execução) — a única rota que responde
+  com o chat desligado. Todas as outras levam o kill switch como **dependência** de rota
+  (503 antes da validação do corpo e de qualquer ida ao banco).
+- `POST /conversations` (conflito de packs 409 → acesso pela mesma RPC do loop, aberta e
+  fechada na hora, 404 se algum pack não é acessível → grava), `GET /conversations`,
+  `GET /conversations/{id}`, `PATCH /conversations/{id}` (troca de evento grava uma linha
+  de sistema no histórico).
+- `POST /conversations/{id}/messages`: 503 → 404/409 (`pack_unavailable`) → 429 (cota)
+  → cliente da API construído (sem chave = 503, nada gravado) → **claim do lease antes de
+  gravar** (409 aponta `message_id` e `conversation_id` em execução) → zera
+  `cancel_requested_at` → grava pergunta + linha `pending` (falha → solta o lease) → 202
+  → `asyncio.create_task(run_message)`. Tasks deste worker ficam em `_tasks` só para
+  cancelar rápido; a verdade é o banco.
+- `GET .../messages` e `GET .../messages/{mid}` (polling): `pending` cujo lease do usuário
+  não aponta para ela ou já venceu vira `failed` (`orphan`) na leitura (write-through).
+  Sem `pending` na resposta, o lease nem é lido.
+- `POST .../messages/{mid}/cancel`: grava `cancel_requested_at` (vale em qualquer worker,
+  entre voltas) e cancela a task se for deste worker (o cleanup blindado grava
+  `cancelled`). Mensagem já terminada: 200 sem efeito.
+- Rate limit: `chat-message` e `chat-conversation` 20/min em `rate_limit._RULES`
+  (polling e cancel no default).
+- **150 ganhou grants explícitos** (`SELECT` a `authenticated`, `ALL` a `service_role`) e
+  `REVOKE` de escrita de `anon`/`authenticated`: depender dos default privileges de quem
+  roda a migration é armadilha — no lab as migrations rodam como `hookify_lab`, não como
+  `postgres`, e `authenticated` nascia sem SELECT (a RLS nem chegava a ser testada).
+  Teste `150_rls.test.sql` (7 checagens: A lê só o seu, não escreve, não executa o
+  claim; sabotagens `USING (true)` e "sem RLS" derrubam).
+- `schemas.ts`: tipos zod do contrato (`ChatConversation`, `ChatMessage`, `ChatStatus`,
+  `ChatSendMessageResponse`, `ChatErrorDetail` com os `code`s). `tsc` e o checker do
+  design system passam.
+- Testes: 19 em `test_chat_routes.py` + 1 regra de rate limit; suíte do backend **752**.
+  Lab: RLS 7, lease 7, sandbox 27 após reaplicar a 150.
+- Lição de lab: a prova da 150 abortou porque uma função nova de outro branch nasceu
+  executável por PUBLIC **no lab** — lá as migrations rodam como `hookify_lab`, e o
+  default global da 149 é `FOR ROLE postgres`. Correção no lab (README) — em produção não
+  acontece.
+
 ---
 
 ## Passo 6 — Frontend (2–3 dias)

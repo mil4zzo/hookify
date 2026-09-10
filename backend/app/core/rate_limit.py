@@ -92,6 +92,11 @@ _RULES: Tuple[Tuple[str, re.Pattern[str], str, int], ...] = tuple(
         ("DELETE", r"^/pack-shares/", "pack-share-write", 60),
         ("PATCH", r"^/pack-shares/", "pack-share-write", 60),
         ("GET", r"^/shares/public/", "share-public-lookup", 20),
+        # Chat Analista: cada mensagem e um loop de ate 3 min contra a API da
+        # Anthropic (US$0,1-5). O lease por usuario ja limita a 1 em execucao;
+        # o rate limit contem flood de 409 e criacao de conversas em massa.
+        ("POST", r"^/chat/conversations/[^/]+/messages$", "chat-message", 20),
+        ("POST", r"^/chat/conversations$", "chat-conversation", 20),
     ]
 )
 

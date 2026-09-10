@@ -338,11 +338,15 @@ async def _cleanup(job: MessageJob, state: RunState, *, store: ChatStore, sb: An
         "usage": state.usage_dict(),
         "completed_at": now_iso(),
     }
-    for label, fn in (
+    steps = [
         ("update_message", lambda: store.update_message(job.message_id, fields)),
         ("release_lease", lambda: brakes.release_lease(store, job.user_id, job.message_id)),
         ("close_scope", lambda: scope_mod.close_scope(sb, state.scope_token)),
-    ):
+    ]
+    if state.failure_reason == "pack_unavailable":
+        # a conversa fica legivel, mas o campo e desabilitado ate o acesso voltar (6.5)
+        steps.append(("conversation_status", lambda: store.update_conversation(job.conversation_id, {"status": "pack_unavailable"})))
+    for label, fn in steps:
         try:
             await asyncio.to_thread(fn)
         except Exception:  # noqa: BLE001 — um passo do cleanup nao impede os outros

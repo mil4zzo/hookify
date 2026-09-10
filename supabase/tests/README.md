@@ -90,6 +90,19 @@ usado; para checar a mao: `sh supabase/check_migration_numbers.sh`.
 
 ## Migrations 149 e 150 (privilegios e sandbox do Chat Analista)
 
+**Depois de aplicar a 149 no lab, feche também o default do papel do lab** — a 149
+revoga o default global `FOR ROLE postgres`, mas aqui as migrations rodam como
+`hookify_lab`, então toda função criada depois nasceria executável por PUBLIC e a prova
+da 150 aborta ("chat_readonly executa funcao alem de scope/urlencode"):
+
+```bash
+psql -d hookify_lab -c "REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA public FROM PUBLIC" \
+  -c "ALTER DEFAULT PRIVILEGES FOR ROLE hookify_lab REVOKE EXECUTE ON ROUTINES FROM PUBLIC"
+```
+
+Testes da 150 além do sandbox: `150_lease.test.sql` (claim/release, como `hookify_lab`)
+e `150_rls.test.sql` (leitura só do próprio usuário, como `authenticated` + claims).
+
 Testes de **privilegio** so valem num lab restaurado **com owners e ACLs** — o roteiro
 acima usa `--no-owner --no-acl`, o que deixa tudo da `hookify_lab` sem GRANT nenhum.
 Para estes dois, restaure assim (roles `postgres` e `supabase_admin` precisam existir):

@@ -1368,3 +1368,121 @@ export interface PackActivityResponse {
   /** Cursor para a página seguinte; null quando acabou. */
   next_before: string | null
 }
+
+// ---------------------------------------------------------------------------
+// Chat Analista (backend/app/routes/chat.py) — job + polling
+// ---------------------------------------------------------------------------
+export const ChatMessageStatusSchema = z.enum(['pending', 'complete', 'partial', 'failed', 'cancelled'])
+export type ChatMessageStatus = z.infer<typeof ChatMessageStatusSchema>
+
+export const ChatProgressEntrySchema = z.object({
+  step: z.number(),
+  tool: z.string(),
+  purpose: z.string(),
+  ms: z.number(),
+  rows: z.number().optional(),
+  error: z.string().optional(),
+})
+
+export const ChatToolCallSchema = z.object({
+  tool: z.string(),
+  input: z.record(z.string(), z.unknown()),
+  duration_ms: z.number(),
+  rows: z.number().nullable().optional(),
+  output_summary: z.string().optional(),
+  error: z.string().optional(),
+})
+
+export const ChatMessageSchema = z.object({
+  id: z.string(),
+  conversation_id: z.string().nullable().optional(),
+  role: z.enum(['user', 'assistant', 'system']),
+  content: z.string().nullable(),
+  status: ChatMessageStatusSchema,
+  failure_reason: z.string().nullable().optional(),
+  progress: z.array(ChatProgressEntrySchema),
+  tool_calls: z.array(ChatToolCallSchema),
+  usage: z.record(z.string(), z.unknown()).nullable().optional(),
+  action_type: z.string().nullable().optional(),
+  created_at: z.string().nullable().optional(),
+  completed_at: z.string().nullable().optional(),
+})
+export type ChatMessage = z.infer<typeof ChatMessageSchema>
+
+export const ChatConversationSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  pack_ids: z.array(z.string()),
+  action_type: z.string().nullable(),
+  focus_date_start: z.string(),
+  focus_date_stop: z.string(),
+  status: z.enum(['active', 'pack_unavailable']),
+  cancel_requested_at: z.string().nullable().optional(),
+  created_at: z.string().nullable().optional(),
+  updated_at: z.string().nullable().optional(),
+})
+export type ChatConversation = z.infer<typeof ChatConversationSchema>
+
+export const ChatQuotaSchema = z.object({
+  used: z.number(),
+  quota: z.number(),
+  resets_at: z.string(),
+})
+export type ChatQuota = z.infer<typeof ChatQuotaSchema>
+
+export const ChatStatusResponseSchema = z.object({
+  enabled: z.boolean(),
+  quota: ChatQuotaSchema.nullable(),
+  busy: z
+    .object({
+      message_id: z.string().nullable(),
+      conversation_id: z.string().nullable(),
+      busy_until: z.string().nullable(),
+    })
+    .nullable(),
+})
+export type ChatStatusResponse = z.infer<typeof ChatStatusResponseSchema>
+
+export const ChatCreateConversationResponseSchema = z.object({
+  conversation: ChatConversationSchema,
+  packs: z.array(z.object({ pack_id: z.string(), name: z.string(), role: z.string() })),
+})
+
+export const ChatSendMessageResponseSchema = z.object({
+  conversation_id: z.string(),
+  user_message: ChatMessageSchema,
+  assistant_message: ChatMessageSchema,
+  quota: ChatQuotaSchema,
+})
+export type ChatSendMessageResponse = z.infer<typeof ChatSendMessageResponseSchema>
+
+export const ChatMessagesResponseSchema = z.object({
+  conversation: ChatConversationSchema,
+  messages: z.array(ChatMessageSchema),
+})
+
+/** Corpo de erro das rotas do chat: `detail` e um objeto com `code`. */
+export const ChatErrorDetailSchema = z.object({
+  code: z.enum([
+    'chat_disabled',
+    'chat_quota',
+    'chat_busy',
+    'chat_unavailable',
+    'chat_pack_conflict',
+    'chat_pack_unavailable',
+    'chat_conversation_not_found',
+    'chat_message_not_found',
+    'chat_bad_period',
+    'chat_no_packs',
+  ]),
+  detail: z.string(),
+  message_id: z.string().nullable().optional(),
+  conversation_id: z.string().nullable().optional(),
+  busy_until: z.string().nullable().optional(),
+  used: z.number().optional(),
+  quota: z.number().optional(),
+  resets_at: z.string().optional(),
+  missing_pack_ids: z.array(z.string()).optional(),
+  pairs: z.array(z.array(z.string())).optional(),
+})
+export type ChatErrorDetail = z.infer<typeof ChatErrorDetailSchema>

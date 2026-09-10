@@ -39,9 +39,44 @@ class FakeStore:
         self.cancel_after_updates: Optional[int] = None   # sinaliza cancel apos N update_message
         self._updates = 0
 
+        self.conversations: dict[str, dict] = {}
+
     def get_conversation(self, conversation_id):
         self.calls.append(("get_conversation", conversation_id))
-        return dict(self.conversation)
+        if conversation_id in self.conversations:
+            return dict(self.conversations[conversation_id])
+        return dict(self.conversation) if conversation_id == self.conversation["id"] else None
+
+    def list_conversations(self, user_id, limit=50):
+        self.calls.append(("list_conversations", user_id))
+        return [dict(c) for c in self.conversations.values() if c.get("user_id") == user_id and not c.get("archived_at")]
+
+    def insert_conversation(self, row):
+        self.calls.append(("insert_conversation", dict(row)))
+        cid = row.get("id") or f"c{len(self.conversations) + 1}"
+        self.conversations[cid] = {"title": None, "status": "active", "cancel_requested_at": None,
+                                   "created_at": "2026-09-09T12:00:00+00:00", "updated_at": "2026-09-09T12:00:00+00:00",
+                                   **row, "id": cid}
+        return dict(self.conversations[cid])
+
+    def update_conversation(self, conversation_id, fields):
+        self.calls.append(("update_conversation", conversation_id, dict(fields)))
+        target = self.conversations.get(conversation_id)
+        if target is None and conversation_id == self.conversation["id"]:
+            target = self.conversation
+        if target is not None:
+            target.update(fields)
+
+    def get_message(self, message_id):
+        self.calls.append(("get_message", message_id))
+        m = self.messages.get(message_id)
+        return dict(m) if m else None
+
+    def get_lease(self, user_id):
+        self.calls.append(("get_lease", user_id))
+        if self.lease and self.lease.get("user_id") == user_id:
+            return dict(self.lease)
+        return None
 
     def set_title(self, conversation_id, title):
         self.calls.append(("set_title", conversation_id, title))
@@ -66,7 +101,7 @@ class FakeStore:
 
     def load_history(self, conversation_id):
         self.calls.append(("load_history", conversation_id))
-        return list(self.history)
+        return list(self.history) + [dict(m) for m in self.messages.values() if m.get("conversation_id") == conversation_id]
 
     def count_user_messages_since(self, user_id, since_iso):
         self.calls.append(("count", user_id, since_iso))
@@ -76,8 +111,13 @@ class FakeStore:
         self.calls.append(("claim_lease", user_id, message_id, seconds))
         if self.lease_busy:
             return {"claimed": False, "message_id": "other-msg", "busy_until": (datetime.now(timezone.utc) + timedelta(seconds=90)).isoformat()}
-        self.lease = {"user_id": user_id, "message_id": message_id}
-        return {"claimed": True, "message_id": message_id, "busy_until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()}
+        if self.lease and self.lease.get("message_id") != message_id:
+            until = datetime.fromisoformat(self.lease["busy_until"]) if self.lease.get("busy_until") else datetime.max.replace(tzinfo=timezone.utc)
+            if until > datetime.now(timezone.utc):
+                return {"claimed": False, "message_id": self.lease["message_id"], "busy_until": self.lease.get("busy_until")}
+        busy_until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        self.lease = {"user_id": user_id, "message_id": message_id, "busy_until": busy_until}
+        return {"claimed": True, "message_id": message_id, "busy_until": busy_until}
 
     def release_lease(self, user_id, message_id):
         self.calls.append(("release_lease", user_id, message_id))

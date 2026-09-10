@@ -56,6 +56,14 @@ def test_match_rule_polling_gets_default_not_mutation_limit():
     assert rl._match_rule("GET", "/facebook/campaign-bulk/job123") == ("default", rl.DEFAULT_LIMIT)
 
 
+def test_match_rule_chat():
+    assert rl._match_rule("POST", "/chat/conversations/c1/messages") == ("chat-message", 20)
+    assert rl._match_rule("POST", "/chat/conversations") == ("chat-conversation", 20)
+    # polling e cancelamento ficam no default
+    assert rl._match_rule("GET", "/chat/conversations/c1/messages/m1") == ("default", rl.DEFAULT_LIMIT)
+    assert rl._match_rule("POST", "/chat/conversations/c1/messages/m1/cancel") == ("default", rl.DEFAULT_LIMIT)
+
+
 def test_match_rule_analytics_heavy():
     assert rl._match_rule("POST", "/analytics/rankings") == ("analytics-heavy", 120)
     assert rl._match_rule("POST", "/analytics/ad-performance/series") == ("analytics-heavy", 120)

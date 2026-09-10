@@ -26,14 +26,19 @@ def now_iso() -> str:
 
 class ChatStore(Protocol):
     def get_conversation(self, conversation_id: str) -> Optional[dict]: ...
+    def list_conversations(self, user_id: str, limit: int = 50) -> list[dict]: ...
+    def insert_conversation(self, row: dict) -> dict: ...
+    def update_conversation(self, conversation_id: str, fields: dict) -> None: ...
     def set_title(self, conversation_id: str, title: str) -> None: ...
     def cancel_requested(self, conversation_id: str) -> bool: ...
     def insert_message(self, row: dict) -> dict: ...
     def update_message(self, message_id: str, fields: dict) -> None: ...
+    def get_message(self, message_id: str) -> Optional[dict]: ...
     def load_history(self, conversation_id: str) -> list[dict]: ...
     def count_user_messages_since(self, user_id: str, since_iso: str) -> int: ...
     def claim_lease(self, user_id: str, message_id: str, seconds: int) -> dict: ...
     def release_lease(self, user_id: str, message_id: str) -> bool: ...
+    def get_lease(self, user_id: str) -> Optional[dict]: ...
 
 
 class SupabaseChatStore:
@@ -48,6 +53,35 @@ class SupabaseChatStore:
         )
         rows = res.data or []
         return rows[0] if rows else None
+
+    def list_conversations(self, user_id: str, limit: int = 50) -> list[dict]:
+        res = with_postgrest_retry(
+            "chat:list_conversations",
+            lambda: self.sb.table("chat_conversations")
+            .select("*")
+            .eq("user_id", user_id)
+            .is_("archived_at", "null")
+            .order("updated_at", desc=True)
+            .limit(int(limit))
+            .execute(),
+        )
+        return [r for r in (res.data or []) if isinstance(r, dict)]
+
+    def insert_conversation(self, row: dict) -> dict:
+        res = with_postgrest_retry(
+            "chat:insert_conversation",
+            lambda: self.sb.table("chat_conversations").insert(row).execute(),
+        )
+        rows = res.data or []
+        if not rows:
+            raise RuntimeError("insert em chat_conversations nao devolveu a linha")
+        return rows[0]
+
+    def update_conversation(self, conversation_id: str, fields: dict) -> None:
+        with_postgrest_retry(
+            "chat:update_conversation",
+            lambda: self.sb.table("chat_conversations").update(fields).eq("id", conversation_id).execute(),
+        )
 
     def set_title(self, conversation_id: str, title: str) -> None:
         with_postgrest_retry(
@@ -80,11 +114,19 @@ class SupabaseChatStore:
             lambda: self.sb.table("chat_messages").update(fields).eq("id", message_id).execute(),
         )
 
+    def get_message(self, message_id: str) -> Optional[dict]:
+        res = with_postgrest_retry(
+            "chat:get_message",
+            lambda: self.sb.table("chat_messages").select(MESSAGE_FIELDS).eq("id", message_id).limit(1).execute(),
+        )
+        rows = res.data or []
+        return rows[0] if rows else None
+
     def load_history(self, conversation_id: str) -> list[dict]:
         res = with_postgrest_retry(
             "chat:load_history",
             lambda: self.sb.table("chat_messages")
-            .select("id, role, content, status, tool_calls, created_at")
+            .select(MESSAGE_FIELDS)
             .eq("conversation_id", conversation_id)
             .order("created_at", desc=False)
             .limit(1000)
@@ -121,6 +163,14 @@ class SupabaseChatStore:
         if not isinstance(data, dict):
             raise RuntimeError("chat_claim_lease devolveu payload inesperado")
         return data
+
+    def get_lease(self, user_id: str) -> Optional[dict]:
+        res = with_postgrest_retry(
+            "chat:get_lease",
+            lambda: self.sb.table("chat_user_leases").select("user_id, busy_until, message_id").eq("user_id", user_id).limit(1).execute(),
+        )
+        rows = res.data or []
+        return rows[0] if rows else None
 
     def release_lease(self, user_id: str, message_id: str) -> bool:
         res = with_postgrest_retry(

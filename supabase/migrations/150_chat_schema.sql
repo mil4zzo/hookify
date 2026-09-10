@@ -413,6 +413,17 @@ CREATE POLICY chat_user_leases_select_own ON public.chat_user_leases
 
 -- O papel do sandbox NAO enxerga nada disto (nem tem USAGE em public para tentar).
 REVOKE ALL ON public.chat_conversations, public.chat_messages, public.chat_user_leases FROM chat_readonly;
+-- Escrita e do backend (service_role). Os default privileges do Supabase dao ALL
+-- a anon/authenticated em tabela nova; a RLS sem policy de escrita ja nega, e o
+-- REVOKE deixa isso explicito no nivel da tabela (teste: tests/150_rls.test.sql).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON public.chat_conversations, public.chat_messages, public.chat_user_leases FROM anon, authenticated;
+REVOKE ALL ON public.chat_conversations, public.chat_messages, public.chat_user_leases FROM anon;
+-- Explicito (nao depender dos default privileges de quem roda a migration: em
+-- producao e `postgres`, no lab e outro papel): o usuario le o que e dele pela
+-- RLS; o backend (service_role, BYPASSRLS) escreve.
+GRANT SELECT ON public.chat_conversations, public.chat_messages, public.chat_user_leases TO authenticated;
+GRANT ALL ON public.chat_conversations, public.chat_messages, public.chat_user_leases TO service_role;
 
 -- Lease por usuario (dec. 21 revisada): UMA mensagem em execucao por usuario,
 -- em qualquer conversa; claim atomico (ON CONFLICT trava a linha: duas abas ao

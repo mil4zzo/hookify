@@ -184,8 +184,12 @@ como número novo. Limite: ele lê os branches locais e os remotos **já buscado
 **Worktree novo:** `frontend/.husky/_` e `frontend/node_modules` são gerados pelo
 `npm install` e não vão para o git — sem eles o git não acha hook nenhum e os checks
 passam batido. Ao criar um worktree, copie `frontend/.husky/_` de outro worktree (ou
-rode `npm install` em `frontend/`, necessário de qualquer forma para mexer no frontend). O mesmo vale para `backend/.env`: copie de outro worktree — parte da suíte do
-backend lê `SUPABASE_URL` do ambiente e falha sem ele.
+rode `npm install` em `frontend/`, necessário de qualquer forma para mexer no frontend).
+Atalho sem duplicar 1 GB: junction para o `node_modules` do worktree principal —
+`cmd /c "mklink /J C:\projetos\<worktree>\frontend\node_modules C:\projetos\Hookify\frontend\node_modules"`
+(as versões são as mesmas enquanto o `package-lock.json` for o mesmo). O mesmo vale para
+`backend/.env`: copie de outro worktree — parte da suíte do backend lê `SUPABASE_URL` do
+ambiente e falha sem ele.
 
 ---
 
