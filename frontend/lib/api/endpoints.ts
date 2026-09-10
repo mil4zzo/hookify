@@ -54,6 +54,12 @@ import {
   TagAssignResult,
   BoardItem,
   BoardGroupItem,
+  ChatStatusResponse,
+  ChatConversation,
+  ChatMessage,
+  ChatCreateConversationResponse,
+  ChatMessagesResponse,
+  ChatSendMessageResponse,
 } from './schemas'
 import type { RevalidatedSheetName } from './schemas'
 import { env } from '@/lib/config/env'
@@ -770,6 +776,33 @@ export const api = {
   },
 
   // Billing (Stripe)
+  /**
+   * Chat Analista (backend/app/routes/chat.py). Transporte job + polling: o
+   * POST da mensagem devolve 202 com a linha `pending`; o cliente faz polling
+   * em getMessage/listMessages ate sair de `pending`. Erros vem com `detail`
+   * estruturado (`code` em ChatErrorDetailSchema).
+   */
+  chat: {
+    status: (options?: { signal?: AbortSignal }): Promise<ChatStatusResponse> =>
+      apiClient.get('/chat/status', { signal: options?.signal }),
+    listConversations: (options?: { signal?: AbortSignal }): Promise<{ conversations: ChatConversation[] }> =>
+      apiClient.get('/chat/conversations', { signal: options?.signal }),
+    createConversation: (body: { pack_ids: string[]; action_type: string | null; focus_date_start: string; focus_date_stop: string }): Promise<ChatCreateConversationResponse> =>
+      apiClient.post('/chat/conversations', body),
+    getConversation: (conversationId: string, options?: { signal?: AbortSignal }): Promise<{ conversation: ChatConversation }> =>
+      apiClient.get(`/chat/conversations/${conversationId}`, { signal: options?.signal }),
+    patchConversation: (conversationId: string, body: { action_type: string | null }): Promise<{ conversation: ChatConversation }> =>
+      apiClient.patch(`/chat/conversations/${conversationId}`, body),
+    listMessages: (conversationId: string, options?: { signal?: AbortSignal }): Promise<ChatMessagesResponse> =>
+      apiClient.get(`/chat/conversations/${conversationId}/messages`, { signal: options?.signal }),
+    getMessage: (conversationId: string, messageId: string, options?: { signal?: AbortSignal }): Promise<{ message: ChatMessage }> =>
+      apiClient.get(`/chat/conversations/${conversationId}/messages/${messageId}`, { signal: options?.signal }),
+    sendMessage: (conversationId: string, text: string): Promise<ChatSendMessageResponse> =>
+      apiClient.post(`/chat/conversations/${conversationId}/messages`, { text }),
+    cancelMessage: (conversationId: string, messageId: string): Promise<{ status: string; cancelling: boolean }> =>
+      apiClient.post(`/chat/conversations/${conversationId}/messages/${messageId}/cancel`),
+  },
+
   billing: {
     createCheckoutSession: (
       plan: 'monthly' | 'annual',

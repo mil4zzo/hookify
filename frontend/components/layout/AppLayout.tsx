@@ -7,6 +7,7 @@ import Topbar from "./Topbar";
 import { MainContent } from "./MainContent";
 import BottomNavigationBar from "./BottomNavigationBar";
 import { PacksLoader } from "./PacksLoader";
+import { ChatDrawer } from "@/components/chat/ChatDrawer";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -42,6 +43,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <MainContent>{children}</MainContent>
       </LayoutContent>
       {!isOnboardingRoute && <BottomNavigationBar />}
+      {!isOnboardingRoute && <ChatDrawer />}
     </PacksLoader>
   );
 }

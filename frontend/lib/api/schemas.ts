@@ -1447,6 +1447,7 @@ export const ChatCreateConversationResponseSchema = z.object({
   conversation: ChatConversationSchema,
   packs: z.array(z.object({ pack_id: z.string(), name: z.string(), role: z.string() })),
 })
+export type ChatCreateConversationResponse = z.infer<typeof ChatCreateConversationResponseSchema>
 
 export const ChatSendMessageResponseSchema = z.object({
   conversation_id: z.string(),
@@ -1460,6 +1461,7 @@ export const ChatMessagesResponseSchema = z.object({
   conversation: ChatConversationSchema,
   messages: z.array(ChatMessageSchema),
 })
+export type ChatMessagesResponse = z.infer<typeof ChatMessagesResponseSchema>
 
 /** Corpo de erro das rotas do chat: `detail` e um objeto com `code`. */
 export const ChatErrorDetailSchema = z.object({

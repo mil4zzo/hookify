@@ -1,0 +1,86 @@
+"use client";
+
+import { IconInfoCircle } from "@tabler/icons-react";
+
+import { Button } from "@/components/ui/button";
+import { InlineNotice } from "@/components/common/States";
+import type { ChatMessage } from "@/lib/api/schemas";
+import { describeMessageOutcome } from "@/lib/chat/format";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatProgress } from "./ChatProgress";
+
+interface ChatMessageItemProps {
+  message: ChatMessage;
+  /** Reenvia a pergunta anterior (estados `failed` com retry). */
+  onRetry?: () => void;
+  /** Só na mensagem `pending`. */
+  onCancel?: () => void;
+  cancelling?: boolean;
+}
+
+export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: ChatMessageItemProps) {
+  if (message.role === "user") {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-secondary px-3 py-2 text-sm text-text">{message.content}</div>
+      </div>
+    );
+  }
+
+  if (message.role === "system") {
+    return (
+      <div className="flex items-center justify-center gap-1.5 text-2xs uppercase tracking-wide text-muted-foreground">
+        <IconInfoCircle className="h-3 w-3" />
+        {message.content}
+      </div>
+    );
+  }
+
+  const outcome = describeMessageOutcome(message);
+  const pending = message.status === "pending";
+
+  return (
+    <div className="space-y-2">
+      {pending && (
+        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+          <ChatProgress message={message} />
+          {onCancel && (
+            <div className="mt-2 flex justify-end">
+              <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={cancelling}>
+                {cancelling ? "Parando…" : "Parar"}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {outcome && (
+        <InlineNotice
+          tone={outcome.tone}
+          action={
+            outcome.retry && onRetry ? (
+              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                Tentar de novo
+              </Button>
+            ) : undefined
+          }
+        >
+          <span className="font-medium">{outcome.text}</span>
+          {outcome.hint && <span className="text-muted-foreground"> {outcome.hint}</span>}
+        </InlineNotice>
+      )}
+      {!pending && message.content && (
+        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+          <ChatMarkdown content={message.content} />
+          <div className="mt-2">
+            <ChatProgress message={message} />
+          </div>
+        </div>
+      )}
+      {!pending && !message.content && message.progress.length > 0 && (
+        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+          <ChatProgress message={message} />
+        </div>
+      )}
+    </div>
+  );
+}

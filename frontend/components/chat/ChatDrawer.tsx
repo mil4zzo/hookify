@@ -1,0 +1,309 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconArrowsMaximize, IconArrowsMinimize, IconList, IconX } from "@tabler/icons-react";
+
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { InlineNotice, StatePanel, StateSkeleton } from "@/components/common/States";
+import { useFilters } from "@/lib/hooks/useFilters";
+import { useClientPacks } from "@/lib/hooks/useClientSession";
+import { useChatDrawerStore } from "@/lib/store/chatDrawer";
+import { chatKeys, pendingMessageOf, useCancelChatMessage, useChangeChatEvent, useChatConversations, useChatMessages, useChatStatus, useSendChatMessage } from "@/lib/hooks/useChat";
+import { formatPeriodShort, formatSetupSummary, parseChatError, samePackSet } from "@/lib/chat/format";
+import type { ChatConversation, ChatErrorDetail } from "@/lib/api/schemas";
+import { cn } from "@/lib/utils/cn";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChatComposer } from "./ChatComposer";
+import { ChatConversationList } from "./ChatConversationList";
+import { ChatMessageItem } from "./ChatMessageItem";
+
+const QUOTA_WARN_AT = 35;
+
+/**
+ * Drawer global do Chat Analista (design 6.6): Sheet de ~480 px em toda página
+ * autenticada; "expandir" vira tela cheia em duas colunas (lista | chat).
+ *
+ * Setup herdado do topbar: packs + evento + período. Antes da primeira mensagem
+ * o cabeçalho segue o topbar ao vivo; depois, a conversa manda — packs/período
+ * mudados no topo viram aviso + "nova conversa", evento mudado aplica-se à
+ * conversa (linha de sistema). Abrir uma conversa da lista nunca mexe no topbar.
+ */
+export function ChatDrawer() {
+  const open = useChatDrawerStore((s) => s.open);
+  const setOpen = useChatDrawerStore((s) => s.setOpen);
+  const fullscreen = useChatDrawerStore((s) => s.fullscreen);
+  const toggleFullscreen = useChatDrawerStore((s) => s.toggleFullscreen);
+  const conversationId = useChatDrawerStore((s) => s.conversationId);
+  const selectConversation = useChatDrawerStore((s) => s.selectConversation);
+  const view = useChatDrawerStore((s) => s.view);
+  const showList = useChatDrawerStore((s) => s.showList);
+
+  const qc = useQueryClient();
+  const { packs } = useClientPacks();
+  const { selectedPackIds, actionType, effectiveDateRange } = useFilters();
+
+  const status = useChatStatus(open);
+  const conversations = useChatConversations(open);
+  const messages = useChatMessages(conversationId, open);
+  const send = useSendChatMessage();
+  const cancel = useCancelChatMessage();
+  const changeEvent = useChangeChatEvent();
+
+  const enabled = status.data ? status.data.enabled : true;
+  const quota = status.data?.quota ?? null;
+  const busy = status.data?.busy ?? null;
+
+  const conversation: ChatConversation | null = messages.data?.conversation ?? null;
+  const pending = pendingMessageOf(messages.data);
+
+  // ── Setup: da conversa (se existe) ou do topbar ao vivo ───────────────────
+  const livePackIds = useMemo(() => Array.from(selectedPackIds).sort(), [selectedPackIds]);
+  const packNameOf = useCallback((id: string) => packs.find((p) => p.id === id)?.name ?? "pack removido", [packs]);
+  const historyStartOf = useCallback(
+    (ids: string[]) => {
+      let min: string | null = null;
+      ids.forEach((id) => {
+        const p = packs.find((x) => x.id === id);
+        if (p?.date_start && (!min || p.date_start < min)) min = p.date_start;
+      });
+      return min;
+    },
+    [packs]
+  );
+  const setupIds = conversation ? conversation.pack_ids : livePackIds;
+  const setupSummary = formatSetupSummary({
+    packNames: setupIds.map(packNameOf),
+    actionType: conversation ? conversation.action_type : actionType,
+    focusStart: conversation ? conversation.focus_date_start : effectiveDateRange.start,
+    focusStop: conversation ? conversation.focus_date_stop : effectiveDateRange.end,
+    historyStart: historyStartOf(setupIds),
+  });
+
+  // ── Topbar mudou com a conversa aberta ────────────────────────────────────
+  const packsDrifted = !!conversation && !samePackSet(conversation.pack_ids, livePackIds);
+  const periodDrifted = !!conversation && !!effectiveDateRange.start && !!effectiveDateRange.end && (conversation.focus_date_start !== effectiveDateRange.start || conversation.focus_date_stop !== effectiveDateRange.end);
+  const liveEvent = (actionType || "").trim() || null;
+  const lastAppliedEvent = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!conversation || !open) return;
+    if (lastAppliedEvent.current === undefined) {
+      lastAppliedEvent.current = liveEvent; // ao abrir, não reaplica o que já está
+      return;
+    }
+    if (liveEvent === lastAppliedEvent.current) return;
+    lastAppliedEvent.current = liveEvent;
+    if ((conversation.action_type || null) !== liveEvent && !pending) {
+      changeEvent.mutate({ conversationId: conversation.id, actionType: liveEvent });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveEvent, conversation?.id, open]);
+  useEffect(() => {
+    lastAppliedEvent.current = undefined;
+  }, [conversationId]);
+
+  // ── Envio, erros, retry ───────────────────────────────────────────────────
+  const [lastError, setLastError] = useState<ChatErrorDetail | { code: "network"; detail: string } | null>(null);
+  const [prefill, setPrefill] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const canSend = enabled && livePackIds.length > 0 && (conversation ? conversation.status === "active" : true) && !pending && !busy && (!quota || quota.used < quota.quota);
+
+  const disabledReason = !enabled
+    ? "O analista está em manutenção."
+    : conversation && conversation.status !== "active"
+      ? "Um pack desta conversa não está mais acessível — abra uma conversa nova."
+      : quota && quota.used >= quota.quota
+        ? `Você usou as ${quota.quota} perguntas de hoje. Volta à meia-noite.`
+        : busy
+          ? "Ainda estou respondendo outra pergunta sua."
+          : livePackIds.length === 0 && !conversation
+            ? "Selecione ao menos um pack no topo."
+            : undefined;
+
+  const onSend = useCallback(
+    (text: string) => {
+      setLastError(null);
+      if (!conversation && (!effectiveDateRange.start || !effectiveDateRange.end)) {
+        setLastError({ code: "network", detail: "Defina um período no topo antes de perguntar." });
+        return;
+      }
+      send.mutate(
+        {
+          conversationId: conversation?.id ?? null,
+          text,
+          setup: {
+            packIds: livePackIds,
+            actionType: liveEvent,
+            focusStart: effectiveDateRange.start as string,
+            focusStop: effectiveDateRange.end as string,
+          },
+        },
+        {
+          onSuccess: (res) => {
+            if (!conversation) selectConversation(res.conversationId);
+          },
+          onError: (err) => {
+            const detail = parseChatError(err);
+            setLastError(detail ?? { code: "network", detail: "Não consegui enviar agora. Tente de novo." });
+            setPrefill(text);
+            qc.invalidateQueries({ queryKey: chatKeys.status });
+          },
+        }
+      );
+    },
+    [conversation, effectiveDateRange.start, effectiveDateRange.end, livePackIds, liveEvent, send, selectConversation, qc]
+  );
+
+  const lastUserText = useMemo(() => {
+    const list = messages.data?.messages ?? [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].role === "user" && list[i].content) return list[i].content as string;
+    return null;
+  }, [messages.data]);
+
+  const onRetry = useCallback(() => {
+    if (lastUserText) setPrefill(lastUserText);
+  }, [lastUserText]);
+
+  const onCancel = useCallback(() => {
+    if (conversation && pending) cancel.mutate({ conversationId: conversation.id, messageId: pending.id });
+  }, [conversation, pending, cancel]);
+
+  // rola para o fim quando chega mensagem/progresso
+  const msgCount = messages.data?.messages.length ?? 0;
+  const progressCount = pending?.progress.length ?? 0;
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [msgCount, progressCount, conversationId, view]);
+
+  const busyConversationTitle = busy?.conversation_id ? conversations.data?.conversations.find((c) => c.id === busy.conversation_id)?.title ?? "outra conversa" : null;
+
+  // ── Corpo ─────────────────────────────────────────────────────────────────
+  const body = (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+        {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." framed={false} />}
+        {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
+        {enabled && conversationId && messages.isError && <StatePanel kind="error" message="Não consegui carregar esta conversa." framed={false} action={<Button type="button" variant="outline" size="sm" onClick={() => messages.refetch()}>Tentar de novo</Button>} />}
+        {enabled && !conversationId && (
+          <div className="space-y-3 pt-2">
+            <p className="text-sm text-text">Pergunte sobre os dados dos packs selecionados no topo.</p>
+            <ul className="space-y-1.5 text-xs text-muted-foreground">
+              <li>
+                <span className="text-text">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
+              </li>
+              <li>
+                <span className="text-text">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
+              </li>
+              <li>
+                <span className="text-text">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
+              </li>
+            </ul>
+          </div>
+        )}
+        {enabled && conversation && conversation.status !== "active" && (
+          <InlineNotice tone="warning" action={<Button type="button" variant="outline" size="sm" onClick={() => selectConversation(null)}>Nova conversa</Button>}>
+            Um pack desta conversa não está mais acessível para você. O histórico continua legível.
+          </InlineNotice>
+        )}
+        {enabled && conversation && (packsDrifted || periodDrifted) && (
+          <InlineNotice tone="info" action={<Button type="button" variant="outline" size="sm" onClick={() => selectConversation(null)}>Nova conversa</Button>}>
+            {packsDrifted && periodDrifted
+              ? `Você mudou os packs e o período no topo; esta conversa continua em ${setupIds.length} ${setupIds.length === 1 ? "pack" : "packs"}, ${formatPeriodShort(conversation.focus_date_start, conversation.focus_date_stop)}.`
+              : packsDrifted
+                ? `Você mudou os packs no topo; esta conversa continua com ${setupIds.map(packNameOf).join(", ")}.`
+                : `Você mudou o período no topo; esta conversa continua em ${formatPeriodShort(conversation.focus_date_start, conversation.focus_date_stop)}.`}
+          </InlineNotice>
+        )}
+        {messages.data?.messages.map((m) => (
+          <ChatMessageItem key={m.id} message={m} onRetry={onRetry} onCancel={m.status === "pending" ? onCancel : undefined} cancelling={cancel.isPending} />
+        ))}
+        {lastError && (
+          <InlineNotice
+            tone={lastError.code === "chat_quota" ? "warning" : "destructive"}
+            action={
+              lastError.code === "chat_busy" && lastError.conversation_id ? (
+                <div className="flex gap-1">
+                  <Button type="button" variant="outline" size="sm" onClick={() => selectConversation(lastError.conversation_id as string)}>
+                    Ir para lá
+                  </Button>
+                  {lastError.message_id && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => cancel.mutate({ conversationId: lastError.conversation_id as string, messageId: lastError.message_id as string })}>
+                      Parar aquela
+                    </Button>
+                  )}
+                </div>
+              ) : undefined
+            }
+          >
+            {lastError.code === "chat_busy"
+              ? `Ainda estou respondendo em ${busyConversationTitle ?? "outra conversa"}.`
+              : lastError.code === "chat_quota"
+                ? `Você usou as ${lastError.quota ?? quota?.quota ?? ""} perguntas de hoje. Volta à meia-noite.`
+                : lastError.code === "chat_disabled"
+                  ? "O analista está em manutenção."
+                  : lastError.code === "chat_pack_conflict"
+                    ? "Os packs selecionados compartilham anúncios no mesmo dia — o Manager também não deixa somar os dois. Ajuste a seleção no topo."
+                    : lastError.code === "chat_pack_unavailable"
+                      ? "Um dos packs selecionados não está acessível para você."
+                      : lastError.detail}
+          </InlineNotice>
+        )}
+        {enabled && quota && quota.used >= QUOTA_WARN_AT && quota.used < quota.quota && (
+          <p className="text-center text-2xs text-muted-foreground">
+            {quota.used} de {quota.quota} perguntas de hoje usadas.
+          </p>
+        )}
+      </div>
+      <ChatComposer disabled={!canSend} disabledReason={disabledReason} sending={send.isPending} onSend={onSend} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} />
+    </div>
+  );
+
+  const header = (
+    <div className="flex items-start gap-2 border-b border-border px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <SheetTitle className="truncate">{conversation?.title ?? (conversation ? "Conversa" : "Nova conversa")}</SheetTitle>
+        <SheetDescription className="mt-1 truncate" title={setupSummary}>
+          {setupSummary}
+        </SheetDescription>
+      </div>
+      <div className="flex flex-shrink-0 items-center gap-1">
+        {!fullscreen && (
+          <Button type="button" variant="ghost" size="icon" onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
+            <IconList className="h-4 w-4" />
+          </Button>
+        )}
+        <Button type="button" variant="ghost" size="icon" onClick={toggleFullscreen} aria-label={fullscreen ? "Reduzir" : "Expandir"}>
+          {fullscreen ? <IconArrowsMinimize className="h-4 w-4" /> : <IconArrowsMaximize className="h-4 w-4" />}
+        </Button>
+        <Button type="button" variant="ghost" size="icon" onClick={() => setOpen(false)} aria-label="Fechar">
+          <IconX className="h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  const list = <ChatConversationList conversations={conversations.data?.conversations} loading={conversations.isLoading} activeId={conversationId} busyConversationId={busy?.conversation_id ?? null} onSelect={(id) => selectConversation(id)} />;
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetContent side={fullscreen ? "full" : "right"} className={cn("hidden md:flex", fullscreen && "sm:max-w-none")} onOpenAutoFocus={(e) => e.preventDefault()}>
+        {fullscreen ? (
+          <div className="flex min-h-0 flex-1">
+            <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border bg-secondary/30 md:flex">{list}</aside>
+            <div className="flex min-h-0 flex-1 flex-col">
+              {header}
+              {body}
+            </div>
+          </div>
+        ) : (
+          <>
+            {header}
+            {view === "list" ? list : body}
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}

@@ -392,6 +392,49 @@ testes do renderer; teste de componente dos estados (`partial` mostra banner, 40
 link). Checklist manual: cada linha da tabela de estados provocada de verdade (kill
 switch, cota, 409, cancelar, deploy no meio).
 
+**Estado em 2026-09-09 — feito** (`frontend/components/chat/`, `lib/chat/`, `lib/hooks/useChat.ts`,
+`lib/store/chatDrawer.ts`):
+- **Drawer global** (`ChatDrawer`): `Sheet` novo em `components/ui/sheet.tsx` (Radix Dialog
+  na borda, `z-overlay`/`z-modal`, `shadow-elevation-overlay`), ~480 px à direita em toda
+  página autenticada (fora do onboarding), montado no `AppLayout`; "expandir" vira tela
+  cheia em duas colunas (lista | chat). Estado em Zustand **não persistido**. Ícone
+  "Analista" no topbar (`ChatTopbarButton`, `hidden md:flex`, tooltip) com ponto pulsante
+  enquanto há resposta em andamento (`/status` refaz a cada 5 s só nesse caso).
+- **Setup herdado do topbar** via `useFilters()` (packs selecionados, evento, período
+  efetivo) + nomes/datas de `useClientPacks()`. Sem conversa: cabeçalho ao vivo; com
+  conversa: a conversa manda. Packs/período mudados no topo → `InlineNotice` nomeando o
+  que mudou + "Nova conversa"; evento mudado → `PATCH` automático (linha de sistema),
+  uma vez por mudança, nunca durante uma resposta.
+- **Transporte**: TanStack Query — `useChatMessages` com `refetchInterval` de 1,5 s
+  enquanto houver `pending`; `useSendChatMessage` cria a conversa se preciso e insere
+  pergunta + `pending` no cache na hora; cancelar = `POST /cancel`. Fechar o drawer não
+  cancela.
+- **Estados** (tabela do design 6.6) em `lib/chat/format.ts::describeMessageOutcome`:
+  `partial` (por teto/orçamento/`max_tokens`/3 falhas) com banner e dica; `failed` por
+  timeout ("Demorou demais.", conta na cota), por API/worker/órfã ("Não consegui
+  responder agora." + "Tentar de novo" que pré-preenche a pergunta), por pack;
+  `cancelled` ("Parado por você."). 409 → "Ainda estou respondendo em *[título]*" + "Ir
+  para lá" + "Parar aquela"; cota → texto com reset à meia-noite e aviso discreto a partir
+  de 35; `CHAT_ENABLED=false` → "O analista está em manutenção."; `pack_unavailable` →
+  histórico legível, campo desabilitado, "Nova conversa".
+- **Progresso** (`ChatProgress`): "Lendo sua pergunta…" até o 1º passo, lista que cresce
+  (purpose ✓ linhas · tempo, erro destacado), contador de tempo decorrido; ao terminar
+  colapsa em "3 consultas · 42 s", expandido mostra os passos e o SQL atrás de "ver
+  consultas".
+- **Renderer de markdown novo** (`ChatMarkdown`): `react-markdown` 9 + `remark-gfm`,
+  **allowlist** de elementos (`unwrapDisallowed`, `skipHtml`), sem imagem, link só
+  relativo do próprio Hookify (`isAllowedHref`: começa com `/`, não `//`, sem espaço);
+  qualquer outro vira texto.
+- Composer com `Textarea` novo em `components/ui/textarea.tsx` (Enter envia, Shift+Enter
+  quebra, 4.000 chars), desabilitado com o motivo no placeholder.
+- Contrato: `api.chat.*` em `endpoints.ts`; tipos em `schemas.ts`.
+- Testes: `lib/chat/__tests__/format.test.ts` (9 testes: rótulos, período, tempos,
+  resumo do setup, tabela de estados, política de links, erros estruturados).
+  `tsc --noEmit`, `check:design-system` e `next build` passam (`next lint` não está
+  configurado no repo — dívida pré-existente, fora deste plano).
+- **Não testado ainda com o backend de verdade**: exige 149/150 em produção (ou um
+  backend local apontando para o lab + chave da Anthropic) — é o passo 7.
+
 ---
 
 ## Passo 7 — Uso interno e medição (2 semanas)
