@@ -57,7 +57,7 @@ def run() -> int:
     # O .env do backend ja foi lido no import de app.main (config.load_dotenv).
     from app.core import config
 
-    needed = "OPENAI_API_KEY" if config.CHAT_PROVIDER == "openai" else "ANTHROPIC_API_KEY"
+    needed = "OPENAI_API_KEY" if config.CHAT_PROVIDER.startswith("openai") else "ANTHROPIC_API_KEY"
     if not os.environ.get(needed):
         print(f"ERRO: {needed} vazia — toda pergunta falharia com 'api'.")
         print(f"      Preencha a linha {needed}= no arquivo backend/.env e rode de novo.")
@@ -79,7 +79,7 @@ def run() -> int:
     print(f"  metadados: {os.environ.get('CHAT_LAB_DSN', 'hookify_lab (default)').split('@')[-1]}")
     print("  resto do app: Supabase de PRODUCAO (login, packs, Manager) — leitura normal")
     print(f"  modelo   : {config.CHAT_PROVIDER} / "
-          f"{config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER == 'openai' else config.CHAT_MODEL}")
+          f"{config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER.startswith('openai') else config.CHAT_MODEL}")
     print(f"  origens CORS: {os.environ['CORS_ORIGINS']}")
     print("=" * 72)
     try:

@@ -146,7 +146,10 @@ SELECT
   d.campaign_id,
   d.adset_id,
   d.ad_id,
-  d.ad_name                                AS anuncio,
+  -- "Anuncio" e o NOME, com a MESMA chave da aba Criativos do Manager (v145,
+  -- group_by='ad_name'): sem nome, vira o proprio ad_id. Com o nome cru,
+  -- `group by anuncio` juntaria todos os sem nome num balaio so e divergiria da tela.
+  coalesce(nullif(d.ad_name, ''), d.ad_id) AS anuncio,
   d.date                                   AS dia,
   d.spend,
   d.impressions,
@@ -188,6 +191,7 @@ CREATE VIEW chat.ad_daily_events AS
 SELECT
   s.pack_id,
   d.ad_id,
+  coalesce(nullif(d.ad_name, ''), d.ad_id) AS anuncio,
   d.date       AS dia,
   ck.key       AS evento,
   pr.value     AS valor
@@ -201,7 +205,7 @@ JOIN public.conversion_keys ck ON ck.id = pr.key_id;
 CREATE VIEW chat.ads AS
 SELECT
   a.ad_id,
-  a.ad_name            AS anuncio,
+  k.nome               AS anuncio,   -- mesma chave do Manager e de ad_daily
   a.campaign_id,
   a.campaign_name      AS campanha,
   a.adset_id,

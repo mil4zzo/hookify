@@ -203,16 +203,19 @@ CHAT_ENABLED = os.getenv("CHAT_ENABLED", "false").lower() in ("true", "1", "yes"
 # membro de nada e so enxerga o schema `chat`.
 CHAT_DATABASE_URL = os.getenv("CHAT_DATABASE_URL")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "claude-opus-5")
-# Provedor do modelo: 'anthropic' (padrao) ou 'openai'. A interface LLMClient e a
-# mesma para os dois (design dec. 10) — o loop, as ferramentas e o prompt nao mudam.
+# Provedor do modelo. A interface LLMClient e a mesma (design dec. 10) — o loop, as
+# ferramentas e o prompt nao mudam:
+#   'anthropic'   (padrao) Messages API.
+#   'openai'      Responses API: ferramentas COM raciocinio (familia gpt-5.6).
+#   'openai-chat' Chat Completions: so para modelo sem raciocinio — a familia gpt-5.6
+#                 recusa ferramentas+raciocinio nesse endpoint.
 CHAT_PROVIDER = (os.getenv("CHAT_PROVIDER") or "anthropic").strip().lower()
-CHAT_OPENAI_MODEL = os.getenv("CHAT_OPENAI_MODEL", "gpt-5")
+CHAT_OPENAI_MODEL = os.getenv("CHAT_OPENAI_MODEL", "gpt-5.6-terra")
 CHAT_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 # Esforco de raciocinio (familia gpt-5.6: none|low|medium|high|xhigh|max). Vazio =
-# nao enviar (o modelo usa o proprio padrao). ATENCAO: no /v1/chat/completions esses
-# modelos NAO aceitam ferramentas junto com raciocinio — e o chat sempre manda as 3
-# ferramentas. O cliente cai sozinho para 'none' quando a API recusa; raciocinio COM
-# ferramentas exigiria o endpoint /v1/responses, que ainda nao implementamos.
+# nao enviar (o modelo usa o proprio padrao, 'medium' no terra). Com 'openai' vai em
+# `reasoning.effort`; com 'openai-chat' em `reasoning_effort` (e la o cliente cai para
+# 'none' sozinho quando a API recusa ferramentas+raciocinio).
 CHAT_OPENAI_REASONING_EFFORT = (os.getenv("CHAT_OPENAI_REASONING_EFFORT") or "").strip().lower()
 
 
@@ -242,6 +245,10 @@ CHAT_MAX_OUTPUT_TOKENS = _env_int("CHAT_MAX_OUTPUT_TOKENS", 4_000, 256, 32_000)
 CHAT_MAX_INPUT_TOKENS_PER_MESSAGE = _env_int("CHAT_MAX_INPUT_TOKENS_PER_MESSAGE", 400_000, 20_000, 4_000_000)
 CHAT_MAX_TURNS = _env_int("CHAT_MAX_TURNS", 15, 1, 50)
 CHAT_MAX_SECONDS = _env_int("CHAT_MAX_SECONDS", 180, 30, 900)
+# Teto de saida por chamada no Responses API. O RACIOCINIO conta dentro dele: com o
+# teto de resposta (4.000) o modelo pode gastar tudo pensando e devolver nada. Pior
+# caso por chamada no terra: 16.000 x US$12/M = US$0,19.
+CHAT_OPENAI_MAX_OUTPUT_TOKENS = _env_int("CHAT_OPENAI_MAX_OUTPUT_TOKENS", 16_000, 1_000, 128_000)
 # Chave da Anthropic: a SDK le ANTHROPIC_API_KEY sozinha; declarada aqui para o
 # readiness/kill switch saber que existe sem importar a SDK.
 CHAT_ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")

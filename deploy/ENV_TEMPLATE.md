@@ -75,6 +75,14 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # CHAT_HISTORY_MAX_CHARS=120000        CHAT_CREATIVES_MAX_ADS=20
 # CHAT_TRANSCRIPTS_MAX_ADS=10          CHAT_TRANSCRIPT_MAX_CHARS=8000
 # CHAT_QUOTA_TIMEZONE=America/Sao_Paulo
+# Provedor: anthropic (padrao) | openai (Responses API: ferramentas COM raciocinio)
+# | openai-chat (Chat Completions: so modelo sem raciocinio).
+# CHAT_PROVIDER=openai
+# CHAT_OPENAI_MODEL=gpt-5.6-terra
+# OPENAI_API_KEY=sk-...
+# CHAT_OPENAI_REASONING_EFFORT=medium   # none|low|medium|high|xhigh|max
+# CHAT_OPENAI_MAX_OUTPUT_TOKENS=16000   # o raciocinio conta dentro deste teto
+# Precos do gpt-5.6-terra: CHAT_PRICE_INPUT_USD_PER_MTOK=2  CHAT_PRICE_OUTPUT_USD_PER_MTOK=12
 
 # Google OAuth (Leadscore via Google Sheets)
 GOOGLE_OAUTH_CLIENT_ID=seu_google_client_id_aqui

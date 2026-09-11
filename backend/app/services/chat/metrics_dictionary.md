@@ -18,19 +18,20 @@ pode ler nesta conversa).
 
 ### `ad_daily` — 1 linha por pack × anúncio × dia (a tabela principal)
 Chaves: `pack_id`, `pack`, `conta`, `moeda`, `campaign_id`, `adset_id`, `ad_id`,
-`anuncio` (nome), `dia`.
+`anuncio` (o anúncio — ver "Grão" abaixo), `dia`.
 Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`, `lpv`,
 `plays`, `thruplays`, `reach`, `resultados` (do evento desta conversa), `leads`, `mql`.
 Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
 `leadscore_soma` (÷ `leads`).
 
-### `ads` — 1 linha por anúncio (inventário)
+### `ads` — 1 linha por variação (`ad_id`), o inventário
 `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
 `status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
 `tipo_midia` ('video' | 'image' | NULL), `copy` (texto principal), `headline`,
 `tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify).
-Junte com `ad_daily` por `ad_id`. Nomes de campanha e conjunto estão aqui.
+Junte com `ad_daily` por `ad_id`. Nomes de campanha e conjunto estão aqui. Para um
+resumo por anúncio, agrupe por `anuncio` (a ferramenta get_creatives já faz isso).
 
 **`copy` e `headline` NULL não significam "anúncio sem texto".** O Hookify só guarda
 esses campos para criativo simples; em criativo dinâmico (várias variações de texto no
@@ -41,8 +42,21 @@ e, ao analisar copy, conte quantos ficaram de fora
 é "não há transcrição guardada", não "o vídeo não fala".
 
 ### `ad_daily_events` — 1 linha por pack × anúncio × dia × evento
-`pack_id`, `ad_id`, `dia`, `evento`, `valor`. Use só quando a pergunta for sobre um
+`pack_id`, `ad_id`, `anuncio`, `dia`, `evento`, `valor`. Use só quando a pergunta for sobre um
 evento DIFERENTE do evento da conversa (o da conversa já está em `ad_daily.resultados`).
+
+## Grão: "anúncio" é o NOME
+
+Como na aba Criativos do Manager, um anúncio é tudo que tem o mesmo nome: o mesmo
+criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu `ad_id`
+(uma **variação**). No laboratório, os dois maiores anúncios tinham 106 e 98 variações.
+
+- **Por padrão, agrupe por `anuncio`** e some as variações — é o número que o usuário
+  vê na tela.
+- Desça para `ad_id` só quando o usuário pedir as variações, as veiculações, ou um
+  conjunto/campanha específico.
+- Ao citar um anúncio com mais de uma variação, diga quantas (`count(distinct ad_id)`).
+- `anuncio` já vem com a regra do Manager: anúncio sem nome aparece com o próprio `ad_id`.
 
 ## Regras de cálculo (valem para qualquer agrupamento: anúncio, campanha, dia, pack…)
 

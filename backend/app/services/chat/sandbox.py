@@ -36,7 +36,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from app.core import config
 
@@ -171,8 +171,12 @@ _BUSY_MSG = (
 )
 
 
-async def run_query(sql: str, token: str) -> QueryResult:
-    """Executa o SQL do modelo no sandbox. Nunca levanta: erro volta em QueryResult."""
+async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None) -> QueryResult:
+    """Executa o SQL no sandbox. Nunca levanta: erro volta em QueryResult.
+
+    `params` sao bind params ($1, $2...) — so o codigo das ferramentas usa: nome de
+    anuncio e texto de terceiros e nunca e colado no SQL. O SQL do modelo vem sem.
+    """
     t0 = time.perf_counter()
 
     def _ms() -> int:
@@ -221,7 +225,7 @@ async def run_query(sql: str, token: str) -> QueryResult:
             await conn.fetchval("select set_config('app.chat_scope_token', $1, true)", str(token))
             # Um unico backstop no cliente (cancela no servidor se o pooler engolir
             # o timeout); o asyncpg ja levanta TimeoutError por si.
-            raw = await conn.fetchval(wrapper, timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S)
+            raw = await conn.fetchval(wrapper, *(params or ()), timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S)
     except asyncpg.QueryCanceledError:
         return _fail(_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S), "57014")
     except asyncpg.PostgresError as exc:

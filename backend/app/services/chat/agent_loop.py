@@ -38,7 +38,7 @@ from typing import Any, Optional
 
 from app.core import config
 from app.services.chat import brakes, scope as scope_mod, tools
-from app.services.chat.llm_client import LLMClient, LLMError, LLMReply, LLMUsage
+from app.services.chat.llm_client import LLMClient, LLMError, LLMReply, LLMUsage, active_model_name
 from app.services.chat.prompt import build_system
 from app.services.chat.store import ChatStore, now_iso
 
@@ -84,7 +84,7 @@ class RunState:
 
     def usage_dict(self) -> dict:
         d = self.usage.as_dict()
-        d.update({"model": config.CHAT_MODEL, "calls": self.calls, "turns": self.turns,
+        d.update({"model": active_model_name(), "calls": self.calls, "turns": self.turns,
                   "duration_ms": int((time.perf_counter() - self.started) * 1000)})
         return d
 

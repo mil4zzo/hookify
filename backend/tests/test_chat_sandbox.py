@@ -150,14 +150,14 @@ class TestRunQueryAgainstLab(unittest.TestCase):
         config.CHAT_DATABASE_URL = LAB
 
     @staticmethod
-    def _q(sql: str, token: str = TOKEN):
+    def _q(sql: str, token: str = TOKEN, params=None):
         """Consulta + fechamento do pool no MESMO event loop: o pool do asyncpg
         pertence ao loop em que nasceu (em producao ha um loop por worker; aqui
         cada asyncio.run cria e destroi o seu)."""
 
         async def _go():
             try:
-                return await sandbox.run_query(sql, token)
+                return await sandbox.run_query(sql, token, params)
             finally:
                 await sandbox.close_pool()
 
@@ -213,6 +213,12 @@ class TestRunQueryAgainstLab(unittest.TestCase):
             config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S = old
         self.assertEqual(res.sqlstate, "57014", res.error)
         self.assertLess(dt, 5)
+
+    def test_bind_params_carry_quotes_safely(self) -> None:
+        """Nome de anuncio e texto de terceiros: entra por parametro e volta intacto."""
+        res = self._q("select $1::text as x, cardinality($2::text[]) as n", params=["a'b; drop table x", ["p", "q"]])
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(res.rows, [{"x": "a'b; drop table x", "n": 2}])
 
     def test_token_unknown_gives_zero_rows_not_error(self) -> None:
         res = self._q("select count(*) as n from ad_daily")

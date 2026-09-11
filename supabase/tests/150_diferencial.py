@@ -1,7 +1,7 @@
 """Diferencial da 150: as views de `chat` dao o MESMO numero que a RPC do Manager.
 
 Para cada cenario (pack proprio maior; pack compartilhado lido pelo convidado):
-  * RPC  : fetch_manager_performance_base_v145(group_by=ad_id, o pack, a cerca
+  * RPC  : fetch_manager_performance_base_v145(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
            inteira, o 1o evento do pack) chamada como o ATOR (request.jwt.claims),
            via superusuario do lab.
   * Views: chat.ad_daily somada por ad_id, lida COMO chat_readonly com um token
@@ -88,8 +88,8 @@ def scenario_rows():
     return [s for s in (own, shared) if s]
 
 
-def run_scenario(sc) -> int:
-    print(f"\n== {sc['label']}: {sc['name']} ({sc['ds']}..{sc['de']}, evento={sc['event']})")
+def run_scenario(sc, grain: str = "ad_id") -> int:
+    print(f"\n== {sc['label']}: {sc['name']} ({sc['ds']}..{sc['de']}, evento={sc['event']}, grao={grain})")
     ev = sc["event"] or ""
     key = ev if (ev.startswith("conversion:") or ev.startswith("action:") or ev == "") else f"conversion:{ev}"
     # O escopo e resolvido PELO BANCO (chat_open_scope: acesso, dono, evento, corte,
@@ -110,22 +110,25 @@ def run_scenario(sc) -> int:
     claims = json.dumps({"sub": sc["actor"], "role": "authenticated"})
     rpc = qj(SUPER, f"""
       select public.fetch_manager_performance_base_v145('{sc['actor']}'::uuid, '{sc['ds']}'::date, '{sc['de']}'::date,
-        'ad_id', array['{sc['pack_id']}']::uuid[], null, null, null, null, {('null' if not ev else "'" + ev.replace("'", "''") + "'")},
+        '{grain}', array['{sc['pack_id']}']::uuid[], null, null, null, null, {('null' if not ev else "'" + ev.replace("'", "''") + "'")},
         true, true, 10000, 0, 'spend', null, false)""",
       pre=[f"set \"request.jwt.claims\" to '{claims}'"])
-    rpc_rows = {r["ad_id"]: r for r in rpc["data"]}
+    # por nome a chave da RPC e `group_key` (= coalesce(nullif(ad_name,''), ad_id)),
+    # a mesma da coluna `anuncio` das views
+    rpc_rows = {(r["ad_id"] if grain == "ad_id" else r["group_key"]): r for r in rpc["data"]}
+    view_key = "ad_id" if grain == "ad_id" else "anuncio"
     print(f"   RPC: {len(rpc_rows)} anuncios; total spend={rpc['header_aggregates']['sums']['spend']}")
 
     view = qj(CHAT, f"""
       select jsonb_agg(t) from (
-        select ad_id, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
+        select {view_key} k, count(distinct ad_id) variacoes, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
           sum(lpv) lpv, sum(plays) plays, sum(thruplays) thruplays, sum(reach) reach, sum(resultados) resultados,
           sum(hook_wsum) hook_wsum, sum(hold_wsum) hold_wsum, sum(p50_wsum) p50_wsum, sum(p75_wsum) p75_wsum,
           sum(scroll_stop_wsum) scroll_stop_wsum, sum(freq_wsum) freq_wsum,
           sum(leads) leads, sum(leadscore_soma) leadscore_soma, sum(mql) mql
-        from chat.ad_daily group by ad_id) t""",
+        from chat.ad_daily group by {view_key}) t""",
       pre=[f"set app.chat_scope_token to '{token}'"]) or []
-    view_rows = {r["ad_id"]: r for r in view}
+    view_rows = {r["k"]: r for r in view}
     q(SUPER, f"select public.chat_close_scope('{token}'::uuid)")
     print(f"   view: {len(view_rows)} anuncios")
 
@@ -167,6 +170,9 @@ def run_scenario(sc) -> int:
         soma = sum(float(sc) * int(qty) for sc, qty in hist.items())
         checks["leads"] = (leads, v["leads"])
         checks["leadscore_soma"] = (soma, v["leadscore_soma"])
+        if grain == "ad_name":
+            # quantas variacoes o anuncio tem: a tela mostra, o chat tem de dizer igual
+            checks["variacoes"] = (r.get("ad_count"), v["variacoes"])
         if mql_cut is None:
             if v["mql"] is not None:
                 bad.append((ad, "mql", f"corte indefinido mas view={v['mql']}"))
@@ -209,7 +215,7 @@ def run_scenario(sc) -> int:
             bad.append((row["n"], "has_transcription", f"rpc={row['tr']} view={a['tr']}"))
     print(f"   nomes comparados (midia/transcricao): {n_names} de {len(rpc_names)}")
 
-    metrics_checked = 22 + (1 if mql_cut is not None else 0)
+    metrics_checked = 22 + (1 if mql_cut is not None else 0) + (1 if grain == "ad_name" else 0)
     print(f"   {len(rpc_rows)} anuncios x {metrics_checked} metricas + totais: {len(bad)} divergencias")
     for b in bad[:25]:
         print("   DIVERGE", b)
@@ -219,7 +225,8 @@ def run_scenario(sc) -> int:
 def main():
     total = 0
     for sc in scenario_rows():
-        total += run_scenario(sc)
+        for grain in ("ad_id", "ad_name"):
+            total += run_scenario(sc, grain)
     print("\nRESULTADO:", "OK — zero divergencias" if total == 0 else f"FALHOU — {total} divergencias")
     sys.exit(0 if total == 0 else 1)
 

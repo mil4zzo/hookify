@@ -481,8 +481,27 @@ switch, cota, 409, cancelar, deploy no meio).
     mínimo no denominador e obriga a declarar o corte e o denominador do vencedor. Com a
     regra, a mesma pergunta passou a responder "66,0%, com 3.606 plays (corte: mínimo de
     1.000 plays)".
-  - **A decidir**: o chat agrupa por `ad_id`; a aba padrão do Manager ("Criativos")
-    agrupa por NOME. "Qual anúncio gastou mais" pode dar respostas diferentes da tela.
+  - **Grão decidido (2026-09-11, idealizador): anúncio é o NOME**, como na aba Criativos;
+    `ad_id` só quando o usuário pedir as variações. A coluna `anuncio` das três views
+    passou a ser a chave do Manager (`coalesce(nullif(ad_name,''), ad_id)` — sem nome, o
+    próprio id; no lab nenhum anúncio está sem nome, então nenhum número mudou), as
+    ferramentas recebem nomes (por bind param: nome é texto de terceiros) e dicionário e
+    regras mandam agrupar por nome e dizer quantas variações o anúncio tem. Motivo
+    medido: os dois maiores anúncios do pack de teste têm 106 e 98 variações — por
+    `ad_id`, cada um virava cem linhas. **Diferencial por nome contra a RPC do Manager
+    (`group_by='ad_name'`): 0 divergências** em 77 e 198 anúncios × 24 métricas
+    (incluindo o nº de variações), pack próprio e compartilhado; por `ad_id` segue 0.
+  - **Raciocínio ligado (2026-09-11)**: `CHAT_PROVIDER=openai` passou a usar o Responses
+    API (`OpenAIResponsesLLMClient`), que aceita ferramentas COM raciocínio. O raciocínio
+    de uma volta vai para a seguinte criptografado (`store=False` +
+    `include=reasoning.encrypted_content`, itens de saída reenviados crus): nada fica
+    guardado na OpenAI e o modelo não perde o fio entre as consultas. O teto de saída por
+    chamada sobe para 16.000 (`CHAT_OPENAI_MAX_OUTPUT_TOKENS`) porque o raciocínio conta
+    dentro dele. O Chat Completions ficou como `openai-chat`, para modelo sem raciocínio.
+    Pergunta real depois das duas mudanças: "ADNV186 … 52,3%, com 112.882 plays e 106
+    variações (corte: ≥1.000 plays)" — idêntico à consulta de conferência; US$ 0,014,
+    10 s. 17 testes novos (Responses: ida e volta do raciocínio; ferramentas por nome;
+    bind param com aspas contra o lab).
 - **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
   prática exigem 149/150 em produção — é o passo 7.
 

@@ -4443,6 +4443,25 @@ cabeçalhos entraram na lista (o backend não os lê; aceitá-los só destrava o
 Lição: o setup documentado no CLAUDE.md (`:8000` + `:3000`) precisa ser exercitado de
 vez em quando, senão apodrece sem ninguém ver.
 
+**OpenAI no lugar da Anthropic, e o endpoint que desliga o raciocínio (2026-09-11).**
+Com a verificação de identidade da organização pendente na Anthropic (a API recusa todos
+os modelos até lá), o chat passou a rodar no `gpt-5.6-terra` atrás da mesma interface. A
+primeira integração usou o Chat Completions — e a família gpt-5.6 recusa ferramentas
+junto com raciocínio ali ("use /v1/responses or set reasoning_effort to 'none'"), embora a
+página do modelo liste o endpoint como suportado. Desligar o raciocínio funcionava, mas
+jogava fora metade do que se paga pelo modelo. O Responses API aceita os dois; o detalhe
+que custa é o raciocínio atravessar as voltas sem guardar nada na OpenAI: `store=False` +
+`include=["reasoning.encrypted_content"]` e reenviar os itens de saída CRUS, na ordem (o
+raciocínio antes da chamada de ferramenta que ele gerou). O teto de saída precisa de folga
+porque o raciocínio conta dentro dele. Memória: `openai_gpt56_tools_need_responses_api.md`.
+
+**Grão do chat: anúncio é o nome (2026-09-11, decisão do idealizador).** O chat agrupava
+por `ad_id`; a aba Criativos do Manager agrupa por nome, e os maiores anúncios têm ~100
+variações cada — "qual anúncio gastou mais" daria resposta diferente da tela. Agora o
+padrão é o nome (a mesma chave da RPC, `coalesce(nullif(ad_name,''), ad_id)`) e `ad_id` só
+para variações. Provado com diferencial por nome contra a RPC do Manager: zero
+divergências, inclusive no número de variações.
+
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o
 desfecho, soltar o lease, apagar o escopo). Experimento antes de confiar: com UM

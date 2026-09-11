@@ -101,7 +101,7 @@ def main() -> int:
     ap.add_argument("--openai-models", default=",".join(DEFAULT_OPENAI))
     args = ap.parse_args()
     print(f"provedor configurado: CHAT_PROVIDER={config.CHAT_PROVIDER} "
-          f"(modelo: {config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER == 'openai' else config.CHAT_MODEL})")
+          f"(modelo: {config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER.startswith('openai') else config.CHAT_MODEL})")
     probe_anthropic([m.strip() for m in args.anthropic_models.split(",") if m.strip()])
     probe_openai([m.strip() for m in args.openai_models.split(",") if m.strip()])
     print("\nPonha o escolhido em backend/.env: CHAT_PROVIDER=openai e CHAT_OPENAI_MODEL=<modelo>.")

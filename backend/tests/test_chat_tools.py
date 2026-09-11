@@ -13,26 +13,67 @@ from app.services.chat import llm_client, sandbox, tools
 from app.services.chat.sandbox import QueryResult
 
 
-class TestAdIds(unittest.TestCase):
-    def test_only_digits_dedup_and_cap(self):
-        ids, bad, dropped = tools._clean_ad_ids(["1", "1", " 2 ", "3' or 1=1", "", None, "x"], 2)
-        self.assertEqual(ids, ["1", "2"])
-        self.assertEqual(bad, ["3' or 1=1", "x"])
-        self.assertEqual(dropped, 0)
-        ids, _, dropped = tools._clean_ad_ids([str(i) for i in range(30)], 20)
-        self.assertEqual((len(ids), dropped), (20, 10))
+class TestTargets(unittest.TestCase):
+    """Alvo das ferramentas: NOME por padrao (decisao de 2026-09-11), ad_id so para variacoes."""
 
-    def test_scalar_input_tolerated(self):
-        self.assertEqual(tools._clean_ad_ids("123", 5)[0], ["123"])
+    def test_ids_only_digits_dedup_and_cap(self):
+        t = tools._targets({"ad_ids": ["1", "1", " 2 ", "3' or 1=1", "", None, "x"]}, 2)
+        self.assertEqual((t.by, t.values), ("ad_id", ["1", "2"]))
+        self.assertEqual(t.rejected, ["3' or 1=1", "x"])
+        self.assertEqual(t.dropped, 0)
+        t = tools._targets({"ad_ids": [str(i) for i in range(30)]}, 20)
+        self.assertEqual((len(t.values), t.dropped), (20, 10))
+
+    def test_names_take_priority_and_keep_quotes(self):
+        t = tools._targets({"anuncios": [" ADNV163 - react ", "it's; drop", "ADNV163 - react"], "ad_ids": ["9"]}, 20)
+        self.assertEqual(t.by, "anuncio")
+        # texto de terceiros segue intacto: vai por parametro, nunca colado no SQL
+        self.assertEqual(t.values, ["ADNV163 - react", "it's; drop"])
+        self.assertEqual(t.summary()["anuncios"], t.values)
+
+    def test_overlong_name_rejected_and_scalar_tolerated(self):
+        t = tools._targets({"anuncios": ["x" * 400, "ok"]}, 20)
+        self.assertEqual(t.values, ["ok"])
+        self.assertEqual(len(t.rejected), 1)
+        self.assertEqual(tools._targets({"ad_ids": "123"}, 5).values, ["123"])
+        self.assertEqual(tools._targets({}, 5).values, [])
+
+
+class TestByName(unittest.TestCase):
+    def test_creatives_by_name_use_bind_param_and_group(self):
+        sbx = _Sandbox(QueryResult([{"anuncio": "ADNV163", "variacoes": 98, "copy": "Compre", "copies_distintas": 1}], None, 5))
+        with mock.patch.object(sandbox, "run_query", sbx):
+            out = run(tools.execute_tool("get_creatives", {"anuncios": ["ADNV163", "Fora do pack"]}, make_scope(), None))
+        self.assertTrue(out.ok)
+        self.assertIn("anuncio = any($1::text[])", sbx.sqls[0])
+        self.assertIn("group by anuncio", sbx.sqls[0])
+        self.assertEqual(sbx.params[0], [["ADNV163", "Fora do pack"]])
+        self.assertNotIn("ADNV163", sbx.sqls[0])           # nome nunca colado no SQL
+        self.assertEqual(out.payload["missing"], ["Fora do pack"])
+        self.assertEqual(out.tool_call_entry()["input"]["anuncios"], ["ADNV163", "Fora do pack"])
+
+    def test_transcripts_by_name_check_scope_then_owner_silo(self):
+        sbx = _Sandbox(QueryResult([{"anuncio": "Video A"}], None, 5))   # "Inventado" nao esta no escopo
+        sb = FakeSb([{"user_id": OWNER, "ad_name": "Video A", "full_text": "fala do video"}])
+        with mock.patch.object(sandbox, "run_query", sbx):
+            out = run(tools.execute_tool("get_transcripts", {"anuncios": ["Video A", "Inventado"]}, make_scope(), sb))
+        self.assertTrue(out.ok)
+        self.assertIn("select distinct anuncio from ads where anuncio = any($1::text[])", sbx.sqls[0])
+        self.assertEqual(out.payload["transcripts"], [{"anuncio": "Video A", "texto": "fala do video", "truncado": False}])
+        self.assertEqual(out.payload["missing"], ["Inventado"])
+        ins = [f for f in sb.filters if f[0] == "in_"]
+        self.assertEqual(ins[1][1], ("ad_name", ["Video A"]))   # so o que o sandbox confirmou
 
 
 class _Sandbox:
     def __init__(self, result):
         self.result = result
         self.sqls = []
+        self.params = []
 
-    async def __call__(self, sql, token):
+    async def __call__(self, sql, token, params=None):
         self.sqls.append(sql)
+        self.params.append(params)
         assert token == TOKEN
         return self.result
 
@@ -47,8 +88,10 @@ class TestGetCreatives(unittest.TestCase):
         with mock.patch.object(sandbox, "run_query", sbx):
             out = run(tools.execute_tool("get_creatives", {"ad_ids": ["1", "2", "9' --"]}, make_scope(), None))
         self.assertTrue(out.ok)
-        self.assertIn("where ad_id in ('1', '2')", sbx.sqls[0])
-        self.assertNotIn("9", sbx.sqls[0].split("in (")[1])
+        # ids validados entram por PARAMETRO; o invalido nem chega
+        self.assertIn("ad_id = any($1::text[])", sbx.sqls[0])
+        self.assertEqual(sbx.params[0], [["1", "2"]])
+        self.assertNotIn("9", sbx.sqls[0])
         self.assertEqual(out.payload["missing"], ["2"])
         self.assertIn("invalido", out.payload["note"])
         self.assertTrue(out.tool_result_content().startswith(tools.DATA_FRAME))
@@ -124,7 +167,7 @@ class TestDispatch(unittest.TestCase):
         out = run(tools.execute_tool("drop_everything", {}, make_scope(), None))
         self.assertFalse(out.ok)
 
-        async def boom(sql, token):
+        async def boom(sql, token, params=None):
             raise RuntimeError("x")
 
         with mock.patch.object(sandbox, "run_query", boom):
@@ -373,6 +416,8 @@ class TestOpenAIAdapter(unittest.TestCase):
 
     def test_factory_follows_provider(self):
         with mock.patch.object(config, "CHAT_PROVIDER", "openai"), mock.patch.object(config, "CHAT_OPENAI_API_KEY", "k"):
+            self.assertIsInstance(llm_client.build_llm_client(), llm_client.OpenAIResponsesLLMClient)
+        with mock.patch.object(config, "CHAT_PROVIDER", "openai-chat"), mock.patch.object(config, "CHAT_OPENAI_API_KEY", "k"):
             self.assertIsInstance(llm_client.build_llm_client(), llm_client.OpenAILLMClient)
         with mock.patch.object(config, "CHAT_PROVIDER", "anthropic"), mock.patch.object(config, "CHAT_ANTHROPIC_API_KEY", "k"):
             self.assertIsInstance(llm_client.build_llm_client(), llm_client.AnthropicLLMClient)

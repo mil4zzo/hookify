@@ -33,22 +33,21 @@ atalhos opcionais para conferir o motor sem abrir a tela (e o A não gasta nada)
    ```
    CHAT_PROVIDER=openai
    CHAT_OPENAI_MODEL=gpt-5.6-terra
-   CHAT_OPENAI_REASONING_EFFORT=none
+   CHAT_OPENAI_REASONING_EFFORT=medium
    OPENAI_API_KEY=sk-...
    CHAT_PRICE_INPUT_USD_PER_MTOK=2
    CHAT_PRICE_OUTPUT_USD_PER_MTOK=12
    ```
 
-   **Por que `reasoning_effort=none`:** a família `gpt-5.6` não aceita ferramentas junto
-   com raciocínio no `/v1/chat/completions` — a própria API responde "use /v1/responses
-   or set reasoning_effort to 'none'" — e o chat sempre manda as três ferramentas. O
-   cliente cai sozinho para `none` quando leva essa recusa (e lembra, para não gastar
-   uma ida e volta por chamada); declarar no `.env` faz a primeira já sair certa.
-   Raciocínio **com** ferramentas exigiria implementar o endpoint `/v1/responses`.
+   **Raciocínio ligado:** com `CHAT_PROVIDER=openai` o chat usa o Responses API, a porta
+   da OpenAI que aceita ferramentas junto com raciocínio (o Chat Completions recusa as
+   duas coisas juntas na família `gpt-5.6`). `medium` é o padrão do terra; `low` responde
+   mais rápido e mais barato. Para um modelo sem raciocínio, há
+   `CHAT_PROVIDER=openai-chat`.
 
-   Medido no laboratório com `gpt-5.6-terra`: pergunta simples com uma consulta custou
-   **US$ 0,004 a 0,013** e respondeu em 6 a 10 s, com o cache da OpenAI pegando ~4 mil
-   dos ~8,5 mil tokens de entrada.
+   Medido no laboratório com `gpt-5.6-terra` e raciocínio `medium`: "qual anúncio teve o
+   melhor hook rate" respondeu em 10 s por **US$ 0,014**, com o número idêntico ao da
+   consulta de conferência.
 
    Para saber o que suas chaves alcançam antes de tentar na tela:
    `python scripts/chat_models_probe.py` (lista os modelos e faz um ping de 1 token).

@@ -14,6 +14,7 @@ from _chat_fakes import ACTOR, CONV, MSG, PACK, TOKEN, FakeLLM, FakeStore, make_
 from app.core import config
 from app.services.chat import agent_loop, sandbox, scope as scope_mod
 from app.services.chat.agent_loop import MessageJob, extract_title, history_messages, rows_before_current, run_message
+from app.services.chat import llm_client
 from app.services.chat.llm_client import LLMError, LLMUsage
 from app.services.chat.sandbox import QueryResult
 
@@ -48,7 +49,7 @@ class _Harness:
         for p in self._p:
             p.stop()
 
-    async def _rq(self, sql, token):
+    async def _rq(self, sql, token, params=None):
         self.queries.append(sql)
         assert token == TOKEN
         r = self.query_result
@@ -91,7 +92,7 @@ class TestHappyPath(unittest.TestCase):
         self.assertEqual(u["cache_read_input_tokens"], 22_000)
         self.assertEqual(u["calls"], 2)
         self.assertGreater(u["cost_usd"], 0)
-        self.assertEqual(u["model"], config.CHAT_MODEL)
+        self.assertEqual(u["model"], llm_client.active_model_name())
         # cleanup: lease solto e escopo fechado
         self.assertIsNone(store.lease)
         self.assertEqual(h.closed, [TOKEN])

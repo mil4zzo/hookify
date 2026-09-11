@@ -28,6 +28,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# A resposta do modelo traz ≥, —, acentos. Com a saida em pipe o Windows usa cp1252
+# e o print quebrava DEPOIS de a pergunta ter sido paga. Nunca quebrar por isso.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 # ANTES de importar o app: liga o chat e aponta o sandbox para o laboratorio.
 os.environ["CHAT_ENABLED"] = "true"
 from scripts.chat_local_lab import assert_sandbox_is_lab, install, list_lab_packs  # noqa: E402
@@ -76,22 +84,22 @@ class ScriptedLLM:
 
         if self.turn == 1:
             sql = (
-                "select ad_id, max(anuncio) as anuncio, sum(spend) as gasto, sum(impressions) as impressoes, "
-                "sum(resultados) as resultados, "
+                "select anuncio, count(distinct ad_id) as variacoes, sum(spend) as gasto, "
+                "sum(impressions) as impressoes, sum(resultados) as resultados, "
                 "case when sum(resultados) > 0 then sum(spend) / sum(resultados) end as cpr "
-                "from ad_daily group by ad_id order by gasto desc limit 5"
+                "from ad_daily group by anuncio order by gasto desc limit 5"
             )
             return self._tool("run_query", {"sql": sql, "purpose": "gasto, resultados e CPR dos 5 maiores anuncios"}, usage,
                               text="Vou olhar os maiores gastos.")
 
         if self.turn == 2:
             rows = self._last_tool_json(messages).get("rows") or []
-            ids = [str(r.get("ad_id")) for r in rows if r.get("ad_id")][:3]
-            self._ids = ids
-            return self._tool("get_creatives", {"ad_ids": ids}, usage, text="Agora o que esses anuncios dizem.")
+            nomes = [str(r.get("anuncio")) for r in rows if r.get("anuncio")][:3]
+            self._nomes = nomes
+            return self._tool("get_creatives", {"anuncios": nomes}, usage, text="Agora o que esses anuncios dizem.")
 
         if self.turn == 3:
-            return self._tool("get_transcripts", {"ad_ids": getattr(self, "_ids", [])[:2]}, usage,
+            return self._tool("get_transcripts", {"anuncios": getattr(self, "_nomes", [])[:2]}, usage,
                               text="E a transcricao dos videos.")
 
         texto = (
@@ -156,7 +164,7 @@ def main_cli() -> int:
     if args.real:
         from app.core import config as _cfg
 
-        needed = "OPENAI_API_KEY" if _cfg.CHAT_PROVIDER == "openai" else "ANTHROPIC_API_KEY"
+        needed = "OPENAI_API_KEY" if _cfg.CHAT_PROVIDER.startswith("openai") else "ANTHROPIC_API_KEY"
         if not os.environ.get(needed):
             print(f"--real exige a chave: preencha {needed}= em backend/.env.")
             return 1
@@ -168,7 +176,7 @@ def main_cli() -> int:
         from app.services.chat.llm_client import build_llm_client
 
         chat_routes.get_llm = build_llm_client
-        modelo = _cfg.CHAT_OPENAI_MODEL if _cfg.CHAT_PROVIDER == "openai" else _cfg.CHAT_MODEL
+        modelo = _cfg.CHAT_OPENAI_MODEL if _cfg.CHAT_PROVIDER.startswith("openai") else _cfg.CHAT_MODEL
         print(f"MODO REAL: chamando {_cfg.CHAT_PROVIDER} / {modelo} (isto custa dinheiro).")
     else:
         chat_routes.get_llm = lambda: scripted
