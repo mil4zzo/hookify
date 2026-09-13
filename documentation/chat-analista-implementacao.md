@@ -502,6 +502,31 @@ switch, cota, 409, cancelar, deploy no meio).
     variações (corte: ≥1.000 plays)" — idêntico à consulta de conferência; US$ 0,014,
     10 s. 17 testes novos (Responses: ida e volta do raciocínio; ferramentas por nome;
     bind param com aspas contra o lab).
+  - **Critério de validação do usuário no chat (2026-09-13)**, pedido do idealizador: usar o
+    critério dele ("o que um anúncio precisa ter para ser julgado") no lugar do corte
+    genérico, e sempre mostrar o corte. `services/chat/criteria.py` traduz a árvore de regra
+    (`user_preferences.validation_criteria`) para uma expressão de `having`, com a semântica
+    do avaliador da tela copiada regra a regra (sem dado não casa nem com a contrária; % na
+    escala digitada; condição malformada ignorada; tolerância 0,0001; o `Number()` do
+    JavaScript). Lido a cada mensagem e posto no setup com o `having` pronto. v1 só
+    métricas: campo de dimensão (tags, status, pack…) não é aplicado pela metade — o modelo
+    usa o corte padrão e diz por quê. **Diferencial contra o avaliador REAL da tela** (tsx,
+    `frontend/scripts/criteria-eval.ts`, `supabase/tests/150_criterio_diferencial.py`): 219
+    critérios × 77 e 198 anúncios, **0 divergências**.
+  - **O achado que mudou o desenho**: o critério sozinho não basta. O de todos no lab é
+    `impressões > 3000`; 75 de 77 anúncios passam, e o ADNI90 (113 mil impressões) passava e
+    continuava vencendo o ranking de hook com **100% vindo de 1 play**. O critério diz se o
+    ANÚNCIO é maduro, não se a MÉTRICA tem amostra. A regra 3 virou "duas peneiras": (a) o
+    critério do usuário decide quem pode ser julgado; (b) o piso do denominador decide se o
+    número tem base; a resposta diz as duas e quantos sobraram. Totais e médias não passam
+    por peneira (doutrina da média única). Resposta real: "Peneiras aplicadas: critério de
+    validação impressões > 3.000 e piso de métrica plays ≥ 1.000. Restaram 49 de 50 anúncios
+    em vídeo" — US$ 0,019.
+  - **Residual, e é da tela**: em website_ctr, connect_rate, page_conv, cpm e frequency a
+    tela lê o 0 que a RPC fabrica com divisor zero (contra a própria regra dos três estados);
+    o chat lê "sem dado". Critério sobre essas métricas diverge nesses anúncios — no lab,
+    30/43/79 de 3.437 grupos (sem impressões / sem clique no link / sem LPV). A correção é no
+    `calculations.ts`; decisão pendente do idealizador.
 - **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
   prática exigem 149/150 em produção — é o passo 7.
 

@@ -282,6 +282,32 @@ class _TranscriptsQuery:
         return _Res([_row(r) for r in self.db.query(sql, tuple(params))])
 
 
+class _PrefsQuery:
+    """So o que `criteria.load_criteria` usa: o criterio de validacao de um usuario."""
+
+    def __init__(self, db: LabDb):
+        self.db = db
+        self.user_id: Optional[str] = None
+
+    def select(self, *_a, **_k) -> "_PrefsQuery":
+        return self
+
+    def eq(self, col: str, value: Any) -> "_PrefsQuery":
+        if col == "user_id":
+            self.user_id = str(value)
+        return self
+
+    def limit(self, *_a, **_k) -> "_PrefsQuery":
+        return self
+
+    def execute(self) -> _Res:
+        if not self.user_id:
+            return _Res([])
+        rows = self.db.query("select validation_criteria from public.user_preferences where user_id = %s::uuid",
+                             (self.user_id,))
+        return _Res([_row(r) for r in rows])
+
+
 class _Rpc:
     def __init__(self, db: LabDb, name: str, params: dict):
         self.db, self.name, self.params = db, name, params or {}
@@ -324,10 +350,12 @@ class LabSb:
     def rpc(self, name: str, params: Optional[dict] = None) -> _Rpc:
         return _Rpc(self.db, name, params or {})
 
-    def table(self, name: str) -> _TranscriptsQuery:
-        if name != "ad_transcriptions":
-            raise NotImplementedError(f"Tabela nao mapeada no atalho do laboratorio: {name}")
-        return _TranscriptsQuery(self.db)
+    def table(self, name: str) -> Any:
+        if name == "ad_transcriptions":
+            return _TranscriptsQuery(self.db)
+        if name == "user_preferences":
+            return _PrefsQuery(self.db)
+        raise NotImplementedError(f"Tabela nao mapeada no atalho do laboratorio: {name}")
 
 
 def install(module: Any) -> tuple[LabChatStore, LabSb]:

@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from app.services.chat.criteria import CompiledCriteria
 from app.services.chat.scope import ChatScope
 from app.services.chat.tools import TOOL_NAMES
 
@@ -32,6 +33,10 @@ Como você trabalha:
   criativo veiculado em vários conjuntos e campanhas é UM anúncio, com várias
   variações (`ad_id`). Agrupe por `anuncio` por padrão; desça para `ad_id` só quando o
   usuário pedir as variações. Ao citar um anúncio com mais de uma variação, diga quantas.
+- Em ranking ou julgamento de anúncios ("melhor", "pior", "quais pausar", "top N"),
+  aplique as DUAS peneiras da regra 3 — o critério de validação do setup e o piso da
+  métrica — e diga na resposta quais usou e quantos anúncios sobraram de quantos.
+  Totais e médias não passam por peneira: são sempre de todos os anúncios.
 - Toda razão é soma sobre soma (regra 1 do dicionário). Denominador zero é "sem dado",
   não zero. Moedas diferentes não se somam. Métrica de vídeo não se aplica a imagem.
   MQL pode estar "indisponível" — nunca é zero nesse caso.
@@ -94,6 +99,7 @@ def setup_block(
     focus_stop: date,
     today: date,
     action_type_label: Optional[str] = None,
+    criteria: Optional[CompiledCriteria] = None,
 ) -> str:
     """O setup desta conversa, na linguagem do usuario. Por ultimo no prompt (fora do cache)."""
     lines = [f"Hoje é {today.isoformat()}."]
@@ -133,7 +139,37 @@ def setup_block(
     else:
         cut = f"{scope.mql_cut:g}"
         lines.append(f"Corte de MQL desta conversa: leadscore ≥ {cut}.")
+    if criteria is not None:
+        lines.append(_criteria_line(criteria))
     return "\n".join(lines)
+
+
+def _criteria_line(c: CompiledCriteria) -> str:
+    """O critério de validação de quem pergunta, na forma que o modelo aplica (regra 3)."""
+    if c.status == "ok":
+        return (
+            "Critério de validação de quem pergunta — o que ele considera amostra suficiente para "
+            f"julgar um anúncio: **{c.human}**. Em ranking ou julgamento, aplique-o no MESMO agrupamento "
+            f"por `anuncio` e no MESMO período da análise, colando exatamente `having {c.sql}` (se a "
+            "consulta já tiver `having`, junte com `and`), e diga ao usuário o critério e quantos "
+            "anúncios passaram. Totais e médias continuam com todos os anúncios."
+        )
+    if c.status == "unsupported":
+        campos = ", ".join(c.unsupported_fields)
+        return (
+            f"O critério de validação de quem pergunta usa {campos} — que o chat ainda não consegue "
+            "ler. Não o aplique pela metade (mudaria quem passa sem avisar): use o corte padrão da "
+            "regra 3 e diga ao usuário que o critério dele não pôde ser aplicado e por quê."
+        )
+    if c.status == "unavailable":
+        return (
+            "Não foi possível ler agora o critério de validação de quem pergunta: em ranking ou "
+            "julgamento use o corte padrão da regra 3 e diga isso ao usuário."
+        )
+    return (
+        "Quem pergunta não configurou critério de validação: em ranking ou julgamento use o corte "
+        "padrão da regra 3 e diga que é o padrão."
+    )
 
 
 def build_system(
@@ -142,8 +178,9 @@ def build_system(
     focus_stop: date,
     today: date,
     action_type_label: Optional[str] = None,
+    criteria: Optional[CompiledCriteria] = None,
 ) -> list[dict]:
     """Lista de blocos para `system=` da API: estaticos (cacheados) + setup."""
     return static_blocks() + [
-        {"type": "text", "text": setup_block(scope, focus_start, focus_stop, today, action_type_label)},
+        {"type": "text", "text": setup_block(scope, focus_start, focus_stop, today, action_type_label, criteria)},
     ]

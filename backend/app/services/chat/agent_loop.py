@@ -37,7 +37,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from app.core import config
-from app.services.chat import brakes, scope as scope_mod, tools
+from app.services.chat import brakes, criteria as criteria_mod, scope as scope_mod, tools
 from app.services.chat.llm_client import LLMClient, LLMError, LLMReply, LLMUsage, active_model_name
 from app.services.chat.prompt import build_system
 from app.services.chat.store import ChatStore, now_iso
@@ -239,8 +239,11 @@ async def _run(job: MessageJob, state: RunState, *, llm: LLMClient, store: ChatS
         state.content = "Nenhum dos packs desta conversa esta acessivel para voce agora."
         return
 
-    # 2. prompt
-    system = build_system(sc, job.focus_start, job.focus_stop, today or datetime.now(timezone.utc).date(), job.action_type_label)
+    # 2. prompt — com o criterio de validacao de QUEM PERGUNTA, lido a cada mensagem
+    # (ele pode ter mudado nas Configuracoes desde a pergunta anterior)
+    crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, job.user_id, sc.action_key is not None)
+    system = build_system(sc, job.focus_start, job.focus_stop, today or datetime.now(timezone.utc).date(),
+                          job.action_type_label, criteria=crit)
     tool_defs = tools.tool_definitions()
     rows = await asyncio.to_thread(store.load_history, job.conversation_id)
     messages = history_messages(rows_before_current(rows, job.message_id, job.user_text), config.CHAT_HISTORY_MAX_CHARS)

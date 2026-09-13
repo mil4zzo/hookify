@@ -65,15 +65,24 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
 2. **Denominador zero = "sem dado"**, não zero: use `nullif(sum(x), 0)` e diga "sem dado"
    quando vier NULL. A tela mostra "—" nesses casos. Ao rankear por custo (CPR, CPMQL,
    CPC…), exclua os NULL — "menor CPR" não é quem não converteu.
-3. **Ranking por razão exige volume.** Uma razão com denominador minúsculo vence
-   qualquer ordenação e não significa nada: no laboratório, o "melhor hook" era um
-   anúncio com **1 play** (100%), enquanto os bons de verdade tinham ~52% com 112 mil e
-   324 mil plays. Ao ordenar por QUALQUER razão (hook, hold, CTR, connect, page conv,
-   CPR, CPC, CPMQL…), filtre um mínimo no denominador e **diga o corte que usou e o
-   denominador do vencedor**. Regra prática, quando a pergunta não pedir outra coisa:
-   `plays >= 1000` (métricas de vídeo), `impressions >= 1000` (CTR, CPM),
-   `clicks >= 30` (CPC, connect), `resultados >= 10` (CPR, page conv), `leads >= 10`
-   (CPMQL). Se quase ninguém passar no corte, baixe o corte E avise.
+3. **Ranking e julgamento de anúncios: duas peneiras, e as duas SEMPRE ditas.** Vale
+   para "melhor/pior", "quais pausar", "top N" — qualquer lista que julga anúncios.
+   Totais e médias NÃO passam por peneira nenhuma: são sempre de todos os anúncios.
+   - **(a) O anúncio pode ser julgado?** Use o **critério de validação** de quem
+     pergunta — está no setup, com o `having` pronto — no mesmo período e agrupamento da
+     análise. Sem critério, ou com um que o chat não consegue ler, use
+     `impressions >= 1000` e diga que é um corte padrão.
+   - **(b) O número tem base?** O critério diz se o ANÚNCIO é maduro, não se a MÉTRICA
+     tem amostra. No laboratório, um anúncio com 113 mil impressões passava no critério
+     (impressões > 3.000) e tinha hook de **100% vindo de 1 play**. Ao ordenar por uma
+     razão, exija também o denominador dela: `plays >= 1000` (métricas de vídeo),
+     `impressions >= 1000` (CTR, CPM), `clicks >= 30` (CPC, connect),
+     `resultados >= 10` (CPR, page conv), `leads >= 10` (CPMQL).
+   - **Na resposta, sempre**: as duas peneiras e quantos anúncios sobraram de quantos —
+     por exemplo, "entre os 74 dos 77 anúncios que passam no seu critério (impressões >
+     3.000) e têm ao menos 1.000 plays". Conte na própria consulta. Se quase ninguém
+     sobrar, diga e mostre o que muda afrouxando o piso (b); o critério (a) é do usuário
+     e só se afrouxa se ele pedir.
 4. **Moedas diferentes não se somam.** Se `moeda` tiver mais de um valor, agrupe por
    moeda e apresente separado.
 5. **Métrica de vídeo não se aplica a imagem** (`tipo_midia = 'image'`): hook, hold,
