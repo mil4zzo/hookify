@@ -33,14 +33,11 @@ PARIDADE: supabase/tests/150_criterio_diferencial.py roda o avaliador da tela (t
 este SQL sobre os mesmos anuncios e compara quem passa. 2026-09-13: 219 criterios x 77 e
 198 anuncios, zero divergencias.
 
-RESIDUAL CONHECIDO — e a tela que foge da propria doutrina, nao o chat
-  Em website_ctr, connect_rate, page_conv, cpm e frequency, `getMetricNumericValueOrNull`
-  devolve o 0 que a RPC fabrica quando o divisor e zero, em vez de "sem dado" (hook, CTR e
-  os custos checam o divisor; essas cinco nao). O chat segue a regra dos tres estados.
-  Num criterio sobre essas cinco, anuncio com divisor zero passa na tela e nao no chat.
-  No laboratorio: 30 de 3.437 grupos sem impressoes, 43 sem clique no link, 79 sem LPV.
-  Os dois packs do diferencial nao tem esses casos, e o criterio salvo de todo usuario
-  (impressoes) nao usa essas metricas. A correcao e no calculations.ts.
+DUAS REGRAS QUE A TELA PASSOU A SEGUIR EM 2026-09-14 (e o chat ja seguia/passou a seguir)
+  - divisor zero e "sem dado" tambem em website_ctr, connect_rate, page_conv, cpm e
+    frequency (a leitura da tela lia o 0 fabricado pela RPC);
+  - metrica de video em anuncio de IMAGEM nao se aplica, inclusive plays e thruplays (a
+    Meta manda plays espurios; a view chat.ad_daily entrega essas colunas NULL).
 """
 from __future__ import annotations
 

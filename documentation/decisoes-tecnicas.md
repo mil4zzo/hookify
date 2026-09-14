@@ -4462,18 +4462,21 @@ padrão é o nome (a mesma chave da RPC, `coalesce(nullif(ad_name,''), ad_id)`) 
 para variações. Provado com diferencial por nome contra a RPC do Manager: zero
 divergências, inclusive no número de variações.
 
-**O critério de validação decide se o ANÚNCIO é maduro, não se a MÉTRICA tem amostra
-(2026-09-13).** Ao levar o critério do usuário para o chat, a medição mostrou o ponto cego:
-com `impressões > 3000` (o critério de todos no laboratório), 75 de 77 anúncios passam — e um
-anúncio com 113 mil impressões e **1 play** passava e vencia o ranking de hook com 100%.
-Ranking por razão precisa de duas peneiras: o critério (quem pode ser julgado) e o piso do
-denominador da métrica (se o número significa algo). A conferir: se G.O.L.D., plano de ação e
-oportunidades, que ranqueiam sobre `validatedAds`, têm o mesmo ponto cego. A tradução do
-critério para SQL tem diferencial contra o avaliador real da tela (219 critérios, zero
-divergências) e expôs uma incoerência da tela: em website_ctr, connect_rate, page_conv, cpm e
-frequency, `getMetricNumericValueOrNull` devolve o 0 fabricado pela RPC quando o divisor é
-zero, contra a própria regra dos três estados. Memórias (atualizadas):
-`metrics_all_ads_validation_only_for_judgment.md`, `rule_engine_offered_field_must_be_answerable.md`.
+**A Meta manda métrica de vídeo em anúncio de IMAGEM — e ela não se aplica (2026-09-14).** Um
+anúncio com 1 play e hook de 100% vencia o ranking de hook do chat. O primeiro diagnóstico
+("o critério diz se o anúncio é maduro, não se a métrica tem amostra; falta um piso de plays")
+estava **errado** e foi revertido: o anúncio era imagem. No laboratório, 58 de 971 imagens
+trazem plays (até 1.713). Regra: métrica exclusiva de vídeo (hook, hold rate, scroll stop,
+50%, 75%, plays, thruplays, curva de retenção) em `media_type = image` é "não se aplica" — na
+leitura (`getMetricNumericValueOrNull`), não só na exibição; plays e thruplays deixaram de ser
+tratados como contagem. Na view do chat, a precedência é a da v145 (vídeo > imagem entre as
+variações do nome). Antes de concluir "falta amostra", conferir o formato. G.O.L.D.,
+oportunidades e plano de ação leem as métricas direto e ainda não seguem a regra (no lab, 21
+criativos de imagem validados contavam como "hook acima da média"). Na mesma leva:
+website_ctr, connect_rate, page_conv, cpm e frequency liam o 0 que a RPC fabrica com divisor
+zero; agora é "sem dado". Memórias: `share_creative_media_type_classification.md` (corrigida),
+`rule_engine_offered_field_must_be_answerable.md`; o adendo errado de
+`metrics_all_ads_validation_only_for_judgment.md` foi removido.
 
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o

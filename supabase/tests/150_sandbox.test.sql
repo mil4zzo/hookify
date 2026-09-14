@@ -3,7 +3,7 @@
 --
 --   TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope('<ator>', array['<pack>']::uuid[], '<evento>', 900)->>'token'")   # como hookify_lab
 --   psql -U chat_readonly -d hookify_lab -X -v ON_ERROR_STOP=1 -v token="$TOKEN" \
---        -f supabase/tests/148_sandbox.test.sql
+--        -f supabase/tests/150_sandbox.test.sql
 --
 -- Cada bloco e um DO isolado (autocommit): a sessao e read-only e com
 -- statement_timeout de 10 s pelo proprio papel, entao nao ha pg_temp.expect —

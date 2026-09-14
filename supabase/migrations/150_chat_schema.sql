@@ -150,22 +150,28 @@ SELECT
   -- group_by='ad_name'): sem nome, vira o proprio ad_id. Com o nome cru,
   -- `group by anuncio` juntaria todos os sem nome num balaio so e divergiria da tela.
   coalesce(nullif(d.ad_name, ''), d.ad_id) AS anuncio,
+  mt.tipo_midia,
   d.date                                   AS dia,
   d.spend,
   d.impressions,
   d.clicks,
   d.inline_link_clicks,
   d.lpv,
-  d.plays,
-  d.thruplays,
+  -- Colunas de VIDEO saem NULL em anuncio de IMAGEM: a Meta as vezes manda plays num
+  -- anuncio de imagem (no lab, 58 de 971 imagens, ate 1.713 plays; o ADNI90, imagem com
+  -- 1 play, vencia o ranking de hook com 100%). NULL e "nao se aplica" em toda formula
+  -- do dicionario, e num grupo misto (campanha com video e imagem) a razao fica so sobre
+  -- os videos. Mesma regra da leitura da tela (getMetricNumericValueOrNull).
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE d.plays END                              AS plays,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE d.thruplays END                          AS thruplays,
   d.reach,
   -- numeradores ponderados: toda razao do dicionario e sum(x_wsum)/sum(base),
   -- exatamente como per_ad/grp na v145
-  (d.hook_value * d.plays)::numeric              AS hook_wsum,
-  (d.hold_rate * d.plays)::numeric               AS hold_wsum,
-  (d.video_watched_p50 * d.plays)::numeric       AS p50_wsum,
-  (d.video_watched_p75 * d.plays)::numeric       AS p75_wsum,
-  (d.scroll_stop_value * d.plays)::numeric       AS scroll_stop_wsum,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE (d.hook_value * d.plays)::numeric END        AS hook_wsum,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE (d.hold_rate * d.plays)::numeric END         AS hold_wsum,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE (d.video_watched_p50 * d.plays)::numeric END AS p50_wsum,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE (d.video_watched_p75 * d.plays)::numeric END AS p75_wsum,
+  CASE WHEN mt.tipo_midia = 'image' THEN NULL ELSE (d.scroll_stop_value * d.plays)::numeric END AS scroll_stop_wsum,
   (d.frequency * d.impressions)::numeric         AS freq_wsum,
   -- leads/MQL do histograma (lead_scores x lead_qtys): UMA passada pelos arrays
   -- por linha (lateral), como o leads_by_group da v145; corte unico do setup
@@ -180,6 +186,18 @@ JOIN public.ad_performance_daily d
  AND d.date >= s.fence_start AND d.date <= s.fence_stop
 JOIN public.packs p ON p.id = s.pack_id
 LEFT JOIN public.ad_accounts acc ON acc.user_id = s.owner_id AND acc.id = d.account_id
+-- tipo de midia do ANUNCIO: por nome, entre os donos do escopo, video > imagem — a regra
+-- de chat.ads e da v145. Calculado UMA vez por nome e ligado por hash. A primeira versao
+-- (LATERAL por linha) rodava 77 mil vezes: uma pergunta de hook levou 16,6 s, acima do
+-- limite de 10 s do sandbox (medido no lab, 2026-09-14).
+LEFT JOIN (
+  SELECT x.ad_name,
+         CASE max(CASE x.media_type WHEN 'video' THEN 2 WHEN 'image' THEN 1 END)
+           WHEN 2 THEN 'video' WHEN 1 THEN 'image' END AS tipo_midia
+  FROM (SELECT DISTINCT o.owner_id FROM chat.scope() o) so
+  JOIN public.ads x ON x.user_id = so.owner_id
+  GROUP BY x.ad_name
+) mt ON mt.ad_name = coalesce(nullif(d.ad_name, ''), d.ad_id)
 CROSS JOIN LATERAL (
   SELECT coalesce(sum(q), 0)::bigint                                   AS leads,
          coalesce(sum(sc * q), 0)::numeric                             AS leadscore_soma,

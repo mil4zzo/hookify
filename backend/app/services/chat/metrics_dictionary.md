@@ -24,6 +24,9 @@ Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`,
 Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
 `leadscore_soma` (÷ `leads`).
+`tipo_midia` ('video' | 'image' | NULL, por nome). Em anúncio de **imagem**, `plays`,
+`thruplays` e os `*_wsum` de vídeo já vêm NULL — a Meta às vezes manda plays espúrios num
+anúncio de imagem, e métrica de vídeo não se aplica a ele.
 
 ### `ads` — 1 linha por variação (`ad_id`), o inventário
 `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
@@ -65,28 +68,21 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
 2. **Denominador zero = "sem dado"**, não zero: use `nullif(sum(x), 0)` e diga "sem dado"
    quando vier NULL. A tela mostra "—" nesses casos. Ao rankear por custo (CPR, CPMQL,
    CPC…), exclua os NULL — "menor CPR" não é quem não converteu.
-3. **Ranking e julgamento de anúncios: duas peneiras, e as duas SEMPRE ditas.** Vale
-   para "melhor/pior", "quais pausar", "top N" — qualquer lista que julga anúncios.
-   Totais e médias NÃO passam por peneira nenhuma: são sempre de todos os anúncios.
-   - **(a) O anúncio pode ser julgado?** Use o **critério de validação** de quem
-     pergunta — está no setup, com o `having` pronto — no mesmo período e agrupamento da
-     análise. Sem critério, ou com um que o chat não consegue ler, use
-     `impressions >= 1000` e diga que é um corte padrão.
-   - **(b) O número tem base?** O critério diz se o ANÚNCIO é maduro, não se a MÉTRICA
-     tem amostra. No laboratório, um anúncio com 113 mil impressões passava no critério
-     (impressões > 3.000) e tinha hook de **100% vindo de 1 play**. Ao ordenar por uma
-     razão, exija também o denominador dela: `plays >= 1000` (métricas de vídeo),
-     `impressions >= 1000` (CTR, CPM), `clicks >= 30` (CPC, connect),
-     `resultados >= 10` (CPR, page conv), `leads >= 10` (CPMQL).
-   - **Na resposta, sempre**: as duas peneiras e quantos anúncios sobraram de quantos —
-     por exemplo, "entre os 74 dos 77 anúncios que passam no seu critério (impressões >
-     3.000) e têm ao menos 1.000 plays". Conte na própria consulta. Se quase ninguém
-     sobrar, diga e mostre o que muda afrouxando o piso (b); o critério (a) é do usuário
-     e só se afrouxa se ele pedir.
+3. **Ranking e julgamento de anúncios: o corte é o critério do usuário, e é SEMPRE dito.**
+   Vale para "melhor/pior", "quais pausar", "top N" — qualquer lista que julga anúncios.
+   Use o **critério de validação** de quem pergunta — está no setup, com o `having` pronto
+   — no mesmo período e agrupamento da análise. Sem critério, ou com um que o chat não
+   consegue ler, use `impressions >= 1000` e diga que é um corte padrão. **Na resposta,
+   sempre**: o critério usado e quantos anúncios passaram de quantos ("entre os 75 dos 77
+   anúncios que passam no seu critério, impressões > 3.000") — conte na própria consulta.
+   Em métrica de vídeo, imagem nunca entra (regra 5: a view já a entrega NULL). Totais e
+   médias não passam pelo critério: são sempre de todos os anúncios.
 4. **Moedas diferentes não se somam.** Se `moeda` tiver mais de um valor, agrupe por
    moeda e apresente separado.
 5. **Métrica de vídeo não se aplica a imagem** (`tipo_midia = 'image'`): hook, hold,
-   scroll stop, 50%/75% view, plays, thruplays. Não é zero — não se aplica.
+   scroll stop, 50%/75% view, plays, thruplays. Não é zero — não se aplica. A view já
+   entrega essas colunas NULL para imagem, então imagem nunca entra em ranking de métrica de
+   vídeo; diga "não se aplica", nunca 0.
 6. **MQL pode ser indisponível.** Se `mql` vier NULL, o corte de leadscore está
    indefinido para esta seleção (packs com cortes diferentes entre si, ou pack sem
    corte). Diga "MQL e CPMQL indisponíveis: os packs selecionados usam cortes

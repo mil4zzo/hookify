@@ -513,20 +513,34 @@ switch, cota, 409, cancelar, deploy no meio).
     usa o corte padrão e diz por quê. **Diferencial contra o avaliador REAL da tela** (tsx,
     `frontend/scripts/criteria-eval.ts`, `supabase/tests/150_criterio_diferencial.py`): 219
     critérios × 77 e 198 anúncios, **0 divergências**.
-  - **O achado que mudou o desenho**: o critério sozinho não basta. O de todos no lab é
-    `impressões > 3000`; 75 de 77 anúncios passam, e o ADNI90 (113 mil impressões) passava e
-    continuava vencendo o ranking de hook com **100% vindo de 1 play**. O critério diz se o
-    ANÚNCIO é maduro, não se a MÉTRICA tem amostra. A regra 3 virou "duas peneiras": (a) o
-    critério do usuário decide quem pode ser julgado; (b) o piso do denominador decide se o
-    número tem base; a resposta diz as duas e quantos sobraram. Totais e médias não passam
-    por peneira (doutrina da média única). Resposta real: "Peneiras aplicadas: critério de
-    validação impressões > 3.000 e piso de métrica plays ≥ 1.000. Restaram 49 de 50 anúncios
-    em vídeo" — US$ 0,019.
-  - **Residual, e é da tela**: em website_ctr, connect_rate, page_conv, cpm e frequency a
-    tela lê o 0 que a RPC fabrica com divisor zero (contra a própria regra dos três estados);
-    o chat lê "sem dado". Critério sobre essas métricas diverge nesses anúncios — no lab,
-    30/43/79 de 3.437 grupos (sem impressões / sem clique no link / sem LPV). A correção é no
-    `calculations.ts`; decisão pendente do idealizador.
+  - **Métrica de vídeo em anúncio de imagem (2026-09-14, correção do idealizador)**: o ADNI90
+    vencia o ranking de hook com 100% vindo de 1 play. Diagnostiquei como "falta piso de
+    amostra na métrica" e cheguei a pôr uma segunda peneira (plays ≥ 1.000) — **errado**: o
+    ADNI90 é IMAGEM, e a Meta às vezes manda métricas de vídeo em imagem (no lab, 58 de 971
+    imagens com plays, até 1.713). Métrica exclusiva de vídeo (hook, hold, scroll stop, 50%,
+    75%, plays, thruplays, curva) não se aplica a imagem. A peneira extra saiu; a regra 3
+    voltou a ser só o critério do usuário, sempre declarado. Onde mudou:
+    - `chat.ad_daily` entrega as colunas de vídeo NULL quando o nome é imagem (`tipo_midia`,
+      vídeo > imagem entre as variações, como a v145). A 1ª versão resolvia o tipo por linha
+      (LATERAL) e o ranking de hook levou 16,6 s (limite 10 s); com a junção por nome, 0,3 s.
+    - Tela: `getMetricNumericValueOrNull` devolve null para métrica `requiresVideo` em
+      `media_type === "image"` — a exibição já fazia isso (ícone de formato), a leitura (filtros,
+      critério, Boards) não. **plays e thruplays passaram a `requiresVideo`**: antes eram
+      tratados como contagem ("0 plays num estático é fato").
+    - Mesma leva, a incoerência que o diferencial do critério achou: website_ctr,
+      connect_rate, page_conv, cpm e frequency liam o 0 que a RPC fabrica com divisor zero;
+      agora divisor presente e zero = sem dado (divisor ausente continua não sendo zero).
+    - Diferenciais refeitos: views × RPC zero divergências (1.454 e 22 imagens conferidas com
+      vídeo NULL); critério × avaliador real da tela zero divergências.
+  - **Fora do chat, ainda exposto (investigado, não corrigido)**: G.O.L.D.
+    (`goldClassification.ts`), oportunidades (`opportunity.ts`) e plano de ação
+    (`actionPlan.ts`) leem `ad.hook` etc. direto, sem `getMetricNumericValueOrNull` — o
+    conserto da leitura não chega neles. No lab (critério impressões > 3000): 29 criativos de
+    imagem validados trazem plays; 21 com "hook acima da média" do pack. Média global de hook
+    praticamente não muda sem as imagens (máx. 0,005 p.p.). As médias e somas do cabeçalho do
+    Manager e dos Boards (`computeManagerAverages`) já passam pela leitura e seguem a regra
+    (o atalho de scroll stop, que lia o campo cru, também); a RPC nos grãos campanha/conjunto
+    ainda soma os plays espúrios (ruído desprezível). Decisão pendente do idealizador.
 - **Não testado ainda contra o Supabase**: `SupabaseChatStore` (PostgREST) e a RLS na
   prática exigem 149/150 em produção — é o passo 7.
 

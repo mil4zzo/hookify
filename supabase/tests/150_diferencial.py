@@ -121,7 +121,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
 
     view = qj(CHAT, f"""
       select jsonb_agg(t) from (
-        select {view_key} k, count(distinct ad_id) variacoes, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
+        select {view_key} k, count(distinct ad_id) variacoes, max(tipo_midia) tipo, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
           sum(lpv) lpv, sum(plays) plays, sum(thruplays) thruplays, sum(reach) reach, sum(resultados) resultados,
           sum(hook_wsum) hook_wsum, sum(hold_wsum) hold_wsum, sum(p50_wsum) p50_wsum, sum(p75_wsum) p75_wsum,
           sum(scroll_stop_wsum) scroll_stop_wsum, sum(freq_wsum) freq_wsum,
@@ -135,6 +135,8 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
     bad = []
     if set(rpc_rows) != set(view_rows):
         bad.append(("conjunto de anuncios", len(set(rpc_rows) ^ set(view_rows)), "diferem"))
+
+    imagens = [0, 0]   # anuncios de imagem conferidos; quantos traziam plays espurios na RPC
 
     def ratio(n, d):
         return None if not num(d) else num(n) / num(d)
@@ -180,6 +182,18 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
             cut = float(mql_cut)
             mql = sum(int(qty) for sc, qty in hist.items() if float(sc) >= cut)
             checks["mql"] = (mql, v["mql"])
+        # Anuncio de IMAGEM: metrica de video nao se aplica (a Meta manda plays espurios).
+        # A view entrega NULL; a RPC ainda soma o espurio — divergencia INTENCIONAL, que a
+        # tela tambem segue (getMetricNumericValueOrNull). Confere o NULL e pula a comparacao.
+        if v.get("tipo") == "image":
+            imagens[0] += 1
+            if num(r.get("plays")) > 0:
+                imagens[1] += 1
+            for vk in ("plays", "thruplays", "hook_wsum", "hold_wsum", "p50_wsum", "p75_wsum", "scroll_stop_wsum"):
+                if v[vk] is not None:
+                    bad.append((ad, vk, f"imagem com {vk}={v[vk]} na view (devia ser NULL)"))
+            for vk in ("plays", "thruplays", "hook", "hold_rate", "video_watched_p50", "video_watched_p75", "scroll_stop"):
+                checks.pop(vk, None)
         for name, (a, b) in checks.items():
             if not close(a, b):
                 bad.append((ad, name, f"rpc={a} view={b}"))
@@ -216,6 +230,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
     print(f"   nomes comparados (midia/transcricao): {n_names} de {len(rpc_names)}")
 
     metrics_checked = 22 + (1 if mql_cut is not None else 0) + (1 if grain == "ad_name" else 0)
+    print(f"   imagens: {imagens[0]} conferidas com video NULL; {imagens[1]} traziam plays espurios da Meta")
     print(f"   {len(rpc_rows)} anuncios x {metrics_checked} metricas + totais: {len(bad)} divergencias")
     for b in bad[:25]:
         print("   DIVERGE", b)
