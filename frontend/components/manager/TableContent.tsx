@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
+import { cn } from "@/lib/utils/cn";
 import { flexRender } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StatePanel } from "@/components/common/States";
@@ -28,13 +29,13 @@ const VARIANT_STYLES = {
     container: "flex-1 min-h-0 overflow-auto overscroll-contain",
     table: "w-full text-sm border-separate border-spacing-y-4",
     thead: "sticky top-0 z-10 bg-background",
-    headerRow: "text-text/80",
+    headerRow: "text-foreground",
     th: (headerAlign: string) => `text-base font-normal py-4 px-4 ${headerAlign} relative`,
     thWidthStyle: false,
     sortGap: "gap-1",
     resizeHandle: "w-1.5",
     skeletonRow: "bg-background",
-    row: (isResizing: boolean) => `bg-background transition-colors ${isResizing ? "cursor-col-resize" : "hover:bg-input-30 cursor-pointer"}`,
+    row: (isResizing: boolean) => `bg-background transition-colors ${isResizing ? "cursor-col-resize" : "hover:bg-muted cursor-pointer"}`,
     cell: (cellAlign: string, isFirst: boolean, isLast: boolean, padless = false) => `${padless ? "relative p-0" : "p-4"} ${cellAlign} border-y border-border ${isFirst ? "rounded-l-md border-l" : ""} ${isLast ? "rounded-r-md border-r" : ""}`,
     emptyTd: "p-4",
     skeletonThumb: "w-14 h-14",
@@ -50,17 +51,23 @@ const VARIANT_STYLES = {
   minimal: {
     estimateSize: MANAGER_ROW_HEIGHT.minimal,
     overscan: 10, // Linhas menores — mais overscan
-    container: "flex-1 min-h-0 overflow-auto overscroll-contain border-x border-border rounded-t-lg",
+    container: "flex-1 min-h-0 overflow-auto overscroll-contain",
     table: "w-full text-xs border-collapse",
-    thead: "sticky top-0 z-10 bg-card border-b border-border",
+    // Filete do cabecalho como SOMBRA, nao borda: em tabela com bordas colapsadas a
+    // borda de um `thead` fixo desaparece assim que a tabela rola.
+    thead: "sticky top-0 z-20 bg-card shadow-[0_1px_0_0_var(--border)]",
     headerRow: "",
-    th: (headerAlign: string) => `text-xs font-medium py-1.5 px-2 ${headerAlign} relative border-r border-border last:border-r-0 first:rounded-tl-lg last:rounded-tr-lg`,
+    // Rotulo de cabecalho: maiusculas pequenas. A grade vertical inteira saiu — restam o
+    // filete fraco entre linhas e UMA divisoria, depois da identificacao congelada.
+    th: (headerAlign: string) => `text-2xs font-medium uppercase tracking-wide text-muted-foreground py-2 px-2 ${headerAlign} relative first:rounded-tl-lg last:rounded-tr-lg`,
     thWidthStyle: true,
     sortGap: "gap-0.5",
     resizeHandle: "w-1",
-    skeletonRow: "border-b border-border",
-    row: (isResizing: boolean) => `border-b border-border transition-colors ${isResizing ? "cursor-col-resize" : "hover:bg-muted-30 cursor-pointer"}`,
-    cell: (cellAlign: string, _isFirst: boolean, _isLast: boolean, padless = false) => `${padless ? "relative p-0" : "py-1.5 px-2"} ${cellAlign} border-r border-border last:border-r-0`,
+    skeletonRow: "border-b border-surface-3",
+    // A linha e dona do fundo (inclusive no hover) e a celula congelada herda com
+    // `bg-inherit`: os dois nunca saem de sincronia, e nao ha classe de hover duplicada.
+    row: (isResizing: boolean) => `bg-background transition-colors ${isResizing ? "cursor-col-resize" : "hover:bg-muted cursor-pointer"}`,
+    cell: (cellAlign: string, _isFirst: boolean, _isLast: boolean, padless = false) => `${padless ? "relative p-0" : "py-1.5 px-2"} ${cellAlign} border-b border-surface-3`,
     emptyTd: "p-2",
     skeletonThumb: "w-8 h-8",
     skeletonName: <Skeleton className="h-3 w-24" />,
@@ -158,9 +165,61 @@ function areTableContentPropsEqual(prev: TableContentProps, next: TableContentPr
   return true;
 }
 
+/** Colunas que ficam congeladas na variante compacta: a identificacao do anuncio. */
+const PINNED_COLUMN_IDS = new Set(["select", "ad_name"]);
+
 export const TableContent = React.memo(function TableContent({ table, isLoadingEffective, isError, currentTab, setSelectedAd, sorting, rowSelection, pinSelectionToTop = false, onVisibleRowKeysChange, onOpenDrill, globalFilter, variant = "detailed" }: TableContentProps) {
-  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const styles = VARIANT_STYLES[variant];
+
+  // IDENTIFICACAO CONGELADA (so na variante compacta): as metricas passam POR TRAS do
+  // nome, entao nunca se perde de qual anuncio a linha fala. A divisoria explica o corte
+  // com a tabela parada; a sombra so aparece quando ha coluna escondida atras.
+  const [isScrolledX, setIsScrolledX] = useState(false);
+  const [containerHeight, setContainerHeight] = useState(0);
+  // Ref de callback (e nao efeito com deps): o container so existe depois do primeiro
+  // render util, e assim a medicao comeca no instante em que ele entra no DOM.
+  const setTableContainer = useCallback((element: HTMLDivElement | null) => {
+    tableContainerRef.current = element;
+    setContainerHeight(element?.clientHeight ?? 0);
+    resizeObserverRef.current?.disconnect();
+    if (!element || typeof ResizeObserver === "undefined") return;
+    resizeObserverRef.current = new ResizeObserver((entries) => {
+      const height = entries[0]?.contentRect.height ?? 0;
+      setContainerHeight((previous) => (Math.abs(previous - height) < 1 ? previous : height));
+    });
+    resizeObserverRef.current.observe(element);
+  }, []);
+  useEffect(() => () => resizeObserverRef.current?.disconnect(), []);
+  // No proprio evento, e nao por listener em efeito: o container so existe depois do
+  // skeleton, e um efeito com deps [variant] nunca via a versao final. `setState` com
+  // funcao evita re-render a cada frame de rolagem.
+  const handleContainerScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const scrolled = event.currentTarget.scrollLeft > 2;
+    setIsScrolledX((previous) => (previous === scrolled ? previous : scrolled));
+  }, []);
+
+  const { pinnedOffsets, pinnedWidth } = useMemo(() => {
+    if (variant !== "minimal") return { pinnedOffsets: null, pinnedWidth: 0 };
+    const offsets = new Map<string, { left: number }>();
+    let left = 0;
+    for (const column of table.getVisibleLeafColumns()) {
+      if (!PINNED_COLUMN_IDS.has(column.id)) continue;
+      offsets.set(column.id, { left });
+      left += column.getSize();
+    }
+    return { pinnedOffsets: offsets, pinnedWidth: left };
+  }, [variant, table.getState().columnSizing, table.getState().columnVisibility]);
+
+  const pinnedCellProps = (columnId: string, isHeader: boolean) => {
+    const pin = pinnedOffsets?.get(columnId);
+    if (!pin) return {};
+    return {
+      className: cn("sticky z-10", isHeader ? "bg-card" : "bg-inherit"),
+      style: { left: pin.left },
+    };
+  };
 
   // OTIMIZAÇÃO CRÍTICA: Memoizar rows para evitar processar 873 linhas durante resize
   // rows só deve ser recalculado quando dados, filtros ou sorting mudarem
@@ -246,8 +305,13 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
     [isResizing, currentTab, onOpenDrill, setSelectedAd],
   );
 
+  // ESQUELETO PREENCHE A ALTURA VISIVEL. Eram 8 linhas fixas: no modo detalhado (linha
+  // de 120px) isso cobre a tela, no compacto (40px) sobrava um vazio embaixo do
+  // carregamento. A conta usa a altura medida do proprio container.
+  const skeletonRowCount = Math.max(6, Math.ceil((containerHeight || 640) / styles.estimateSize) + 1);
+
   const rowVirtualizer = useVirtualizer({
-    count: isLoadingEffective ? 8 : rows.length,
+    count: isLoadingEffective ? skeletonRowCount : rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize,
     overscan: styles.overscan,
@@ -288,7 +352,7 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
   const paddingBottom = virtualRows.length > 0 ? totalSize - (virtualRows[virtualRows.length - 1]?.end || 0) : 0;
 
   return (
-    <div className="w-full h-full flex-1 flex flex-col relative min-h-0">
+    <div className={cn("w-full h-full flex-1 flex flex-col relative min-h-0", variant === "minimal" && "overflow-hidden rounded-lg border border-border")}>
       {/* Overlay invisível durante resize para capturar eventos globalmente */}
       {isResizing && (
         <div
@@ -307,7 +371,19 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
       )}
       {/* Linha vertical que acompanha o mouse durante resize */}
       {isResizing && resizePosition !== null && <div className="fixed top-0 bottom-0 w-[2px] bg-primary z-overlay pointer-events-none" style={{ left: `${resizePosition}px` }} />}
-      <div ref={tableContainerRef} className={styles.container}>
+      {/* DIVISORIA DA IDENTIFICACAO: um elemento so, ancorado na largura das colunas
+          congeladas. Por celula ela falhava — com `border-collapse` o Chrome nao pinta
+          borda nem sombra em celula `sticky`, e as linhas de preenchimento da
+          virtualizacao deixavam buracos. Assim a linha e continua e custa um nó. */}
+      {variant === "minimal" && pinnedWidth > 0 && (
+        <div aria-hidden className="pointer-events-none absolute inset-y-0 z-sticky flex" style={{ left: pinnedWidth }}>
+          <div className="w-px bg-border" />
+          {/* A profundidade e uma FAIXA de degrade, nao box-shadow: numa linha de 1px o
+              recuo negativo da sombra a colapsa, e ela nunca chega a ser pintada. */}
+          <div className={cn("w-3 bg-gradient-to-r from-black/25 to-transparent transition-opacity duration-150", isScrolledX ? "opacity-100" : "opacity-0")} />
+        </div>
+      )}
+      <div ref={setTableContainer} className={styles.container} onScroll={variant === "minimal" ? handleContainerScroll : undefined}>
         <table className={styles.table} style={{ tableLayout: "fixed" }}>
           <colgroup>
             {table.getVisibleLeafColumns().map((column) => (
@@ -321,10 +397,15 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
                   const headerAlign = header.column.id === "ad_name" ? "text-left" : "text-center";
                   const justify = header.column.id === "ad_name" ? "justify-start" : "justify-center";
                   return (
-                    <th key={header.id} className={styles.th(headerAlign)} style={styles.thWidthStyle ? { width: header.getSize() } : undefined}>
+                    <th
+                      key={header.id}
+                      {...pinnedCellProps(header.column.id, true)}
+                      className={cn(styles.th(headerAlign), pinnedCellProps(header.column.id, true).className)}
+                      style={{ ...(styles.thWidthStyle ? { width: header.getSize() } : {}), ...pinnedCellProps(header.column.id, true).style }}
+                    >
                       {header.isPlaceholder ? null : (
                         <div
-                          className={`flex items-center ${justify} ${styles.sortGap} ${header.column.getCanSort() && !isResizing ? "cursor-pointer select-none hover:text-brand" : ""} ${header.column.getIsSorted() ? "text-primary" : ""}`}
+                          className={`flex items-center ${justify} ${styles.sortGap} ${header.column.getCanSort() && !isResizing ? "cursor-pointer select-none hover:text-primary" : ""} ${header.column.getIsSorted() ? "text-primary" : ""}`}
                           onClick={(e) => {
                             if (isResizing) {
                               e.preventDefault();
@@ -384,17 +465,22 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
                     if (isFirstColumn) {
                       content = (
                         <div className={`flex items-center ${styles.skeletonNameGap}`}>
-                          {currentTab !== "por-conjunto" && currentTab !== "por-campanha" && <Skeleton className={`${styles.skeletonThumb} rounded flex-shrink-0`} />}
+                          {currentTab !== "por-conjunto" && currentTab !== "por-campanha" && <Skeleton className={`${styles.skeletonThumb} rounded-sm flex-shrink-0`} />}
                           {styles.skeletonName}
                         </div>
                       );
                     } else if (column.id === "select") {
-                      content = <Skeleton className="mx-auto h-4 w-4 rounded" />;
+                      content = <Skeleton className="mx-auto h-4 w-4 rounded-sm" />;
                     } else if (column.getSize() > 0) {
                       content = <Skeleton className={styles.skeletonValue} />;
                     }
                     return (
-                      <td key={column.id} className={styles.cell(cellAlign, isFirst, isLast)}>
+                      <td
+                        key={column.id}
+                        {...pinnedCellProps(column.id, false)}
+                        className={cn(styles.cell(cellAlign, isFirst, isLast), pinnedCellProps(column.id, false).className)}
+                        style={pinnedCellProps(column.id, false).style}
+                      >
                         {content}
                       </td>
                     );
@@ -427,7 +513,12 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
                       // `absolute inset-0` que ocupa a célula inteira (ver managerTableColumns).
                       const isSelectCell = cell.column.id === "select";
                       return (
-                        <td key={cell.id} className={styles.cell(cellAlign, isFirst, isLast, isSelectCell)}>
+                        <td
+                          key={cell.id}
+                          {...pinnedCellProps(cell.column.id, false)}
+                          className={cn(styles.cell(cellAlign, isFirst, isLast, isSelectCell), pinnedCellProps(cell.column.id, false).className)}
+                          style={pinnedCellProps(cell.column.id, false).style}
+                        >
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </td>
                       );

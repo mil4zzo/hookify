@@ -47,6 +47,19 @@ const REGEX_RULES: RegexRule[] = [
     pattern: /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]|Ã°Å¸/u,
   },
   {
+    id: "bare-rounded",
+    description: "`rounded` sem sufixo e o mesmo 0,25rem de `rounded-sm` com outro nome. Use a escala: rounded-sm (pastilha, item de lista), rounded-md (controle), rounded-lg (cartao, painel, modal), rounded-full (pilula, avatar).",
+    // So dentro de string (classe): aspa/crase antes, sem outra aspa no meio, e o mesmo
+    // depois. Variavel chamada `rounded` fica de fora. Variante (`sm:rounded`) conta.
+    pattern: /(?<=["'`](?:[^"'`\n]*[\s:])?)rounded(?=(?:\s[^"'`\n]*)?["'`])/,
+  },
+  {
+    id: "outer-focus-ring",
+    description: "Anel de foco desenhado FORA da caixa (focus:ring-2, ring-offset-N) e cortado por qualquer container com rolagem — havia 20 no app. Campo: foco e a propria borda (focus:border-primary). Botao e controle sem borda: classe `focus-inset` (outline 2px com deslocamento negativo).",
+    // ring-0 e ring-offset-0 continuam valendo: servem para DESLIGAR anel herdado.
+    pattern: /(?:focus|focus-visible):ring-(?:1|2|3|4|8)(?![\w-])|(?<![\w-])ring-offset-(?:[1-9]|background)(?![\w-])/,
+  },
+  {
     id: "arbitrary-font-size",
     description: "Use the type scale (text-2xs for 10px captions, text-xs and up) instead of arbitrary text-[Npx] sizes.",
     // Só px: tamanhos display em rem (títulos) e relativos em em (superscript) são deliberados.
@@ -56,6 +69,56 @@ const REGEX_RULES: RegexRule[] = [
     id: "arbitrary-z-index",
     description: "App-layer stacking must use z-sticky/z-overlay/z-modal/z-dropdown/z-toast/z-tooltip. Arbitrary z-[N] >= 60 creates a parallel stacking system.",
     pattern: /\bz-\[(?:[6-9]\d|\d{3,})\]/,
+  },
+  {
+    id: "structural-alpha-surface",
+    description:
+      "Superficie estrutural em repouso nao pode vir da escala alpha (-10..-90): ela mistura com --background, entao afunda no tema escuro e eleva no claro. Use a escada: bg-background / bg-muted / bg-card / bg-surface-2 / bg-surface-3.",
+    // Passos exatos da escala (tailwind.config `alphaSteps`) — sem isso, `bg-surface-2`
+    // e `bg-surface-3`, que sao os tokens CERTOS da escada, virariam falso positivo.
+    // `bg-background-N` fica de fora de proposito: ali o mix e com a propria cor, o
+    // que e alpha de verdade (overlay de modal).
+    // Variante de estado (`hover:`, `data-[x]:`) tambem fica de fora: e receita de
+    // estado, assunto do token `accent`, nao de superficie.
+    pattern:
+      // Paradas de gradiente (from-/via-/to-) tambem: `from-muted-50 to-muted-20` e a
+      // mesma mistura com a pagina, so que em degrade.
+      /(?<![\w:[\]-])(?:bg|from|via|to)-(?:card|popover|surface|input|muted|secondary|accent)-(?:10|20|30|40|50|60|70|80|90)(?![\w-])/,
+  },
+  {
+    id: "alpha-step-out-of-scale",
+    description:
+      "Passo fora da escala alpha (10, 20 ... 90), ou token sem escala (card, popover, border e todo *-foreground): a classe nao gera CSS e o estilo some em silencio. Tinta: use a decada mais proxima. Borda: border-border. Texto apagado: text-muted-foreground opacity-50. Sobre superficie colorida: white/N.",
+    // Numero terminado em 0 e decada (permitido); qualquer outro — 5, 15, 45, 75 — nao
+    // existe no tailwind.config. card/popover nao tem escala nenhuma. surface fica de fora
+    // de proposito: `surface-2`/`surface-3` sao os degraus da escada, nao passos alpha.
+    // Desde a F4, border e todo *-foreground nao tem escala nenhuma (tailwind.config).
+    pattern: /(?<![\w-])(?:bg|text|border(?:-[trblxy])?|ring-offset|ring|from|via|to|outline|fill|stroke|divide|shadow|decoration|placeholder|caret)-(?:(?:accent|attention|background|destructive|info|input|muted|primary|ring|success|warning)-(?:[1-9]|[1-9][1-9])|(?:card|popover|border|[a-z]+-foreground|foreground)-\d{1,2})(?![\w\/-])/,
+  },
+  {
+    id: "semantic-color-slash-opacity",
+    description:
+      "Barra de opacidade em cor do tema (bg-destructive/5) nao gera CSS no Tailwind 3: a cor e var(), sem <alpha-value>, e o compilador descarta a classe. Use o passo com hifen (bg-destructive-10). A barra so vale para a paleta padrao (bg-black/60).",
+    // Provado com o CLI do Tailwind: bg-destructive/5, border-warning/40 e
+    // text-muted-foreground/50 nao aparecem no CSS compilado. Havia 31 no app.
+    pattern: /(?<![\w-])(?:bg|text|border(?:-[trblxy])?|ring-offset|ring|from|via|to|outline|fill|stroke|divide|shadow|decoration|placeholder|caret)-(?:accent-foreground|attention-foreground|card-foreground|destructive-foreground|info-foreground|input-foreground|muted-foreground|popover-foreground|primary-foreground|ring-foreground|success-foreground|warning-foreground|accent|attention|background|border|destructive|foreground|info|input|muted|primary|ring|success|warning|card|popover|surface(?:-[23])?|(?:primary|destructive|success)-(?:950|800|600|400|300|label))\/\d{1,3}(?![\w-])/,
+  },
+  {
+    id: "tailwind-v4-syntax",
+    description:
+      "Sintaxe do Tailwind 4 — o projeto esta no 3.4 e a classe nao gera CSS. aria-invalid: -> aria-[invalid=true]:, has-focus: -> has-[:focus]:, **: -> [&_seletor]:, rounded-xs/outline-hidden/bg-linear-* nao existem. Acontece ao colar componente do registro atual do shadcn, que ja emite v4.",
+    // shadow-xs fica com a regra raw-shadow, que ja o pega.
+    pattern:
+      /(?:^|[\s"'`:])(?:\*\*:|aria-invalid:|has-(?:focus|focus-visible|focus-within|checked|disabled|hover|active|invalid|visited):)|(?<![\w-])(?:rounded-xs|outline-hidden|field-sizing-(?:content|fixed)|bg-linear-to-[a-z]+)(?![\w-])/,
+  },
+  {
+    id: "removed-theme-token",
+    description:
+      "Token removido na consolidacao (F1): text-text -> text-foreground, *-brand -> *-primary, bg-secondary -> bg-card, text-secondary-foreground -> text-card-foreground. A classe nao existe mais e nao gera CSS.",
+    // As variants chamadas \"secondary\" (Button, Badge) continuam validas: a regra so
+    // casa com prefixo de utilitario de cor (bg-, text-...), nunca com variant=\"secondary\".
+    pattern:
+      /(?<![\w-])(?:bg|text|border(?:-[trblxy])?|ring|ring-offset|from|via|to|outline|fill|stroke|divide|decoration|placeholder|caret)-(?:text|brand|secondary)(?:-(?:foreground|hover|label|\d{1,3}))?(?![\w-])/,
   },
   {
     id: "raw-shadow",
@@ -92,6 +155,11 @@ const RULE_ALLOWLIST: RuleAllowlistEntry[] = [
   { pattern: /^lib\/store\/activeJobs\.ts$/, rules: ["emoji-icon"], reason: "emoji markers in console diagnostics, not UI" },
   { pattern: /^components\/share\//, rules: ["emoji-icon"], reason: "public share viewer (/s) uses deliberate playful emoji in expiry states" },
   { pattern: /^components\/waitlist\/(?:WaitlistV2|CanvasRevealEffect)\.tsx$/, rules: [...COLOR_RULES, DIRECT_PRIMITIVE_RULE], reason: "cinematic public waitlist v2 keeps a raw black/white/accent palette" },
+
+  // ── Backlog da escada de superficie ─────────────────────────────────────────
+  // Cada tela migrada REMOVE a sua entrada — a allowlist e o rastreador da divida.
+  // F5 (2026-09-17): backlog ZERADO — nenhuma tela usa mistura estrutural. A regra
+  // vale para o app inteiro; nova entrada aqui precisa de justificativa, nao de prazo.
 
   // Exceções pontuais de skeleton agora vivem inline nos arquivos ("design-system-exception: direct-skeleton-import - ..."),
   // para não isentar o arquivo inteiro da regra. Só diretórios/superfícies inteiras permanecem aqui.
@@ -368,7 +436,13 @@ function scanFile(filePath: string): Finding[] {
   const findings: Finding[] = [];
 
   lines.forEach((lineText, index) => {
+    // Linha que e SO comentario e prosa, nao markup. Sem isto, documentar o que se
+    // deixou de usar ("antes era bg-input-10") viraria violacao, e o checker
+    // empurraria o codigo para comentarios piores.
+    const isCommentOnly = /^\s*(?:\/\/|\*|\/\*)/.test(lineText);
+
     for (const rule of REGEX_RULES) {
+      if (isCommentOnly) continue;
       if (isRuleAllowed(file, rule.id)) continue;
       rule.pattern.lastIndex = 0;
       if (rule.pattern.test(lineText)) {

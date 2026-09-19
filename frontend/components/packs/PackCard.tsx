@@ -9,7 +9,7 @@ import { PackShareDialog } from "@/components/packs/PackShareDialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
-import { IconLogout, IconUsers, IconFilter, IconTrash, IconLoader2, IconRotateClockwise, IconPencil, IconTableExport, IconAlertTriangle, IconAlertCircle, IconMicrophone, IconTargetArrow, IconHistory } from "@tabler/icons-react";
+import { IconLogout, IconUsers, IconFilter, IconTrash, IconLoader2, IconRotateClockwise, IconPencil, IconTableExport, IconAlertTriangle, IconAlertCircle, IconMicrophone, IconTargetArrow, IconHistory, IconCalendarEvent } from "@tabler/icons-react";
 import { MetaIcon, GoogleSheetsIcon } from "@/components/icons";
 import { FilterRule } from "@/lib/api/schemas";
 import { AdsPack } from "@/lib/types";
@@ -48,6 +48,8 @@ export interface PackCardProps {
   onDeleteSheetIntegration?: (pack: AdsPack) => void;
   /** Abre a configuração de critérios de julgamento (MQL, CPR alvo, métrica de custo) do pack. */
   onEditJudgment?: (pack: AdsPack) => void;
+  /** Abre a edição do período do pack. Só o dono: período define o que o pack É. */
+  onEditDateRange?: (pack: AdsPack) => void;
   /** Inicia apenas a transcrição dos vídeos do pack (sem refresh). Útil para testes. */
   onTranscribeAds?: (packId: string, packName: string) => void;
   /** Selecionado para uma ação em massa — destaca o card inteiro, não só o checkbox. */
@@ -70,7 +72,7 @@ export interface PackCardProps {
  * - Métricas: Campanhas, Adsets, Anúncios (grid de 3 colunas)
  * - Footer: Última atualização (esquerda) + Atualização automática (direita)
  */
-export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRefresh, onRemove, onToggleAutoRefresh, onSetSheetIntegration, onEditSheetIntegration, onDeleteSheetIntegration, onEditJudgment, onTranscribeAds, isSelected = false, isUpdating, updatingByName, isTogglingAutoRefresh, packToDisableAutoRefresh }: PackCardProps) {
+export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRefresh, onRemove, onToggleAutoRefresh, onSetSheetIntegration, onEditSheetIntegration, onDeleteSheetIntegration, onEditJudgment, onEditDateRange, onTranscribeAds, isSelected = false, isUpdating, updatingByName, isTogglingAutoRefresh, packToDisableAutoRefresh }: PackCardProps) {
   const stats = pack.stats;
   // Conta de anúncio de origem: prefere o nome resolvido; cai para o id cru (act_...) se ainda não carregou/não resolveu.
   const adAccountLabel = adAccountName || pack.adaccount_id;
@@ -306,8 +308,8 @@ export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRe
     <div className="relative inline-block w-full group">
       {/* Cards decorativos: leque sutil, pivotando do bottom — inspirado em pasta de papéis.
           Selecionados, acompanham a borda do card da frente para o "maço" inteiro ler como um só. */}
-      <div className={cn("absolute inset-x-0 top-4 bottom-0 rounded-lg bg-card border opacity-60 pointer-events-none transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-rotate-[1.5deg] group-hover:-translate-y-3 group-hover:opacity-85", isSelected ? "border-primary-40" : "border-border-50")} />
-      <div className={cn("absolute inset-x-0 top-4 bottom-0 rounded-lg bg-card border opacity-60 pointer-events-none transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:rotate-[1.5deg] group-hover:-translate-y-3 group-hover:opacity-85", isSelected ? "border-primary-40" : "border-border-50")} />
+      <div className={cn("absolute inset-x-0 top-4 bottom-0 rounded-lg bg-card border opacity-60 pointer-events-none transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-rotate-[1.5deg] group-hover:-translate-y-3 group-hover:opacity-85", isSelected ? "border-primary-40" : "border-border")} />
+      <div className={cn("absolute inset-x-0 top-4 bottom-0 rounded-lg bg-card border opacity-60 pointer-events-none transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:rotate-[1.5deg] group-hover:-translate-y-3 group-hover:opacity-85", isSelected ? "border-primary-40" : "border-border")} />
 
       <DropdownMenu open={isEditingName ? false : undefined}>
         <DropdownMenuTrigger asChild>
@@ -542,11 +544,12 @@ export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRe
                 </div>
               </div>
 
-              {/* Footer: Toggles com ícone e timestamp integrados */}
-              <div className="flex flex-col gap-2">
+              {/* Footer: Toggles com ícone e timestamp integrados. Um grupo só, com as linhas
+                  divididas por filete — duas caixas empilhadas eram duas molduras onde cabe uma. */}
+              <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-surface-2">
                 {/* Manter atualizado */}
                 <div className="relative z-20" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
-                  <div className="flex items-center px-3 py-2 bg-muted border border-border rounded-md gap-2 w-full justify-between">
+                  <div className="flex items-center px-3 py-2 gap-2 w-full justify-between">
                     <div className="flex gap-2">
                       <div className="flex items-center gap-2">
                         <MetaIcon className="w-4 h-4 flex-shrink-0" />
@@ -564,7 +567,7 @@ export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRe
 
                 {/* Leadscore */}
                 <div className="relative z-20" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
-                  <div className="flex items-center px-3 py-2 bg-muted border border-border rounded-md gap-2 w-full justify-between">
+                  <div className="flex items-center px-3 py-2 gap-2 w-full justify-between">
                     <div className="flex gap-2">
                       <div className="flex items-center gap-2">
                         <GoogleSheetsIcon className="w-3.5 h-3.5 flex-shrink-0" />
@@ -600,7 +603,7 @@ export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRe
                               </PopoverTrigger>
                               <PopoverContent align="start" className="w-64 p-3">
                                 <p className="text-xs text-foreground">{renameNotice}</p>
-                                <p className="text-2xs text-muted-foreground mt-1">
+                                <p className="text-xs text-muted-foreground mt-1">
                                   Renomear costuma acompanhar troca de conteúdo. Confira se a
                                   planilha ainda é a mesma que você vinculou.
                                 </p>
@@ -675,6 +678,12 @@ export function PackCard({ pack, adAccountName, formatCurrency, formatDate, onRe
             <IconRotateClockwise className="w-4 h-4 mr-2" />
             Atualizar pack
           </DropdownMenuItem>
+          {onEditDateRange && !isSharedGuest && (
+            <DropdownMenuItem onClick={() => onEditDateRange(pack)} disabled={isUpdating}>
+              <IconCalendarEvent className="w-4 h-4 mr-2" />
+              Editar período
+            </DropdownMenuItem>
+          )}
           {onTranscribeAds && !isSharedGuest && (
             <DropdownMenuItem onClick={() => onTranscribeAds(pack.id, pack.name)} disabled={isUpdating}>
               <IconMicrophone className="w-4 h-4 mr-2" />

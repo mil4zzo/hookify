@@ -18,6 +18,7 @@ import { useStatusFocusSync } from "@/lib/hooks/useStatusFocusSync";
 import { usePacksLoading } from "@/components/layout/PacksLoader";
 import { useAvailableConversionTypes } from "@/lib/hooks/useAvailableConversionTypes";
 import { mapRankingRow, resolveGroupKey, type ManagerTab } from "@/lib/utils/mapRankingRow";
+import { ANALYTICS_ALL_ROWS_LIMIT } from "@/lib/api/limits";
 import { buildCustomColumnDefs, collectPackMappings } from "@/lib/metrics/customColumns";
 import { setActiveCustomColumns } from "@/lib/metrics/customColumnsRegistry";
 
@@ -59,30 +60,21 @@ function ManagerPageContent() {
     actionType,
     actionTypeOptions,
     packs,
-    packsClient,
   } = useFilters();
 
   // Status fresco ao montar/voltar o foco: cobre mudanças feitas fora do Hookify.
   useStatusFocusSync();
 
-  // Gate de readiness: só dispara as queries pesadas depois que os packs
-  // estiverem carregados no store E o carregamento global ter terminado.
-  // NÃO basta usar !packsLoading: useLoadPacks faz setIsLoading(false) na fase
-  // pré-auth (não autenticado), então packsLoading já é false quando isAuthorized
-  // flipa, abrindo o gate antes dos packs chegarem → dispara rankings com
-  // packsLen=0 / hasSheetIntegration=false (leadscore=false), e re-dispara quando
-  // os packs chegam (ver debug #3, run 3). Gatear em packs.length>0 garante que
-  // hasSheetIntegration / effectiveDateRange já estão estáveis no 1º disparo.
-  // !packsLoading cobre o caso de cache stale rehidratado (espera o fetch fresco).
-  // Usuário sem packs: packsLen=0 → query não dispara; isLoading={loading||packsLoading}
-  // já é false → mostra estado vazio (não skeleton infinito).
+  // `packsLoading` sozinho só serve ao estado visual (linha do isLoading da tabela).
+  // Para GATEAR as queries pesadas ele não basta — ver o porquê de cada parte na
+  // definição única de `packsReady`, em useAvailableConversionTypes.
   const { isLoading: packsLoading } = usePacksLoading();
-  const packsReady = packsClient && packs.length > 0 && !packsLoading;
 
-  // União dos conversion_types dos packs selecionados + sync do dropdown, com o gate
-  // correto. Extraído para hook porque Explorer e useAdPerformancePipeline precisavam
-  // do mesmo, e cada tela que reimplementou errou o gate de um jeito diferente.
-  useAvailableConversionTypes();
+  // Gate de readiness + união dos conversion_types dos packs selecionados (sync do
+  // seletor de eventos). Consequência aqui: usuário sem packs → packsLen=0 → a query
+  // não dispara, e isLoading={loading || packsLoading} já é false → estado vazio, não
+  // skeleton infinito.
+  const { packsReady } = useAvailableConversionTypes();
 
   // ── Page-specific state ────────────────────────────────────────────────────
   // Toggle de 3 posições do menu "Exibição": o que cada célula mostra acima do número.
@@ -239,7 +231,11 @@ function ManagerPageContent() {
       date_stop: dateRange.end || "",
       group_by: activeGroupBy,
       action_type: actionType || undefined,
-      limit: 10000,
+      // TODAS as linhas (161). Filtros, busca, somas do cabeçalho e seleção em massa
+      // rodam no navegador: um corte aqui os faria enxergar só a fatia de maior gasto,
+      // em silêncio. Se o teto de segurança estourar, a FilterBar avisa pelo
+      // `pagination.total`.
+      limit: ANALYTICS_ALL_ROWS_LIMIT,
       offset: 0,
       filters: {},
       pack_ids: Array.from(selectedPackIds),

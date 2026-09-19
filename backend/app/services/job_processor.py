@@ -9,6 +9,7 @@ Responsável por:
 
 Executa fora do request de polling para não bloquear.
 """
+import copy
 import logging
 import threading
 from typing import Any, Dict, List, Optional
@@ -28,7 +29,12 @@ from app.services.job_tracker import (
 )
 from app.services.insights_collector import collection_is_complete, get_insights_collector
 from app.services.graph_api import GraphAPI
-from app.services.ad_inventory import count_ads_by_adset, select_zero_delivery_ads, synthesize_zero_raw_rows
+from app.services.ad_inventory import (
+    build_active_intervals,
+    count_ads_by_adset,
+    inventory_only_raw_rows,
+    select_zero_delivery_ads,
+)
 from app.services.ads_enricher import get_ads_enricher
 from app.services.dataformatter import format_ads_for_api
 from app.core.supabase_client import get_supabase_service
@@ -258,6 +264,67 @@ class JobProcessor:
         )
         return groups
 
+    def _finish_pack_refresh(
+        self, pack_id: str, payload: Optional[Dict[str, Any]], *,
+        empty: bool = False, formatted_data: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        """Fecha o pack ao fim de um refresh que chegou até aqui com a coleta completa.
+
+        Refresh comum: `success`, âncora e fim = `until` da busca (com coleta
+        vazia, nada de data anda — só libera a trava).
+        Edição de período (`payload.window_edit`): as datas do pack viram as
+        novas, âncora nunca retrocede, e "terminar antes de hoje" desliga o
+        "manter atualizado". Último passo de propósito: falha antes daqui deixa
+        o período antigo intacto.
+        """
+        payload = payload or {}
+        window_edit = payload.get("window_edit")
+        if window_edit:
+            # Reduzir: apagar ANTES de trocar as datas. Se isto falhar, o pack
+            # segue declarando o período antigo — estado do qual um "atualizar
+            # todo o período" repõe o que faltar.
+            if window_edit.get("delete_before") or window_edit.get("delete_after"):
+                cabeca = window_edit.get("head")
+                cabeca_t = (str(cabeca[0]), str(cabeca[1])) if cabeca else None
+                chaves = None
+                if cabeca_t and formatted_data:
+                    # Ausência só apaga na cabeça, e só com a resposta em mãos.
+                    chaves = [
+                        [str(r.get("ad_id")), str(r.get("date"))[:10]]
+                        for r in formatted_data
+                        if r.get("ad_id") and cabeca_t[0] <= str(r.get("date"))[:10] <= cabeca_t[1]
+                    ] or None
+                supabase_repo.trim_pack_to_window(
+                    self.user_id,
+                    pack_id,
+                    str(window_edit["date_start"]),
+                    str(window_edit["date_stop"]),
+                    head=cabeca_t,
+                    head_keys=chaves,
+                    sb_client=self._sb,
+                )
+            supabase_repo.apply_pack_window_edit(
+                self.user_jwt,
+                pack_id,
+                self.user_id,
+                date_start=str(window_edit["date_start"]),
+                date_stop=str(window_edit["date_stop"]),
+                slice_until=str(payload.get("date_stop") or ""),
+                auto_refresh_off=bool(window_edit.get("auto_refresh_off")),
+                sb_client=self._sb,
+            )
+            return
+        until = str(payload.get("date_stop")) if payload.get("date_stop") else None
+        supabase_repo.update_pack_refresh_status(
+            self.user_jwt,
+            pack_id,
+            user_id=self.user_id,
+            last_refreshed_at=None if empty else until,
+            refresh_status="success",
+            date_stop=None if empty else until,
+            sb_client=self._sb,
+        )
+
     def _release_pack_after_failure(self, payload: Optional[Dict[str, Any]], pack_id: Optional[str], is_refresh: bool) -> None:
         """Refresh que morreu na coleta deixa o pack 'failed', não 'running' até o lock vencer."""
         if not is_refresh or not pack_id:
@@ -368,10 +435,14 @@ class JobProcessor:
 
             # ===== FASE 1.5: INVENTÁRIO =====
             # /insights omite ads sem entrega no range; o /ads edge define o universo
-            # real do pack. Ads entregáveis ausentes do insights entram como linhas-zero
-            # diárias (dado factual: "entregou 0 neste dia"). Fail-open: falha aqui não
-            # derruba o job — o pipeline segue com o comportamento antigo.
+            # real do pack. F5: todo ad entregável grava o intervalo ativo em
+            # ad_pack_inventory (as leituras completam a lista por ele); o ad que não veio
+            # do insights passa pelo pipeline como UMA linha, só para `ads`/lista/miniatura,
+            # e fica fora de ad_metrics. Fail-open: sem inventário, o job segue só com o
+            # insights e o intervalo gravado antes não é tocado.
             inventory_rows = None
+            inventory_intervals: List[Dict[str, Any]] = []
+            inventory_only_ad_ids: set = set()
             try:
                 self._heartbeat_or_raise(
                     job_id,
@@ -399,30 +470,42 @@ class JobProcessor:
                 )
                 inventory_rows = None
 
-            # Trava explícita, independente do `return` acima: linha-zero só existe
-            # se o relatório veio inteiro. Ausência num recorte não é ausência.
+            # Trava explícita, independente do `return` acima: o inventário só completa a
+            # lista se o relatório veio inteiro. Ausência num recorte não é ausência.
             if inventory_rows and collection_is_complete(collect_result):
+                window_start = str(payload.get("date_start") or "")
+                window_stop = str(payload.get("date_stop") or "")
                 known_ad_ids = {
                     str(ad.get("ad_id") or "").strip()
                     for ad in raw_data
                     if str(ad.get("ad_id") or "").strip()
                 }
-                zero_ads = select_zero_delivery_ads(inventory_rows, known_ad_ids)
-                synth_rows = synthesize_zero_raw_rows(
-                    zero_ads,
-                    str(payload.get("date_start") or ""),
-                    str(payload.get("date_stop") or ""),
+                inventory_intervals = build_active_intervals(
+                    inventory_rows, window_start, window_stop, act_id
                 )
-                if synth_rows:
-                    raw_data.extend(synth_rows)
+                zero_ads = select_zero_delivery_ads(inventory_rows, known_ad_ids)
+                only_rows = inventory_only_raw_rows(zero_ads, window_start, window_stop)
+                if only_rows:
+                    raw_data.extend(only_rows)
+                    inventory_only_ad_ids = {str(r["ad_id"]) for r in only_rows}
                     logger.info(
-                        "[JobProcessor] Universo expandido: +%d ads zerados (%d linhas-zero)",
-                        len(zero_ads),
-                        len(synth_rows),
+                        "[JobProcessor] Universo expandido: +%d ads só de inventário; "
+                        "%d intervalos ativos",
+                        len(only_rows),
+                        len(inventory_intervals),
                     )
 
             if not raw_data:
-                # Job completou mas sem dados
+                # Job completou mas sem dados. A coleta chegou COMPLETA (o teste
+                # acima) — o período simplesmente não tem anúncio. Um refresh
+                # deixava o pack 'running' até o lock vencer; uma edição de
+                # período aplica as datas novas: um período sem entrega é um
+                # período válido, e o usuário pediu esse.
+                if is_refresh and pack_id_from_payload:
+                    try:
+                        self._finish_pack_refresh(pack_id_from_payload, payload, empty=True)
+                    except Exception as e:
+                        logger.warning(f"[JobProcessor] Não fechei o pack {pack_id_from_payload} após coleta vazia (best-effort): {e}")
                 self.tracker.mark_completed(job_id, pack_id="", result_count=0, details={
                     "page_count": page_count,
                     "total_collected": 0,
@@ -460,6 +543,11 @@ class JobProcessor:
                 )
             
             existing_ads_map = {}
+            # F7: cópia da leitura de `ads` tirada ANTES do enriquecimento, para `upsert_ads`
+            # gravar só o que mudou. Cópia profunda de propósito: o enriquecimento hidrata os
+            # anúncios a partir destes dicts (cópia rasa do `creative`), e qualquer mutação
+            # aninhada contaminaria a comparação fazendo "mudado" parecer "igual".
+            existing_ads_snapshot = None
             if is_refresh:
                 refresh_ad_ids = [
                     str(ad.get("ad_id")).strip()
@@ -472,6 +560,7 @@ class JobProcessor:
                     self.user_id,
                     sb_client=self._sb,
                 )
+                existing_ads_snapshot = copy.deepcopy(existing_ads_map)
                 ad_ids = list(existing_ads_map.keys()) if existing_ads_map else refresh_ad_ids
                 if not ad_ids:
                     logger.warning("[JobProcessor] Nenhum ad_id para enriquecer após get_existing_ads_map")
@@ -545,6 +634,9 @@ class JobProcessor:
                 parent_entities=enrich_result.get("parent_entities") or {},
                 adset_ads_counts=count_ads_by_adset(inventory_rows) if inventory_rows else None,
                 attribution_window=attribution_window,
+                existing_ads_map=existing_ads_snapshot,
+                inventory_intervals=inventory_intervals,
+                inventory_only_ad_ids=inventory_only_ad_ids,
             )
 
             # ===== CONCLUSÃO =====
@@ -703,8 +795,20 @@ class JobProcessor:
         parent_entities: Optional[Dict[str, Any]] = None,
         adset_ads_counts: Optional[Dict[str, int]] = None,
         attribution_window: Optional[tuple] = None,
+        existing_ads_map: Optional[Dict[str, Dict[str, Any]]] = None,
+        inventory_intervals: Optional[List[Dict[str, Any]]] = None,
+        inventory_only_ad_ids: Optional[set] = None,
     ) -> Optional[str]:
-        """Persiste dados no Supabase."""
+        """Persiste dados no Supabase.
+
+        `existing_ads_map`: cópia da leitura de `ads` feita no refresh (None na criação de
+        pack). Com ela, `upsert_ads` grava só os anúncios novos ou mudados (F7).
+
+        `inventory_intervals` / `inventory_only_ad_ids` (F5): o intervalo ativo de cada ad
+        entregável vai para ad_pack_inventory; os ads só de inventário vão para `ads`, lista
+        do pack e miniaturas, mas NÃO para ad_metrics nem para o mapa.
+        """
+        inventory_only_ad_ids = inventory_only_ad_ids or set()
         # Heartbeat limiter: evita spam de updates no jobs durante loops longos
         last_hb_ts = 0.0
         hb_min_interval_s = 1.0
@@ -810,6 +914,7 @@ class JobProcessor:
                         pack_id=pack_id,
                         on_batch_progress=lambda b, t: hb(f"Salvando anúncios: bloco {b}/{t}..."),
                         sb_client=self._sb,
+                        existing_ads_map=existing_ads_map,
                     )
                 except Exception as e:
                     if pack_created_in_this_run and created_pack_id:
@@ -850,10 +955,14 @@ class JobProcessor:
 
                 ensure_not_cancelled("before_metrics")
                 hb("Salvando métricas...", force=True)
+                metric_rows = [
+                    a for a in formatted_data
+                    if str(a.get("ad_id") or "") not in inventory_only_ad_ids
+                ]
                 try:
                     supabase_repo.upsert_ad_metrics(
                         self.user_jwt,
-                        formatted_data,
+                        metric_rows,
                         user_id=self.user_id,
                         pack_id=pack_id,
                         on_batch_progress=lambda b, t: hb(f"Salvando métricas: bloco {b}/{t}..."),
@@ -863,6 +972,23 @@ class JobProcessor:
                     if pack_created_in_this_run and created_pack_id:
                         self._cleanup_new_pack(created_pack_id, job_id, "falha em metrics_upsert")
                     raise PersistStageError("metrics_upsert", f"Erro ao salvar métricas: {e}") from e
+
+                # Sem o intervalo, o ad ativo sem entrega some da lista: é etapa obrigatória,
+                # como as métricas. O merge só estende (least/greatest) e não regrava igual.
+                if inventory_intervals:
+                    hb("Salvando inventário...", force=True)
+                    try:
+                        supabase_repo.merge_pack_inventory(
+                            self.user_jwt,
+                            inventory_intervals,
+                            user_id=self.user_id,
+                            pack_id=pack_id,
+                            sb_client=self._sb,
+                        )
+                    except Exception as e:
+                        if pack_created_in_this_run and created_pack_id:
+                            self._cleanup_new_pack(created_pack_id, job_id, "falha em inventory_merge")
+                        raise PersistStageError("inventory_merge", f"Erro ao salvar inventário: {e}") from e
 
                 ad_ids = sorted(list({str(a.get("ad_id")) for a in formatted_data if a.get("ad_id")}))
                 hb("Otimizando tudo...", force=True)
@@ -874,18 +1000,8 @@ class JobProcessor:
                     raise PersistStageError("pack_index_update", f"Erro ao atualizar índices do pack: {e}") from e
 
             if is_refresh and pack_id:
-                last_refreshed_at = str(payload.get("date_stop")) if payload else None
-                date_stop = str(payload.get("date_stop")) if payload else None
                 try:
-                    supabase_repo.update_pack_refresh_status(
-                        self.user_jwt,
-                        pack_id,
-                        user_id=self.user_id,
-                        last_refreshed_at=last_refreshed_at,
-                        refresh_status="success",
-                        date_stop=date_stop,
-                        sb_client=self._sb,
-                    )
+                    self._finish_pack_refresh(pack_id, payload, formatted_data=formatted_data)
                 except Exception as e:
                     raise PersistStageError("pack_refresh_status", f"Erro ao atualizar refresh do pack: {e}") from e
 

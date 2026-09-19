@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import random
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
 from datetime import datetime, timedelta, date, timezone
+from urllib.parse import quote
 
 from app.core.supabase_client import get_supabase_for_user, get_supabase_service
 from app.core.client_disconnect import ClientGone, abort_if_client_gone
 from app.core.supabase_retry import with_postgrest_retry
+from app.core.db_concurrency import DBConcurrencyTimeout
 from app.services import sheet_column_mappings
 from app.services.ad_media import resolve_media_type, resolve_primary_video_id
 from app.services.thumbnail_cache import CachedThumb, DEFAULT_BUCKET, build_public_storage_url, normalize_ad_name
@@ -444,6 +447,76 @@ def _delete_unreferenced_thumb_paths(
     return deleted_count
 
 
+# Campos que `_build_ads_rows` NÃO compara: chave e carimbo. Todo o resto do que se grava
+# entra na comparação de `_ads_row_changed` — de propósito sem lista manual, para que um
+# campo novo gravado não possa ser esquecido na comparação.
+_ADS_ROW_UNCOMPARED_KEYS = frozenset({"ad_id", "user_id", "updated_at"})
+
+_TZ_OFFSET_WITHOUT_COLON = re.compile(r"^(.*\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)([+-]\d{2})(\d{2})$")
+
+
+def _parse_instant(value: Any) -> Optional[datetime]:
+    """Instante de um timestamp em qualquer um dos formatos que chegam aqui.
+
+    A Meta manda `2026-09-05T23:52:32-0300`; o PostgREST devolve
+    `2026-09-06T02:52:32+00:00`. São o MESMO instante e não podem contar como mudança.
+    Normaliza `Z` e offset sem dois-pontos à mão (produção roda Python 3.11).
+    """
+    if value in (None, ""):
+        return None
+    text = str(value).strip().replace("Z", "+00:00")
+    match = _TZ_OFFSET_WITHOUT_COLON.match(text)
+    if match:
+        text = f"{match.group(1)}{match.group(2)}:{match.group(3)}"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _ads_row_changed(existing: Optional[Dict[str, Any]], row: Dict[str, Any]) -> bool:
+    """A linha montada para `ads` difere do que já está gravado?
+
+    Invariante do F7: pular a gravação só quando ela não mudaria NADA além de
+    `updated_at`. Por isso compara todo campo gravado, com duas regras que espelham o banco:
+    - `meta_created_time` é comparado como instante; e NULL na linha nova não é mudança,
+      porque o trigger `trg_ads_preserve_meta_created_time` (migration 115) preserva o
+      valor gravado.
+    - o resto é igualdade estrita (NULL ≠ "" ≠ {} — o código antigo gravaria a diferença).
+    """
+    if not existing:
+        return True
+    for key, new_value in row.items():
+        if key in _ADS_ROW_UNCOMPARED_KEYS:
+            continue
+        old_value = existing.get(key)
+        if key == "meta_created_time":
+            if new_value in (None, ""):
+                continue
+            new_instant, old_instant = _parse_instant(new_value), _parse_instant(old_value)
+            if new_instant is None or old_instant is None:
+                if str(new_value) != str(old_value or ""):
+                    return True
+                continue
+            if new_instant != old_instant:
+                return True
+            continue
+        if new_value != old_value:
+            return True
+    return False
+
+
+def _ad_already_in_pack(
+    existing_ads_map: Optional[Dict[str, Dict[str, Any]]], ad_id: str, pack_id: str
+) -> bool:
+    """O anúncio já tem o pack em `ads.pack_ids` segundo a leitura prévia do refresh?"""
+    if not existing_ads_map:
+        return False
+    existing = existing_ads_map.get(ad_id) or {}
+    return str(pack_id) in {str(p) for p in (existing.get("pack_ids") or [])}
+
+
 def upsert_ads(
     user_jwt: str,
     formatted_ads: List[Dict[str, Any]],
@@ -452,6 +525,7 @@ def upsert_ads(
     on_batch_progress: Optional[Callable[[int, int], None]] = None,
     *,
     sb_client: Optional["Client"] = None,
+    existing_ads_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> None:
     """Upsert de identidade + creative dos anúncios na tabela ads.
 
@@ -460,6 +534,13 @@ def upsert_ads(
     - Campos de fallback: adcreatives_videos_ids, adcreatives_videos_thumbs (arrays JSONB)
     - Campo rico: creative (jsonb)
     - NOTA: Deduplica por ad_id (mantém apenas um registro por anúncio, independente da data)
+
+    `existing_ads_map` (F7, 2026-09-13): a leitura que o refresh já fez de `ads`
+    (`get_existing_ads_map`), numa cópia tirada ANTES do enriquecimento. Quando vem, grava
+    só os anúncios novos ou que mudaram e só vincula ao pack quem ainda não o tem. Antes, o
+    refresh regravava todos os anúncios idênticos (8,7 GB de WAL em 18 dias numa tabela de
+    276 MB), o que também desfazia o index-only scan da migration 152. `None` (criação de
+    pack) mantém o comportamento antigo: grava e vincula tudo.
     """
     if not user_id:
         logger.warning("Supabase upsert_ads skipped: missing user_id")
@@ -467,6 +548,42 @@ def upsert_ads(
     if not formatted_ads:
         return
 
+    rows = _build_ads_rows(formatted_ads, user_id)
+    if not rows:
+        return
+
+    rows_to_write = rows
+    if existing_ads_map is not None:
+        rows_to_write = [r for r in rows if _ads_row_changed(existing_ads_map.get(r["ad_id"]), r)]
+        logger.info(
+            "[UPSERT_ADS] %d de %d anúncios novos ou mudados serão gravados (os demais já estão iguais)",
+            len(rows_to_write), len(rows),
+        )
+
+    sb = _get_sb(user_jwt, sb_client)
+    _write_ads_rows(sb, rows_to_write, on_batch_progress)
+
+    if pack_id and rows:
+        ad_ids = [r["ad_id"] for r in rows if not _ad_already_in_pack(existing_ads_map, r["ad_id"], pack_id)]
+        if len(ad_ids) < len(rows):
+            logger.info(
+                "[UPSERT_ADS] %d de %d anúncios já vinculados ao pack %s; vinculando só os demais",
+                len(rows) - len(ad_ids), len(rows), pack_id,
+            )
+        _attach_pack_to_ads(sb, user_id, pack_id, ad_ids)
+
+    # Sync transcription_id em ads e ad_ids em ad_transcriptions (best-effort)
+    try:
+        ad_id_name_pairs = [(str(r.get("ad_id") or ""), str(r.get("ad_name") or "")) for r in rows]
+        _sync_ads_transcription_links(
+            user_jwt, user_id, ad_id_name_pairs, sb_client=sb, existing_ads_map=existing_ads_map
+        )
+    except Exception as e:
+        logger.warning(f"[UPSERT_ADS] Erro ao sync transcription links (best-effort): {e}")
+
+
+def _build_ads_rows(formatted_ads: List[Dict[str, Any]], user_id: str) -> List[Dict[str, Any]]:
+    """Monta as linhas de `ads` (uma por ad_id) exatamente como serão gravadas."""
     # Deduplicar por ad_id (manter apenas um registro por anúncio)
     # Se houver duplicatas, mantém a última ocorrência (mais recente)
     rows_dict: Dict[str, Dict[str, Any]] = {}
@@ -533,18 +650,22 @@ def upsert_ads(
                 row["primary_video_id"] = prev["primary_video_id"]
         rows_dict[ad_id] = row
 
-    if not rows_dict:
-        return
-
     rows = list(rows_dict.values())
-    
-    # Log para debug se houver deduplicação
     if len(formatted_ads) > len(rows):
         logger.info(f"[UPSERT_ADS] Deduplicados {len(formatted_ads) - len(rows)} registros duplicados de ads. Total único: {len(rows)}")
+    return rows
 
-    sb = _get_sb(user_jwt, sb_client)
-    
+
+def _write_ads_rows(
+    sb: "Client",
+    rows: List[Dict[str, Any]],
+    on_batch_progress: Optional[Callable[[int, int], None]] = None,
+) -> None:
+    """Grava as linhas de `ads` em lotes (upsert por ad_id,user_id)."""
     total_rows = len(rows)
+    if not total_rows:
+        logger.info("[UPSERT_ADS] Nenhum anúncio para gravar")
+        return
     logger.info(f"[UPSERT_ADS] Processando {total_rows} registros de ads")
 
     # Cache de thumbnails movido para background (run_pack_background_tasks).
@@ -555,11 +676,11 @@ def upsert_ads(
     # Alinhado à estratégia de ad_metrics; JSONB (creative, etc.) e concorrência exigem lotes menores
     batch_size = 200
     total_batches = (total_rows + batch_size - 1) // batch_size
-    
+
     for batch_idx in range(0, total_rows, batch_size):
         batch = rows[batch_idx:batch_idx + batch_size]
         batch_num = (batch_idx // batch_size) + 1
-        
+
         try:
             with_postgrest_retry(
                 f"upsert_ads[{len(batch)}]",
@@ -616,91 +737,96 @@ def upsert_ads(
                 # Re-lançar para que o caller possa tratar o erro
                 raise
 
-    if pack_id and rows:
-        ad_ids = [r["ad_id"] for r in rows]
-        batch_size_attach = 200
-        total_attach_batches = (len(ad_ids) + batch_size_attach - 1) // batch_size_attach
-        failed_attach_ids: List[str] = []
-
-        for attach_idx in range(0, len(ad_ids), batch_size_attach):
-            batch_ids = ad_ids[attach_idx:attach_idx + batch_size_attach]
-            batch_num = (attach_idx // batch_size_attach) + 1
-            for attempt in range(3):
-                try:
-                    sb.rpc(
-                        "batch_add_pack_id_to_arrays",
-                        {
-                            "p_user_id": user_id,
-                            "p_pack_id": pack_id,
-                            "p_table_name": "ads",
-                            "p_ids_to_update": batch_ids,
-                        },
-                    ).execute()
-                    logger.debug(
-                        f"[UPSERT_ADS] pack_id anexado ao lote {batch_num}/{total_attach_batches} "
-                        f"({len(batch_ids)} registros)"
-                    )
-                    break
-                except Exception as e:
-                    if attempt < 2:
-                        delay = 0.5 * (attempt + 1)
-                        logger.warning(
-                            f"[UPSERT_ADS] Tentativa {attempt + 1}/3 para attach pack_id lote {batch_num}: {e}"
-                        )
-                        time.sleep(delay)
-                    else:
-                        logger.critical(
-                            f"[UPSERT_ADS] Falha definitiva ao anexar pack_id no lote {batch_num}/{total_attach_batches}. "
-                            f"pack_id={pack_id}, ad_ids afetados={batch_ids}. Erro: {e}"
-                        )
-                        failed_attach_ids.extend(batch_ids)
-
-        if failed_attach_ids:
-            logger.error(
-                f"[UPSERT_ADS] {len(failed_attach_ids)} ads ficaram sem pack_id={pack_id} vinculado. "
-                f"Necessario cleanup manual."
-            )
-            raise RuntimeError(
-                f"Falha ao vincular {len(failed_attach_ids)} ads ao pack {pack_id} apos retries"
-            )
-
     logger.info(f"[UPSERT_ADS] ✓ Todos os {total_rows} registros processados com sucesso em {total_batches} lote(s)")
 
-    # Sync transcription_id em ads e ad_ids em ad_transcriptions (best-effort)
-    try:
-        ad_id_name_pairs = [(str(r.get("ad_id") or ""), str(r.get("ad_name") or "")) for r in rows]
-        _sync_ads_transcription_links(user_jwt, user_id, ad_id_name_pairs, sb_client=sb)
-    except Exception as e:
-        logger.warning(f"[UPSERT_ADS] Erro ao sync transcription links (best-effort): {e}")
 
+def _attach_pack_to_ads(sb: "Client", user_id: str, pack_id: str, ad_ids: List[str]) -> None:
+    """Anexa `pack_id` a `ads.pack_ids` em lotes (RPC idempotente). Falha definitiva levanta."""
+    if not ad_ids:
+        return
+    batch_size_attach = 200
+    total_attach_batches = (len(ad_ids) + batch_size_attach - 1) // batch_size_attach
+    failed_attach_ids: List[str] = []
+
+    for attach_idx in range(0, len(ad_ids), batch_size_attach):
+        batch_ids = ad_ids[attach_idx:attach_idx + batch_size_attach]
+        batch_num = (attach_idx // batch_size_attach) + 1
+        for attempt in range(3):
+            try:
+                sb.rpc(
+                    "batch_add_pack_id_to_arrays",
+                    {
+                        "p_user_id": user_id,
+                        "p_pack_id": pack_id,
+                        "p_table_name": "ads",
+                        "p_ids_to_update": batch_ids,
+                    },
+                ).execute()
+                logger.debug(
+                    f"[UPSERT_ADS] pack_id anexado ao lote {batch_num}/{total_attach_batches} "
+                    f"({len(batch_ids)} registros)"
+                )
+                break
+            except Exception as e:
+                if attempt < 2:
+                    delay = 0.5 * (attempt + 1)
+                    logger.warning(
+                        f"[UPSERT_ADS] Tentativa {attempt + 1}/3 para attach pack_id lote {batch_num}: {e}"
+                    )
+                    time.sleep(delay)
+                else:
+                    logger.critical(
+                        f"[UPSERT_ADS] Falha definitiva ao anexar pack_id no lote {batch_num}/{total_attach_batches}. "
+                        f"pack_id={pack_id}, ad_ids afetados={batch_ids}. Erro: {e}"
+                    )
+                    failed_attach_ids.extend(batch_ids)
+
+    if failed_attach_ids:
+        logger.error(
+            f"[UPSERT_ADS] {len(failed_attach_ids)} ads ficaram sem pack_id={pack_id} vinculado. "
+            f"Necessario cleanup manual."
+        )
+        raise RuntimeError(
+            f"Falha ao vincular {len(failed_attach_ids)} ads ao pack {pack_id} apos retries"
+        )
 
 def _fetch_present_parent_ids(sb: "Client", user_id: str) -> Tuple[set, set]:
-    """(campaign_ids, adset_ids) com linhas em `ads` para o usuário — escopo real do inventário."""
-    present_campaigns: set = set()
-    present_adsets: set = set()
-    page_size = 1000
-    offset = 0
-    while True:
-        res = with_postgrest_retry(
-            "fetch_present_parent_ids",
-            lambda _offset=offset: (
-                sb.table("ads")
-                .select("campaign_id,adset_id")
-                .eq("user_id", user_id)
-                .range(_offset, _offset + page_size - 1)
-                .execute()
-            ),
-        )
-        rows = res.data or []
-        for r in rows:
-            if r.get("campaign_id"):
-                present_campaigns.add(str(r["campaign_id"]))
-            if r.get("adset_id"):
-                present_adsets.add(str(r["adset_id"]))
-        if len(rows) < page_size:
-            break
-        offset += page_size
-    return present_campaigns, present_adsets
+    """(campaign_ids, adset_ids) com linhas em `ads` para o usuário — escopo real do inventário.
+
+    UMA chamada à RPC `present_parent_ids` (migration 151), que agrega no servidor e
+    devolve dois arrays.
+
+    Antes daqui isto era uma varredura paginada da tabela `ads` inteira do usuário
+    (46.581 linhas em mil-a-mil) da qual só se aproveitavam duas colunas. Rodava em todo
+    refresh e no sync on-focus, e era — medido — o MAIOR consumidor do banco: 175.008
+    chamadas e 5.011 s em 14 dias. O `.range()` do PostgREST vira LIMIT/OFFSET, então
+    cada página custava mais que a anterior (2 ms na primeira, 59 ms na quadragésima).
+    Varredura completa: 47 páginas, ~1,4 s de banco. Agora: 1 ida, 84 ms.
+
+    Por que não filtrar pelos ids que o chamador já tem, que seria mais barato ainda:
+    o PostgREST devolveria uma linha por ANÚNCIO (não por campanha) e o teto silencioso
+    de 1.000 linhas cortaria a resposta sem erro — campanhas sumiriam do escopo e ficariam
+    com orçamento e status por gravar. Com a agregação no servidor não há linha para
+    truncar. O teste `supabase/tests/151_escopo_de_pais.test.sql` trava isso com um silo
+    de 1.200 campanhas.
+
+    O filtro de vazio continua aqui, e não só no SQL: a RPC descarta NULL, este laço
+    descarta também string vazia — que é o que o `if r.get(...)` fazia antes. Hoje não
+    existe nenhuma em produção (medido), mas o contrato do chamador não muda por isso.
+    """
+    res = with_postgrest_retry(
+        "present_parent_ids",
+        lambda: sb.rpc("present_parent_ids", {"p_user_id": user_id}).execute(),
+    )
+    data = getattr(res, "data", None) or []
+    row = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
+
+    def _as_set(value: Any) -> set:
+        if not isinstance(value, (list, tuple)):
+            return set()
+        return {str(v).strip() for v in value if v is not None and str(v).strip()}
+
+    return _as_set(row.get("campaign_ids")), _as_set(row.get("adset_ids"))
 
 
 # `write_parent_statuses` foi REMOVIDA na migracao do read-path de status (passo 3).
@@ -919,13 +1045,13 @@ def write_parent_entity_statuses(
     ON CONFLICT DO UPDATE apenas das colunas presentes no payload, entao um
     payload estreito preserva o resto da linha.
 
-    Sem `_fetch_present_parent_ids` de proposito: aquela varredura pagina as
-    ~71k linhas de `ads` (medido: 65 ms x 71 paginas) e existe para filtrar
-    snapshots de conta inteira, que trazem milhares de pais fora do escopo.
-    Aqui os ids vem de uma acao explicita do usuario sobre entidades que ele
-    esta vendo na tela — ja sao, por construcao, do escopo dele. Pagar a
-    varredura aqui seria reintroduzir no toggle o custo que esta migracao quer
-    eliminar.
+    Sem `_fetch_present_parent_ids` de proposito, e o motivo mudou de natureza na
+    migration 151: aquele filtro deixou de ser caro (era uma varredura paginada de
+    `ads`, 47 paginas; virou uma RPC de 84 ms), mas continua sem cabimento AQUI.
+    Ele existe para podar snapshots de conta inteira, que trazem milhares de pais
+    fora do escopo. Neste caminho os ids vem de uma acao explicita do usuario sobre
+    entidades que ele esta vendo na tela — ja sao, por construcao, do escopo dele.
+    Consultar o escopo aqui seria uma pergunta cuja resposta ja se sabe.
 
     Linha ausente e CRIADA com status e sem budget — mesmo resultado visivel
     que a linha inexistente (join devolve NULL), porem ja com a verdade do
@@ -1107,42 +1233,78 @@ def get_cached_thumbs_by_ad_names(
             source_url=thumb_source_url,
         )
 
-    # Passo 1 (rápido): busca direta por nomes exatos.
-    batch_size = 200
-    for i in range(0, len(unique_names), batch_size):
-        batch_names = unique_names[i : i + batch_size]
+    select_fields = "ad_id,ad_name,thumb_storage_path,thumb_cached_at,thumb_source_url"
+    page_size = 1000
+    batches = pages = 0
+    db_queue_full = False
+
+    # Passo 1: busca direta por nomes exatos, SÓ de anúncios com miniatura, PAGINADA.
+    #
+    # Sem paginação, cada lote batia no teto silencioso de 1.000 linhas do PostgREST (memória
+    # supabase_silent_1000_row_cap): um nome tem em média ~30 anúncios, então um lote de 200
+    # nomes (~6.000 linhas) devolvia só 1.000. Medido no CA4 em 13/09: o passo 1 achava 33
+    # de 276 nomes, a varredura chegava a 89, e o refresh reenviava ao Storage 17–22
+    # miniaturas que já existiam. Paginado: 276 de 276, sem varredura.
+    #
+    # Lista escapada à mão e lote por tamanho de URL: o `in_` do postgrest-py não escapa `"`
+    # nem barra invertida (memória supabase_in_clause_url_limit). A página só termina vazia
+    # ou quando todos os nomes do lote apareceram — não depende do teto ser exatamente 1.000.
+    for batch_names in _batches_by_url_length(unique_names):
+        batches += 1
+        batch_keys = {normalize_ad_name(n) for n in batch_names} & target_keys
+        offset = 0
         try:
-            response = (
-                sb.table("ads")
-                .select("ad_name,thumb_storage_path,thumb_cached_at,thumb_source_url")
-                .eq("user_id", user_id)
-                .in_("ad_name", batch_names)
-                .execute()
-            )
+            while True:
+                pages += 1
+                response = with_postgrest_retry(
+                    f"get_cached_thumbs_by_ad_names[{len(batch_names)}]",
+                    lambda b=batch_names, o=offset: (
+                        sb.table("ads")
+                        .select(select_fields)
+                        .eq("user_id", user_id)
+                        .not_.is_("thumb_storage_path", "null")
+                        .filter("ad_name", "in", _postgrest_in_list(b))
+                        .order("ad_id")
+                        .range(o, o + page_size - 1)
+                        .execute()
+                    ),
+                )
+                rows = response.data or []
+                for row in rows:
+                    _register_row(row)
+                if not rows or batch_keys <= set(cached_by_key):
+                    break
+                offset += len(rows)
+        except DBConcurrencyTimeout as e:
+            # Fila de banco cheia: esperar 20 s por lote e depois varrer só pioraria a fila.
+            logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Fila do banco cheia; interrompendo a busca: {e}")
+            db_queue_full = True
+            break
         except Exception as e:
             logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Erro ao buscar lote de nomes: {e}")
-            continue
 
-        for row in response.data or []:
-            _register_row(row)
-
+    found_direct = len(cached_by_key)
+    scanned = 0
     missing_keys = target_keys - set(cached_by_key.keys())
-    if missing_keys:
-        # Passo 2 (fallback): varrer ads do usuário para cobrir diferenças de caixa/whitespace.
-        page_size = 1000
-        offset = 0
-        scanned = 0
+    if missing_keys and not db_queue_full:
+        # Passo 2 (fallback): nomes que só batem depois de normalizar (maiúsculas, ou espaço nas
+        # pontas: `ads.ad_name` é gravado sem strip e o chamador manda o nome já cortado). Só anúncios com
+        # miniatura, cursor por ad_id (OFFSET relia tudo o que veio antes a cada página) e teto
+        # de linhas para não virar varredura da conta inteira.
+        last_ad_id: Optional[str] = None
         max_scan_rows = 20000
 
         while missing_keys and scanned < max_scan_rows:
             try:
-                response = (
+                query = (
                     sb.table("ads")
-                    .select("ad_name,thumb_storage_path,thumb_cached_at,thumb_source_url")
+                    .select(select_fields)
                     .eq("user_id", user_id)
-                    .range(offset, offset + page_size - 1)
-                    .execute()
+                    .not_.is_("thumb_storage_path", "null")
                 )
+                if last_ad_id is not None:
+                    query = query.gt("ad_id", last_ad_id)
+                response = query.order("ad_id").limit(page_size).execute()
             except Exception as e:
                 logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Erro no fallback paginado: {e}")
                 break
@@ -1156,10 +1318,14 @@ def get_cached_thumbs_by_ad_names(
             missing_keys = target_keys - set(cached_by_key.keys())
 
             scanned += len(rows)
-            offset += page_size
-            if len(rows) < page_size:
-                break
+            last_ad_id = str(rows[-1].get("ad_id"))
 
+    logger.info(
+        "[GET_CACHED_THUMBS_BY_AD_NAMES] %d de %d nomes com miniatura | busca direta: %d (%d lotes, %d páginas) "
+        "| varredura: +%d (%d linhas)%s",
+        len(cached_by_key), len(target_keys), found_direct, batches, pages,
+        len(cached_by_key) - found_direct, scanned, " | fila do banco cheia" if db_queue_full else "",
+    )
     return cached_by_key
 
 
@@ -1201,6 +1367,46 @@ def _is_transient_supabase_error(error: Exception) -> bool:
     return bool(transient_types and isinstance(error, tuple(transient_types)))
 
 
+def _fetch_ads_thumb_fields(
+    sb: "Client", user_id: str, ad_ids: List[str]
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Campos de miniatura atuais por ad_id, ou None se a leitura falhar."""
+    current: Dict[str, Dict[str, Any]] = {}
+    try:
+        for i in range(0, len(ad_ids), 200):
+            batch = ad_ids[i : i + 200]
+            res = with_postgrest_retry(
+                f"fetch_ads_thumb_fields[{len(batch)}]",
+                lambda b=batch: (
+                    sb.table("ads")
+                    .select("ad_id,thumb_storage_path,thumb_cached_at,thumb_source_url")
+                    .eq("user_id", user_id)
+                    .in_("ad_id", b)
+                    .execute()
+                ),
+            )
+            for row in res.data or []:
+                current[str(row.get("ad_id"))] = row
+    except Exception as e:
+        logger.warning(f"[UPDATE_ADS_THUMB_CACHE] Falha ao ler miniaturas atuais; gravando todas: {e}")
+        return None
+    return current
+
+
+def _thumb_fields_differ(current: Optional[Dict[str, Any]], row: Dict[str, Any]) -> bool:
+    """A miniatura a gravar difere da gravada? Anúncio ausente conta como diferente (grava)."""
+    if current is None:
+        return True
+    for key in ("thumb_storage_path", "thumb_source_url"):
+        if str(current.get(key) or "") != str(row.get(key) or ""):
+            return True
+    new_instant = _parse_instant(row.get("thumb_cached_at"))
+    old_instant = _parse_instant(current.get("thumb_cached_at"))
+    if new_instant is None or old_instant is None:
+        return str(row.get("thumb_cached_at") or "") != str(current.get("thumb_cached_at") or "")
+    return new_instant != old_instant
+
+
 def update_ads_thumbnail_cache(
     user_id: str,
     ad_id_to_cached: Dict[str, "CachedThumb"],
@@ -1229,6 +1435,21 @@ def update_ads_thumbnail_cache(
         }
         for ad_id, c in ad_id_to_cached.items()
     ]
+
+    # F7 (2026-09-13): o refresh regravava os campos de miniatura de TODOS os anúncios cujo
+    # nome já estava em cache (3,1 GB de WAL em 18 dias). Lê o valor atual e grava só onde
+    # difere. Se a leitura falhar, grava tudo, como antes (fail-open para o comportamento
+    # antigo, nunca para "não grava").
+    current = _fetch_ads_thumb_fields(sb, user_id, [r["ad_id"] for r in rows])
+    if current is not None:
+        before = len(rows)
+        rows = [r for r in rows if _thumb_fields_differ(current.get(r["ad_id"]), r)]
+        skipped_unchanged = before - len(rows)
+        if skipped_unchanged:
+            logger.info(
+                f"[UPDATE_ADS_THUMB_CACHE] {skipped_unchanged} de {before} anúncios já tinham a miniatura; "
+                f"gravando {len(rows)}"
+            )
 
     batch_size = 100
     max_attempts = 4
@@ -1760,6 +1981,55 @@ def upsert_ad_metrics(
 
 
 
+INVENTORY_MERGE_BATCH = 2000
+
+
+def merge_pack_inventory(
+    user_jwt: str,
+    intervals: List[Dict[str, Any]],
+    user_id: Optional[str],
+    pack_id: Optional[str],
+    *,
+    sb_client: Optional["Client"] = None,
+) -> int:
+    """Grava o intervalo ativo dos ads em ad_pack_inventory (RPC da migration 154).
+
+    O merge no banco só ESTENDE o intervalo (least/greatest), não apaga nome com texto
+    vazio e não regrava o que está igual. Devolve quantas linhas mudaram.
+    """
+    if not user_id or not pack_id or not intervals:
+        return 0
+    sb = _get_sb(user_jwt, sb_client)
+    changed = 0
+    total_batches = (len(intervals) + INVENTORY_MERGE_BATCH - 1) // INVENTORY_MERGE_BATCH
+    for i in range(0, len(intervals), INVENTORY_MERGE_BATCH):
+        batch = intervals[i:i + INVENTORY_MERGE_BATCH]
+        batch_num = i // INVENTORY_MERGE_BATCH + 1
+        res = with_postgrest_retry(
+            f"merge_ad_pack_inventory[{batch_num}/{total_batches}]",
+            lambda b=batch: sb.rpc(
+                "merge_ad_pack_inventory",
+                {"p_user_id": user_id, "p_pack_id": pack_id, "p_rows": b},
+            ).execute(),
+        )
+        try:
+            changed += int(res.data or 0)
+        except (TypeError, ValueError):
+            pass
+    logger.info(
+        f"[MERGE_PACK_INVENTORY] pack {pack_id}: {len(intervals)} intervalos, {changed} mudaram"
+    )
+    return changed
+
+
+def _fetch_pack_inventory(sb, user_id: str, pack_id: str, select_fields: str) -> List[Dict[str, Any]]:
+    """Linhas de ad_pack_inventory de um pack (paginado: o PostgREST corta em 1000)."""
+    def _filters(q):
+        return q.eq("user_id", user_id).eq("pack_id", pack_id).order("ad_id")
+
+    return _fetch_all_paginated(sb, "ad_pack_inventory", select_fields, _filters)
+
+
 def update_pack_stats(
     user_jwt: str,
     pack_id: str,
@@ -1815,6 +2085,22 @@ def update_pack_ad_ids(
     )
 
 
+# Colunas que o refresh relê de `ads` antes de gravar. Servem a dois usos: hidratar os
+# anúncios existentes (ads_enricher) e, desde o F7, comparar com a linha nova em
+# `upsert_ads`. Todo campo que `_build_ads_rows` grava tem de estar aqui — um campo fora
+# da leitura faria a comparação achar "igual" e perder a mudança (memória
+# optimization_select_must_include_trigger_field). test_ads_write_changed_only trava isso.
+# `pack_ids` e `transcription_id` não são comparados: servem para pular o vínculo com o
+# pack e o UPDATE de transcrição de quem já está vinculado.
+EXISTING_ADS_SELECT_FIELDS = (
+    "ad_id,account_id,campaign_id,campaign_name,adset_id,adset_name,ad_name,"
+    "effective_status,creative,creative_video_id,thumbnail_url,"
+    "instagram_permalink_url,primary_video_id,media_type,"
+    "adcreatives_videos_ids,adcreatives_videos_thumbs,"
+    "video_owner_page_id,meta_created_time,pack_ids,transcription_id"
+)
+
+
 def get_existing_ads_map(
     user_jwt: str,
     ad_ids: List[str],
@@ -1831,13 +2117,7 @@ def get_existing_ads_map(
     if not unique_ad_ids:
         return {}
 
-    select_fields = (
-        "ad_id,account_id,campaign_id,campaign_name,adset_id,adset_name,ad_name,"
-        "effective_status,creative,creative_video_id,thumbnail_url,"
-        "instagram_permalink_url,primary_video_id,media_type,"
-        "adcreatives_videos_ids,adcreatives_videos_thumbs,"
-        "video_owner_page_id,meta_created_time"
-    )
+    select_fields = EXISTING_ADS_SELECT_FIELDS
     batch_size = 200  # Reduzido de 400 para evitar timeout/URL longa
     existing_ads: Dict[str, Dict[str, Any]] = {}
 
@@ -1913,14 +2193,9 @@ def calculate_pack_stats_essential(
             _map_filters,
         )
 
-        if not map_rows:
-            return {
-                "totalSpend": 0.0,
-                "uniqueAds": 0,
-                "uniqueAdNames": 0,
-                "uniqueCampaigns": 0,
-                "uniqueAdsets": 0,
-            }
+        # F5: o ad ativo sem entrega não tem linha de métrica — só o intervalo no
+        # inventário. Ele conta nos totais de anúncios, nomes, campanhas e conjuntos.
+        inventory_rows = _fetch_pack_inventory(sb, user_id, pack_id, "ad_id, ad_name, campaign_id, adset_id")
 
         # Reconstrói ids compostos de ad_metrics. Formato gerado em upsert_ad_metrics:
         # `{day}-{ad_id}` onde day é YYYY-MM-DD (10 chars) e ad_id ~18 chars.
@@ -1931,15 +2206,6 @@ def calculate_pack_stats_essential(
             if ad_id_v and date_v:
                 metric_ids.append(f"{date_v}-{ad_id_v}")
         metric_ids = list(set(metric_ids))
-
-        if not metric_ids:
-            return {
-                "totalSpend": 0.0,
-                "uniqueAds": 0,
-                "uniqueAdNames": 0,
-                "uniqueCampaigns": 0,
-                "uniqueAdsets": 0,
-            }
 
         # IDs compostos têm ~30 chars. `.in_()` na URL do PostgREST tem limite de
         # ~32KB; lotes de 200 ids = ~6KB. Mesmo padrão de batching usado em
@@ -1963,16 +2229,7 @@ def calculate_pack_stats_essential(
     except Exception as e:
         logger.warning(f"[CALCULATE_PACK_STATS_ESSENTIAL] Erro ao buscar métricas para pack {pack_id}: {e}")
         return {}
-    
-    if not metrics:
-        return {
-            "totalSpend": 0.0,
-            "uniqueAds": 0,
-            "uniqueAdNames": 0,
-            "uniqueCampaigns": 0,
-            "uniqueAdsets": 0,
-        }
-    
+
     unique_ad_ids = set()
     unique_ad_names = set()
     unique_campaign_ids = set()
@@ -1989,7 +2246,17 @@ def calculate_pack_stats_essential(
         if metric.get("adset_id"):
             unique_adset_ids.add(str(metric["adset_id"]))
         total_spend += float(metric.get("spend", 0) or 0)
-    
+
+    for inv in inventory_rows:
+        if inv.get("ad_id"):
+            unique_ad_ids.add(str(inv["ad_id"]))
+        if inv.get("ad_name"):
+            unique_ad_names.add(str(inv["ad_name"]))
+        if inv.get("campaign_id"):
+            unique_campaign_ids.add(str(inv["campaign_id"]))
+        if inv.get("adset_id"):
+            unique_adset_ids.add(str(inv["adset_id"]))
+
     return {
         "totalSpend": round(total_spend, 2),
         "uniqueAds": len(unique_ad_ids),
@@ -2499,6 +2766,13 @@ def delete_pack(
         except Exception as e:
             logger.warning(f"Erro ao remover vínculos de ad_metric_pack_map para pack {pack_id}: {e}")
 
+        # 1.2 (F5) Inventário do pack: sem FK para packs nem para ad_metrics, nada o
+        #     leva junto. Uma requisição pelo prefixo (user, pack) da PK.
+        try:
+            sb.table("ad_pack_inventory").delete().eq("user_id", user_id).eq("pack_id", pack_id).execute()
+        except Exception as e:
+            logger.warning(f"Erro ao remover ad_pack_inventory do pack {pack_id}: {e}")
+
         # 2. (145) A linha de ad_metrics pertence ao pack: não há "exclusivas" para
         #    classificar — era essa classificação, com try/except que só logava, que
         #    deixou 12.598 órfãs em produção. Apagar por (pack, dia): um pack de 40
@@ -2901,6 +3175,328 @@ def get_pack(
     return None
 
 
+def acquire_pack_refresh_lock(
+    pack_id: str,
+    owner_id: str,
+    actor_id: Optional[str],
+    *,
+    sb_client: Optional["Client"] = None,
+) -> bool:
+    """Tenta marcar o pack como 'running' — compare-and-set no banco (migration 166).
+
+    True = adquiriu (status, prazo e ator gravados numa instrução só). False = o
+    pack já está running com prazo vigente: outro membro, outra aba ou uma edição
+    de período. Nunca sobrescreve uma trava viva — é o que impede dois refreshes
+    do mesmo pack de abrirem dois relatórios e o segundo reescrever o fim do
+    primeiro. A liberação continua em `update_pack_refresh_status` (status
+    terminal) ou na varredura da 141 (prazo vencido).
+
+    Sempre pelo papel de serviço: a função é SECURITY DEFINER e só ele tem EXECUTE.
+    """
+    if not pack_id or not owner_id:
+        return False
+    sb = _get_sb(None, sb_client)
+    res = with_postgrest_retry(
+        f"acquire_pack_refresh_lock[{pack_id}]",
+        lambda: sb.rpc(
+            "pack_acquire_refresh_lock",
+            {
+                "p_owner": str(owner_id),
+                "p_pack": str(pack_id),
+                "p_actor": str(actor_id) if actor_id else None,
+                "p_ttl_minutes": REFRESH_LOCK_TTL_MINUTES,
+            },
+        ).execute(),
+    )
+    acquired = bool(res.data) if not isinstance(res.data, list) else bool(res.data and res.data[0])
+    logger.info(
+        "[REFRESH_LOCK] Pack %s: %s (ator %s)",
+        pack_id, "adquirida" if acquired else "OCUPADA", actor_id,
+    )
+    return acquired
+
+
+def pack_trim_preview(
+    pack_id: str,
+    owner_id: str,
+    date_start: str,
+    date_stop: str,
+    *,
+    sb_client: Optional["Client"] = None,
+) -> Dict[str, Any]:
+    """O que SAI do pack se o período virar [date_start, date_stop] (migration 167).
+
+    Conta o dado real, não o que a janela declarada diz: existem linhas fora da
+    janela do próprio pack (847 no mapa em produção, medido na 146) e elas também
+    saem no recorte. É o número do aviso "X dias saem, somando R$ Y".
+    """
+    sb = _get_sb(None, sb_client)
+    res = with_postgrest_retry(
+        f"pack_trim_preview[{pack_id}]",
+        lambda: sb.rpc(
+            "pack_trim_preview",
+            {"p_owner": str(owner_id), "p_pack": str(pack_id),
+             "p_start": date_start, "p_stop": date_stop},
+        ).execute(),
+    )
+    linha = (res.data or [{}])[0] if isinstance(res.data, list) else (res.data or {})
+    return {
+        "dias": int(linha.get("dias") or 0),
+        "investimento": float(linha.get("investimento") or 0),
+        "linhas": int(linha.get("linhas") or 0),
+        "anuncios": int(linha.get("anuncios") or 0),
+    }
+
+
+def _delete_pack_days(sb, owner_id: str, pack_id: str, dias: List[str]) -> int:
+    """Apaga as métricas do pack dia a dia. Uma requisição por dia, como
+    `delete_pack`: cada uma fica bem abaixo do teto de 8 s que o papel de serviço
+    herda do `authenticator`, mesmo num pack grande. A cascata das FKs leva mapa
+    e read model junto (medido em 18/09: zero órfãos)."""
+    apagados = 0
+    for dia in dias:
+        try:
+            with_postgrest_retry(
+                f"trim_delete_day[{pack_id}:{dia}]",
+                lambda d=dia: sb.table("ad_metrics").delete()
+                .eq("user_id", owner_id).eq("pack_id", pack_id).eq("date", d).execute(),
+            )
+            apagados += 1
+        except Exception as e:
+            # Um dia que falha não pode deixar o recorte pela metade em silêncio.
+            raise RuntimeError(f"Falha ao apagar o dia {dia} do pack {pack_id}: {e}") from e
+    return apagados
+
+
+def trim_pack_to_window(
+    owner_id: str,
+    pack_id: str,
+    date_start: str,
+    date_stop: str,
+    *,
+    head: Optional[Tuple[str, str]] = None,
+    head_keys: Optional[List[List[str]]] = None,
+    sb_client: Optional["Client"] = None,
+) -> Dict[str, Any]:
+    """Reduz um pack ao período [date_start, date_stop]. NÃO mexe nas datas do pack.
+
+    Ordem (plano de edição de período, §2.3), e ela importa: primeiro o que é
+    idempotente e recuperável por um refresh (apagar), por último o que muda o
+    contrato (as datas, em `apply_pack_window_edit`). Se algo falhar no meio, o
+    pack continua declarando o período ANTIGO — que é o estado do qual um
+    "atualizar todo o período" repõe o que faltar.
+
+    `head`/`head_keys`: a cabeça do período novo. É o ÚNICO lugar onde "a Meta não
+    trouxe" significa "saiu do pack" — ali as linhas gravadas contavam conversões
+    de cliques anteriores ao novo início. Sem as chaves, a cabeça não é tocada
+    (nunca se apaga por ausência sem a resposta em mãos).
+    """
+    sb = _get_sb(None, sb_client)
+    resultado: Dict[str, Any] = {
+        "dias_apagados": 0, "cabeca_apagada": 0, "inventario_ajustado": 0,
+        "inventario_removido": 0, "ads_removidos": 0, "thumbs_removidas": 0,
+    }
+
+    # 1. Cabeça: ausência = saiu (só com as chaves da resposta).
+    if head and head_keys:
+        try:
+            res = with_postgrest_retry(
+                f"pack_trim_head[{pack_id}]",
+                lambda: sb.rpc("pack_trim_head", {
+                    "p_owner": str(owner_id), "p_pack": str(pack_id),
+                    "p_from": head[0], "p_to": head[1], "p_keys": head_keys,
+                }).execute(),
+            )
+            resultado["cabeca_apagada"] = int(res.data or 0)
+        except Exception as e:
+            raise RuntimeError(f"Falha ao recortar a cabeça do pack {pack_id}: {e}") from e
+
+    # 2. Período: dia a dia sobre o que EXISTE fora da janela nova, mais uma
+    #    varredura final (pega linha fora da janela declarada, que o dia a dia
+    #    não enxergaria se o pack mentisse sobre o próprio período).
+    #    PAGINADO de propósito: o PostgREST corta em 1000 linhas sem avisar, e um
+    #    pack grande tem dezenas de milhares — um dia perdido aqui viraria dia
+    #    sobrevivente no pack. Só as linhas FORA da janela são lidas.
+    dias_fora: List[str] = []
+    try:
+        encontrados = set()
+        for lado, alvo in (("antes", date_start), ("depois", date_stop)):
+            def filtros(q, lado=lado, alvo=alvo):
+                q = q.eq("user_id", owner_id).eq("pack_id", pack_id)
+                return q.lt("date", alvo) if lado == "antes" else q.gt("date", alvo)
+
+            for r in _fetch_all_paginated(sb, "ad_metrics", "date", filtros):
+                dia = str(r.get("date") or "")[:10]
+                if dia:
+                    encontrados.add(dia)
+        dias_fora = sorted(encontrados)
+    except Exception as e:
+        raise RuntimeError(f"Falha ao listar os dias fora do período do pack {pack_id}: {e}") from e
+
+    resultado["dias_apagados"] = _delete_pack_days(sb, owner_id, pack_id, dias_fora)
+
+    for rotulo, filtro in (("antes", "lt"), ("depois", "gt")):
+        alvo = date_start if rotulo == "antes" else date_stop
+        try:
+            q = sb.table("ad_metrics").delete().eq("user_id", owner_id).eq("pack_id", pack_id)
+            q = q.lt("date", alvo) if filtro == "lt" else q.gt("date", alvo)
+            with_postgrest_retry(f"trim_sweep_{rotulo}[{pack_id}]", lambda qq=q: qq.execute())
+        except Exception as e:
+            raise RuntimeError(f"Falha na varredura {rotulo} do pack {pack_id}: {e}") from e
+
+    # 3. Inventário: intervalos ativos para dentro da janela (o merge só estende).
+    try:
+        res = with_postgrest_retry(
+            f"pack_clamp_inventory[{pack_id}]",
+            lambda: sb.rpc("pack_clamp_inventory", {
+                "p_owner": str(owner_id), "p_pack": str(pack_id),
+                "p_start": date_start, "p_stop": date_stop,
+            }).execute(),
+        )
+        linha = (res.data or [{}])[0] if isinstance(res.data, list) else (res.data or {})
+        resultado["inventario_ajustado"] = int(linha.get("ajustados") or 0)
+        resultado["inventario_removido"] = int(linha.get("removidos") or 0)
+    except Exception as e:
+        raise RuntimeError(f"Falha ao recortar o inventário do pack {pack_id}: {e}") from e
+
+    # 4. Anúncios que ficaram sem nenhum dia e sem intervalo.
+    saindo: List[str] = []
+    try:
+        res = with_postgrest_retry(
+            f"pack_prune_ad_ids[{pack_id}]",
+            lambda: sb.rpc("pack_prune_ad_ids", {
+                "p_owner": str(owner_id), "p_pack": str(pack_id)}).execute(),
+        )
+        saindo = [str(a) for a in (res.data or []) if str(a or "").strip()]
+    except Exception as e:
+        logger.warning(f"[TRIM_PACK] Falha ao podar ad_ids do pack {pack_id} (best-effort): {e}")
+
+    if saindo:
+        # Miniaturas dos que saem: coletadas ANTES de mexer em `ads`.
+        thumbs: List[str] = []
+        try:
+            for i in range(0, len(saindo), 200):
+                lote = saindo[i:i + 200]
+                r = sb.table("ads").select("thumb_storage_path").eq("user_id", owner_id).in_("ad_id", lote).execute()
+                thumbs.extend([str(x.get("thumb_storage_path")) for x in (r.data or []) if x.get("thumb_storage_path")])
+        except Exception as e:
+            logger.warning(f"[TRIM_PACK] Não coletei as miniaturas dos ads que saíram: {e}")
+
+        # Tira o pack do array; quem ficou sem nenhum pack é apagado. Mesmo
+        # mecanismo do `delete_pack` (decide linha a linha entre "pertence a
+        # outros packs → tira só este" e "era só deste → apaga"), em lotes de 200
+        # ids porque o `in_` do PostgREST vai na URL.
+        try:
+            apagar: List[str] = []
+            for i in range(0, len(saindo), 200):
+                lote = saindo[i:i + 200]
+
+                def filtros(q, lote=lote):
+                    return q.eq("user_id", owner_id).in_("ad_id", lote).filter(
+                        "pack_ids", "cs", f"{{{pack_id}}}"
+                    )
+
+                _, exclusivos, _ = _process_pack_deletion_in_batches(
+                    sb=sb, table_name="ads", id_field="ad_id", filters_func=filtros,
+                    pack_id=str(pack_id), user_id=str(owner_id),
+                )
+                apagar.extend(exclusivos)
+
+            for i in range(0, len(apagar), 200):
+                lote = apagar[i:i + 200]
+                sb.table("ads").delete().eq("user_id", owner_id).in_("ad_id", lote).execute()
+            resultado["ads_removidos"] = len(saindo)
+        except Exception as e:
+            logger.warning(f"[TRIM_PACK] Falha ao tirar o pack de ads.pack_ids (best-effort): {e}")
+
+        try:
+            resultado["thumbs_removidas"] = int(_delete_unreferenced_thumb_paths(
+                sb, user_id=owner_id, candidate_paths=thumbs) or 0)
+        except Exception as e:
+            logger.warning(f"[TRIM_PACK] Cleanup de miniaturas falhou (best-effort): {e}")
+
+    # 5. conversion_types do que sobrou (o union do refresh só cresce; um tipo que
+    #    só existia nos dias removidos seguiria no dropdown e devolveria tela vazia).
+    try:
+        with_postgrest_retry(
+            f"pack_recompute_conversion_types[{pack_id}]",
+            lambda: sb.rpc("pack_recompute_conversion_types", {
+                "p_owner": str(owner_id), "p_pack": str(pack_id)}).execute(),
+        )
+    except Exception as e:
+        logger.warning(f"[TRIM_PACK] Falha ao recalcular conversion_types (best-effort): {e}")
+
+    logger.info(
+        "[TRIM_PACK] Pack %s recortado para %s..%s: %s dias apagados, cabeça %s, "
+        "inventário %s ajustados/%s removidos, %s ads fora, %s miniaturas",
+        pack_id, date_start, date_stop, resultado["dias_apagados"], resultado["cabeca_apagada"],
+        resultado["inventario_ajustado"], resultado["inventario_removido"],
+        resultado["ads_removidos"], resultado["thumbs_removidas"],
+    )
+    return resultado
+
+
+def apply_pack_window_edit(
+    user_jwt: Optional[str],
+    pack_id: str,
+    user_id: Optional[str],
+    *,
+    date_start: str,
+    date_stop: str,
+    slice_until: Optional[str],
+    auto_refresh_off: bool,
+    sb_client: Optional["Client"] = None,
+) -> None:
+    """Conclusão de uma edição de período: troca as datas do pack e libera a trava.
+
+    Só é chamada depois de a coleta chegar COMPLETA e o dado estar gravado — é o
+    último passo do job, de propósito: se algo falhar antes, o pack continua com
+    o período antigo e íntegro. `last_refreshed_at` nunca retrocede: uma fatia
+    para trás termina no passado, e gravá-la como âncora faria a próxima
+    atualização incremental reler meses. `updated_at` anda — é o que gira a chave
+    do grafo de conflito e dos caches do Manager.
+    """
+    if not user_id or not pack_id:
+        return
+    sb = _get_sb(user_jwt, sb_client)
+
+    current_anchor: Optional[str] = None
+    try:
+        pres = with_postgrest_retry(
+            f"apply_pack_window_edit_read[{pack_id}]",
+            lambda: sb.table("packs").select("last_refreshed_at").eq("id", pack_id).eq("user_id", user_id).limit(1).execute(),
+        )
+        if pres.data:
+            current_anchor = str(pres.data[0].get("last_refreshed_at") or "")[:10] or None
+    except Exception as e:
+        logger.warning(f"[WINDOW_EDIT] Não li last_refreshed_at do pack {pack_id}; usando a fatia: {e}")
+
+    candidates = [d for d in (current_anchor, (slice_until or "")[:10] or None) if d]
+    last_refreshed_at = max(candidates) if candidates else date_stop
+
+    update_data: Dict[str, Any] = {
+        "date_start": date_start,
+        "date_stop": date_stop,
+        "last_refreshed_at": last_refreshed_at,
+        "refresh_status": "success",
+        "refresh_lock_until": None,
+        "refresh_actor_id": None,
+        "updated_at": _now_iso(),
+    }
+    if auto_refresh_off:
+        update_data["auto_refresh"] = False
+
+    with_postgrest_retry(
+        f"apply_pack_window_edit[{pack_id}]",
+        lambda: sb.table("packs").update(update_data).eq("id", pack_id).eq("user_id", user_id).execute(),
+    )
+    logger.info(
+        "[WINDOW_EDIT] ✓ Pack %s: período %s → %s (last_refreshed_at=%s%s)",
+        pack_id, date_start, date_stop, last_refreshed_at,
+        ", manter atualizado desligado" if auto_refresh_off else "",
+    )
+
+
 def update_pack_refresh_status(
     user_jwt: str,
     pack_id: str,
@@ -3291,6 +3887,8 @@ def get_ads_for_pack(
                 return q.eq("user_id", user_id).eq("pack_id", pack_id)
 
             map_rows = _fetch_all_paginated(sb, "ad_metric_pack_map", "ad_id", _map_filters)
+            # F5: mais os ads só de inventário (ativos sem entrega não têm linha no mapa).
+            map_rows += _fetch_pack_inventory(sb, user_id, pack_id, "ad_id")
             ad_ids = list({str(r.get("ad_id") or "").strip() for r in map_rows if r.get("ad_id")})
             ad_ids = [a for a in ad_ids if a]
 
@@ -3486,14 +4084,76 @@ def get_existing_transcriptions(
     return result
 
 
+def _postgrest_in_list(values: List[str]) -> str:
+    """Lista para o filtro `in` do PostgREST com TODO valor entre aspas e `\\`/`"` escapados.
+
+    O `in_` do postgrest-py só põe aspas quando o valor tem `,:()` e nunca escapa `"` nem
+    `\\`: um nome de anúncio com aspas ou barra invertida quebraria a lista (revisão do F7,
+    13/09). O `.eq` por nome, usado antes, não tinha esse problema.
+    """
+    backslash = chr(92)
+    quoted = (
+        '"' + str(v).replace(backslash, backslash + backslash).replace('"', backslash + '"') + '"'
+        for v in values
+    )
+    return "(" + ",".join(quoted) + ")"
+
+
+def _batches_by_url_length(values: List[str], max_chars: int = 4000) -> Iterable[List[str]]:
+    """Lotes cujo pedaço de URL (valores codificados) cabe em `max_chars`.
+
+    Nome de anúncio varia de 10 a 70+ caracteres com colchetes, barras e espaços, que viram
+    `%XX` na URL: lote por contagem fixa não garante tamanho (memória
+    supabase_in_clause_url_limit). Um valor maior que o limite vai sozinho.
+    """
+    batch: List[str] = []
+    size = 0
+    for value in values:
+        # Custo exato do elemento como vai na URL: entre aspas, escapado, com a vírgula.
+        cost = len(quote(_postgrest_in_list([value])[1:-1] + ",", safe=""))
+        if batch and size + cost > max_chars:
+            yield batch
+            batch, size = [], 0
+        batch.append(value)
+        size += cost
+    if batch:
+        yield batch
+
+
+def _ad_already_linked_to_transcription(
+    existing_ads_map: Optional[Dict[str, Dict[str, Any]]], ad_id: str, transcription_id: str
+) -> bool:
+    """A leitura prévia do refresh mostra o anúncio já vinculado a ESTA transcrição?
+
+    Só pula quando o id bate. Transcrição recriada ganha outro id (o anúncio conta como
+    pendente); transcrição excluída não volta na busca, então nada é pulado por engano.
+    """
+    if not existing_ads_map:
+        return False
+    existing = existing_ads_map.get(ad_id) or {}
+    return str(existing.get("transcription_id") or "") == str(transcription_id)
+
+
 def _sync_ads_transcription_links(
     user_jwt: str,
     user_id: str,
     ad_id_name_pairs: List[Tuple[str, str]],
     *,
     sb_client: Optional["Client"] = None,
+    existing_ads_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> None:
-    """Atualiza ads.transcription_id e ad_transcriptions.ad_ids quando ads são upsertados."""
+    """Atualiza ads.transcription_id e ad_transcriptions.ad_ids quando ads são upsertados.
+
+    F7 (2026-09-13): antes fazia UMA consulta por ad_name e regravava o vínculo de todos os
+    anúncios daquele nome a cada refresh, mesmo já vinculados. Agora busca as transcrições
+    em lotes de nomes e grava só o que falta: `ad_ids` só quando há anúncio novo no nome, e
+    `ads.transcription_id` só nas linhas em que ele é nulo ou diferente.
+
+    `existing_ads_map` (leitura prévia do refresh, com `transcription_id`): o UPDATE em `ads`
+    só é enviado para os anúncios que ela não mostra vinculados a esta transcrição. No CA4
+    (13/09), os 188 nomes com transcrição já estavam todos vinculados: eram 188 idas ao banco
+    por refresh que não gravavam nada. Sem leitura (criação de pack), envia para todos.
+    """
     if not user_id or not ad_id_name_pairs:
         return
     sb = _get_sb(user_jwt, sb_client)
@@ -3503,40 +4163,74 @@ def _sync_ads_transcription_links(
         aname = str(ad_name).strip()
         if not aid or not aname:
             continue
-        ad_name_to_ad_ids.setdefault(aname, []).append(aid)
+        ids = ad_name_to_ad_ids.setdefault(aname, [])
+        if aid not in ids:
+            ids.append(aid)
     if not ad_name_to_ad_ids:
         return
+    names = sorted(ad_name_to_ad_ids)
     try:
-        for ad_name, batch_ad_ids in ad_name_to_ad_ids.items():
-            tr = (
-                sb.table("ad_transcriptions")
-                .select("id, ad_ids")
-                .eq("user_id", user_id)
-                .eq("ad_name", ad_name)
-                .limit(1)
-                .execute()
-            )
-            if not tr.data or len(tr.data) == 0:
-                continue
-            rec = tr.data[0]
-            transcription_id = rec.get("id")
-            if not transcription_id:
-                continue
-            existing = rec.get("ad_ids") or []
-            merged = list(set(existing + batch_ad_ids))
-            sb.table("ad_transcriptions").update(
-                {"ad_ids": merged, "updated_at": _now_iso()}
-            ).eq("id", transcription_id).eq("user_id", user_id).execute()
-            for i in range(0, len(batch_ad_ids), 200):
-                batch = batch_ad_ids[i : i + 200]
-                sb.table("ads").update(
-                    {"transcription_id": str(transcription_id), "updated_at": _now_iso()}
-                ).eq("user_id", user_id).in_("ad_id", batch).execute()
+        for batch_names in _batches_by_url_length(names):
+            try:
+                records = (
+                    sb.table("ad_transcriptions")
+                    .select("id, ad_name, ad_ids")
+                    .eq("user_id", user_id)
+                    .filter("ad_name", "in", _postgrest_in_list(batch_names))
+                    .execute()
+                ).data or []
+            except Exception as e:
+                # Um lote ruim não pode derrubar os outros: cai para a consulta por nome,
+                # que é o que o código antigo sempre fez.
+                logger.warning(
+                    f"[UPSERT_ADS] Lote de {len(batch_names)} nomes falhou na busca de transcrições "
+                    f"({e}); consultando nome a nome"
+                )
+                records = []
+                for name in batch_names:
+                    records.extend(
+                        (
+                            sb.table("ad_transcriptions")
+                            .select("id, ad_name, ad_ids")
+                            .eq("user_id", user_id)
+                            .eq("ad_name", name)
+                            .limit(1)
+                            .execute()
+                        ).data
+                        or []
+                    )
+            seen_names: set = set()
+            for rec in records:
+                ad_name = str(rec.get("ad_name") or "").strip()
+                transcription_id = rec.get("id")
+                # Um registro por nome, como o `.limit(1)` de antes.
+                if not transcription_id or ad_name not in ad_name_to_ad_ids or ad_name in seen_names:
+                    continue
+                seen_names.add(ad_name)
+                batch_ad_ids = ad_name_to_ad_ids[ad_name]
+                existing = [str(x) for x in (rec.get("ad_ids") or [])]
+                existing_set = set(existing)
+                missing = [aid for aid in batch_ad_ids if aid not in existing_set]
+                if missing:
+                    sb.table("ad_transcriptions").update(
+                        {"ad_ids": existing + missing, "updated_at": _now_iso()}
+                    ).eq("id", transcription_id).eq("user_id", user_id).execute()
+                tid = str(transcription_id)
+                pending = [
+                    aid for aid in batch_ad_ids
+                    if not _ad_already_linked_to_transcription(existing_ads_map, aid, tid)
+                ]
+                for j in range(0, len(pending), 200):
+                    chunk = pending[j : j + 200]
+                    sb.table("ads").update(
+                        {"transcription_id": tid, "updated_at": _now_iso()}
+                    ).eq("user_id", user_id).in_("ad_id", chunk).or_(
+                        f"transcription_id.is.null,transcription_id.neq.{tid}"
+                    ).execute()
         logger.debug(f"[UPSERT_ADS] Sync transcription links para {len(ad_name_to_ad_ids)} ad_names")
     except Exception as e:
         logger.warning(f"[UPSERT_ADS] Erro em _sync_ads_transcription_links: {e}")
         raise
-
 
 def _sync_transcription_links_after_upsert(
     user_jwt: Optional[str],

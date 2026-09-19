@@ -82,6 +82,129 @@ Sabotagens provadas em 2026-09-03 (o teste TEM de falhar com cada uma):
   (a função da 128 nem roda: `EXCEPT` com número de colunas diferente da `derive_row` nova);
 - `fetch_manager_performance_base_v140` com `max(v.value::bigint)` em vez de `sum(...)` no `custom_by_group` → falha em D1.
 
+## Migration 157 (detalhe de entidade linear)
+
+```bash
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/157_detalhe_linear.test.sql
+# → "157 OK — 515 telas idênticas à v155 + escala linear" (~2 min; exige 154, 155 e 157 no lab)
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -v alvo=fetch_entity_performance_v155 -f supabase/tests/157_detalhe_linear.test.sql
+# → TEM de falhar em B1 (a v155 é N²; ~2 min a mais)
+```
+
+Sabotagens provadas em 2026-09-15 (cada uma aplicada como `CREATE OR REPLACE` da v157 no lab):
+- alvo v155 → falha em B1 (razão 1600/200 = 137,7; a v157 deu 9,7 e 12,3);
+- `pack_ids` dos totais também no modo `entity` → falha em A;
+- nomes do representante só de `ad_metrics` (sem o inventário) → falha em A;
+- dia sem o histograma de leads → falha em A;
+- `days` sem o filtro da janela de série → falha em A;
+- histogramas da planilha fora da dobra final → falha em A.
+
+A primeira calibração da escala (300 × 1.200 anúncios, 3 dias, razão < 8) **passava com a v155**
+(razão 6,6): nesse tamanho a parte quadrática ainda não domina. Teste de escala só vale num
+tamanho em que a versão ruim já é visivelmente ruim — e com folga larga, porque a máquina do lab
+varia ±40% entre rodadas.
+
+## Migration 160 — série de dias sob demanda
+
+```bash
+export PATH="/c/Program Files/PostgreSQL/17/bin:$PATH"
+export PGPASSWORD='lab_hookify_2026'; export PGHOST=127.0.0.1; export PGUSER=hookify_lab
+
+# o teste novo
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/160_serie_sob_demanda.test.sql
+
+# não-regressão: o diferencial da 157 rodado contra a v158
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -v alvo=fetch_entity_performance_v158 \
+     -f supabase/tests/157_detalhe_linear.test.sql
+```
+
+A v158 é a v157 com `p_series_days = 0` significando NENHUM dia (na v157 o zero caía
+junto do NULL e pedia o período inteiro). As 515 combinações da 157 continuam idênticas
+à v155 — a mudança só cria significado para um valor que ninguém usava.
+
+Sabotagens provadas (15/09): rodar com `alvo=...v157` (A1 falha, 3 dias em vez de 0);
+`v_date_stop` em vez de `v_date_stop + 1` (A1 falha, sobra 1 dia); fazer a CTE `totals`
+respeitar `v_series_start` — o jeito errado de zerar dias — (A1b falha com `<NULL>`: sem
+total, o `having` descarta o grupo e ele SOME da resposta).
+
+**Armadilha de medição:** não estime "o custo de um dia" com `p_series_days = 1` quando o
+período termina hoje. A janela vira `[date_stop, date_stop]`, não há linha do dia corrente,
+e a chamada devolve ZERO dia — o mesmo tamanho de "sem série". Confira a contagem de dias
+na saída, não só os bytes. Isso produziu um ganho inventado de 44% antes de a medição com
+a função real mostrar 35%.
+
+## Migration 161 — Manager em colunas, todas as linhas
+
+```bash
+export PATH="/c/Program Files/PostgreSQL/17/bin:$PATH"
+export PGPASSWORD='lab_hookify_2026'; export PGHOST=127.0.0.1; export PGUSER=hookify_lab
+export PGCLIENTENCODING=UTF8
+
+# ramos que os dados reais não exercitam (status vazio, miniatura já do Storage,
+# caminho com acento, conjunto, renome, 10.050 linhas sem corte)
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/161_manager_em_colunas.test.sql
+
+# diferencial: resposta HTTP antiga (v155 + core_v2 + hidratação Python) contra a
+# nova convertida em linhas — 591 cenários, ~25 min no laboratório
+PSQL="C:/Program Files/PostgreSQL/17/bin/psql.exe" py backend/scripts/diff_manager_v161.py --jobs 3
+```
+
+Resultado em 16/09: **591 cenários, 344.605 linhas, zero divergências** (inclusive a
+ordem das linhas, que a v161 calcula sobre `grp` e entrega em `row_order`).
+
+**O diferencial sozinho não bastava — provado por sabotagem.** `status_resolved` forçado
+a verdadeiro passou ileso por ele, porque nenhum anúncio do laboratório tem status vazio;
+idem renome (nenhum dos 58.499 anúncios de produção foi renomeado). Daí o teste SQL.
+
+Sabotagens provadas (16/09):
+- no diferencial: tags/transcrição trocadas, miniatura sem Storage, `budget_mode` do
+  próprio conjunto, filtro de campanha pelo conjunto — todas acusadas;
+- no teste SQL: `status_resolved` sempre verdadeiro e sem tirar espaços (C2), caminho sem
+  codificar (C3), sem o ramo "já é do Storage" (C4), corte de 10 mil de volta (C1),
+  motivo da pausa invertido (C6), orçamento em aba de anúncio (C7), sem plano B de
+  `ad_metrics` (C6), e voltar a ler o nome do DIA antes do atual (C8);
+- nos leitores (Python e TypeScript): ignorar `row_order` derruba a paridade com o fixture.
+
+Duas armadilhas desta rodada:
+1. **Sabotagem que não passa pela linha alterada não prova nada.** "Preferir o nome do
+   dia" não mudou o resultado enquanto `ad_metrics` só era lida SEM linha em `ads`; a
+   regressão real era voltar a ler sempre. Sabote o comportamento antigo, não um
+   detalhe do novo.
+2. **Um script de sabotagem que falha antes de gravar deixa o arquivo da sabotagem
+   ANTERIOR no lugar** — e o psql aplica aquele. Apague o arquivo antes de gerar.
+
+## Migration 162 — Manager em pedaços (memória)
+
+```bash
+# mesmo cenário sintético da 161, sobre os pedaços, + forma da 162 e equivalência à v161
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/162_manager_em_pedacos.test.sql
+
+# diferencial v161 x v162 (linhas montadas pelo leitor), com e sem prefixo de miniatura
+PSQL="C:/Program Files/PostgreSQL/17/bin/psql.exe" py backend/scripts/diff_manager_v162.py --jobs 3
+```
+
+Resultado em 16/09: **1.182 execuções (591 cenários × com/sem prefixo), 689.210 linhas,
+zero divergências**; respostas somadas 955 → 730 MB.
+
+**Memória se mede no laboratório** (o disco não interfere): pico de memória privada do
+processo do banco — `pg_backend_pid()` num arquivo e, no fim, `Get-Process -Id <pid>` →
+`PeakPagedMemorySize64` (controle: uma varredura com resposta pequena fica em ~5 MB).
+Para ver ONDE está a memória: `pg_log_backend_memory_contexts(pid)` de outra sessão durante
+a consulta e ler o log do laboratório (`C:/Program Files/PostgreSQL/17/data/log`).
+
+Sabotagens provadas (16/09):
+- razão de volta a `numeric`: o teste SQL acusa (C9); o diferencial NÃO, e está certo —
+  o número lido pelo navegador é o mesmo; o que muda são os bytes;
+- sem `row_order` nos metadados, campo extra na saída, `thumb_storage_path` com prefixo,
+  `ctr` trocado por `website_ctr`: teste SQL e diferencial acusam (o caminho com prefixo
+  faz o leitor falhar alto: lista nula com linhas);
+- nos leitores (Python e TypeScript): aceitar dois pedaços de metadados derruba
+  "pedaços malformados falham alto".
+
+Armadilha: uma verificação "razão sem as 20 casas do numeric" por quantidade de casas
+decimais dá falso positivo — float8 pequeno (0,00012…) tem 20+ casas. A assinatura
+inequívoca do numeric é zero no fim depois do ponto, que o float8 nunca imprime.
+
 ## Numeracao de migration
 
 O proximo numero e o maior de TODOS os branches, nao so do atual (`CLAUDE.md`, secao
@@ -126,16 +249,17 @@ Paridade com producao: compare `has_function_privilege` par a par (148 pares em
 
 ```bash
 # 149 — aplicar como postgres (e como o psql de producao roda), depois o teste
-(echo "SET ROLE postgres;"; cat supabase/migrations/147_execute_de_funcoes_deixa_de_ser_public.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
-psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/147_execute_nao_e_public.test.sql   # OK: 14 assercoes
-# sabotagens: rodar ANTES da 149 (falha A0); aplicar 147_rollback.sql (falha A0)
+(echo "SET ROLE postgres;"; cat supabase/migrations/149_execute_de_funcoes_deixa_de_ser_public.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/149_execute_nao_e_public.test.sql   # OK: 14 assercoes
+# sabotagens: rodar ANTES da 149 (falha A0); aplicar 149_rollback.sql (falha A0)
 
 # 150 — aplicar, dar senha de lab ao papel, abrir um escopo e testar COMO chat_readonly
-(echo "SET ROLE postgres;"; cat supabase/migrations/148_chat_schema.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
+(echo "SET ROLE postgres;"; cat supabase/migrations/150_chat_schema.sql) | psql -d hookify_lab -X -v ON_ERROR_STOP=1
 psql -d hookify_lab -c "alter role chat_readonly password 'lab_chat'"
-TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope('[{\"pack_id\":\"<pack>\",\"owner_id\":\"<dono>\"}]', <conv_key_id>, <mql_cut>, '<ini>', '<fim>', 900)")
-PGPASSWORD=lab_chat psql -U chat_readonly -d hookify_lab -X -v ON_ERROR_STOP=1 -v token="$TOKEN" -f supabase/tests/148_sandbox.test.sql   # OK: 25 checagens
-python supabase/tests/148_diferencial.py    # OK — zero divergencias (pack proprio + compartilhado)
+TOKEN=$(psql -d hookify_lab -At -c "select public.chat_open_scope('<ator>'::uuid, array['<pack>']::uuid[], '<evento>', 900)->>'token'")
+PGPASSWORD=lab_chat psql -U chat_readonly -d hookify_lab -X -v ON_ERROR_STOP=1 -v token="$TOKEN" -f supabase/tests/150_sandbox.test.sql   # OK: 27 checagens
+python supabase/tests/150_diferencial.py           # views x RPC do Manager — zero divergencias
+python supabase/tests/150_criterio_diferencial.py  # criterio do usuario x avaliador da tela (tsx)
 # sabotagens do sandbox: rodar como hookify_lab (S1); grant select on ad_metrics (S1); grant service_role (S5)
 # sabotagem do diferencial: chat.scope() devolvendo conv_key_id+1 -> centenas de divergencias
 ```

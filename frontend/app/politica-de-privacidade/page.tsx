@@ -5,7 +5,7 @@ export const metadata = {
 
 export default function PrivacyPolicyPage() {
   return (
-    <div className="min-h-screen bg-background text-text">
+    <div className="min-h-screen bg-background text-foreground">
       <main className="container mx-auto px-4 md:px-6 lg:px-8 py-12">
         <div className="mx-auto max-w-3xl space-y-10">
           <header className="space-y-3">
@@ -76,7 +76,7 @@ export default function PrivacyPolicyPage() {
                 identificadores e referências de mídia como vídeo/imagem quando aplicável)
               </li>
             </ul>
-            <blockquote className="border-l-2 border-muted-foreground-30 pl-4 text-sm italic text-muted-foreground">
+            <blockquote className="border-l-2 border-border pl-4 text-sm italic text-muted-foreground">
               Nós processamos esses dados <strong>somente</strong> para fornecer as análises e
               relatórios do Hookify ao próprio usuário.
             </blockquote>

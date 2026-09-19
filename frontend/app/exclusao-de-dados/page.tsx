@@ -5,7 +5,7 @@ export const metadata = {
 
 export default function DataDeletionPage() {
   return (
-    <div className="min-h-screen bg-background text-text">
+    <div className="min-h-screen bg-background text-foreground">
       <main className="container mx-auto px-4 md:px-6 lg:px-8 py-12">
         <div className="mx-auto max-w-3xl space-y-10">
           <header className="space-y-3">
@@ -53,7 +53,7 @@ export default function DataDeletionPage() {
               <ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground">
                 <li>
                   <strong className="text-foreground">Assunto:</strong>{" "}
-                  <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
+                  <code className="rounded-sm bg-surface-2 px-1.5 py-0.5 text-xs">
                     Exclusão de Dados - Hookify
                   </code>
                 </li>
@@ -62,7 +62,7 @@ export default function DataDeletionPage() {
                   <strong>e-mail</strong> utilizado para acessar o Hookify.
                 </li>
               </ul>
-              <blockquote className="border-l-2 border-muted-foreground-30 pl-4 text-sm italic text-muted-foreground">
+              <blockquote className="border-l-2 border-border pl-4 text-sm italic text-muted-foreground">
                 Se você tiver mais de uma conta, envie um e-mail para cada uma (ou liste todos os
                 e-mails no mesmo pedido).
               </blockquote>
@@ -159,7 +159,7 @@ export default function DataDeletionPage() {
                 solicitante.
               </li>
             </ul>
-            <blockquote className="border-l-2 border-muted-foreground-30 pl-4 text-sm italic text-muted-foreground">
+            <blockquote className="border-l-2 border-border pl-4 text-sm italic text-muted-foreground">
               Podemos manter apenas informações estritamente necessárias para cumprir obrigações
               legais, quando aplicável.
             </blockquote>

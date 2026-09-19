@@ -8,8 +8,42 @@ import { PackFilter } from "@/components/common/PackFilter"
 import { deselectVisible, selectVisibleRespectingConflicts } from "@/components/common/filterListBulk"
 import { showInfo } from "@/lib/utils/toast"
 import { usePackConflicts } from "@/lib/hooks/usePackConflicts"
+import { useAvailableConversionTypes } from "@/lib/hooks/useAvailableConversionTypes"
 import { ActionTypeFilter } from "@/components/common/ActionTypeFilter"
 import { DateRangeFilter } from "@/components/common/DateRangeFilter"
+
+/**
+ * Rotas que renderizam o app autenticado mas não consomem nenhum dos filtros globais.
+ * Mostrar os seletores ali é ruído: o usuário mexe e não acontece nada na tela.
+ * (Onboarding já é excluído antes, no próprio Topbar.)
+ */
+const ROUTES_WITHOUT_FILTERS = new Set([
+  "/packs",
+  "/upload",
+  "/admin",
+  "/docs",
+  "/meta-usage",
+  "/suporte",
+  "/planos",
+])
+
+/**
+ * Porteiro: decide SE os filtros existem nesta rota, e nada mais.
+ *
+ * Separado dos controles de propósito. Um componente que devolve `null` continua
+ * montado, e seus hooks continuam rodando — então, enquanto isto era um early return
+ * lá embaixo, as rotas sem filtro ainda pagavam o fetch do grafo de conflito
+ * (`usePackConflicts`) e ainda reconciliavam `actionType` no store, sem nada na tela
+ * para justificar. Com o porteiro separado, nenhum hook roda onde não há o que mostrar.
+ */
+export function TopbarFilters() {
+  const { isAuthenticated } = useClientAuth()
+  const pathname = usePathname()
+
+  if (!isAuthenticated || ROUTES_WITHOUT_FILTERS.has(pathname)) return null
+
+  return <TopbarFilterControls />
+}
 
 /**
  * Global filter selectors rendered in the Topbar center section.
@@ -19,12 +53,7 @@ import { DateRangeFilter } from "@/components/common/DateRangeFilter"
  * Pack selection is committed to the store only when the popover closes,
  * avoiding API requests while the user is still browsing the list.
  */
-export function TopbarFilters() {
-  const { isAuthenticated } = useClientAuth()
-  const pathname = usePathname()
-  const isPacksPage = pathname === "/packs"
-  const isUploadPage = pathname === "/upload"
-  const isAdminPage = pathname === "/admin"
+function TopbarFilterControls() {
   const {
     packs,
     packsClient,
@@ -41,6 +70,16 @@ export function TopbarFilters() {
     calculateDateRangeFromPacks,
   } = useFilters()
 
+  // A lista de eventos de conversão é a única fonte deste topbar que NÃO se sustenta
+  // sozinha: ela é a união dos `conversion_types` dos packs selecionados, é transitória
+  // no store (zerada em toda rehidratação) e não vem de fetch. Enquanto cada página
+  // tinha o dever de chamar isto, quem esquecia deixava este seletor em skeleton eterno
+  // — sem erro, sem request falhando, indistinguível de "ainda carregando" (foi o que
+  // aconteceu no /boards). O elemento mora aqui, então a garantia do dado mora aqui.
+  // As páginas seguem chamando o hook por conta própria quando precisam do retorno
+  // (`packsReady`, a lista) — `setActionTypeOptions` deduplica, então não custa render.
+  useAvailableConversionTypes()
+
   // ── Pending pack selection ─────────────────────────────────────────────────
   // pendingPackIds mirrors the visual state of the popover immediately.
   // The store is only updated when the popover closes (onClose).
@@ -50,13 +89,18 @@ export function TopbarFilters() {
   const packsRef = useRef(packs)
 
   // Camada 1 do bloqueio de conflito: grafo de conflito (qualquer dono, desde a 145) p/ desabilitar na selecao.
-  const { conflictMap } = usePackConflicts()
+  // `isUnavailable` = a busca do grafo falhou. Como o bloqueio e a UNICA protecao
+  // (a 145 tirou o dedup do read-path de proposito), sem grafo o app fecha a porta:
+  // so um pack por vez. Ver usePackConflicts.
+  const { conflictMap, isUnavailable: conflictUnknown } = usePackConflicts()
   const conflictMapRef = useRef(conflictMap)
+  const conflictUnknownRef = useRef(conflictUnknown)
   const isDirtyRef = useRef(false) // tracks whether pending differs from committed
 
   useEffect(() => { packPreferencesRef.current = packPreferences }, [packPreferences])
   useEffect(() => { packsRef.current = packs }, [packs])
   useEffect(() => { conflictMapRef.current = conflictMap }, [conflictMap])
+  useEffect(() => { conflictUnknownRef.current = conflictUnknown }, [conflictUnknown])
 
   // Sync pending state when the store changes externally (initial load, syncPacksOnLoad)
   // Only sync when the popover is closed (isDirty=false means no pending local edits)
@@ -88,7 +132,18 @@ export function TopbarFilters() {
   // visual do popover não pega esse caso — ver selectVisibleRespectingConflicts). Avisamos
   // no toast: pular calado se lê como bug.
   const handleSelectAllPacks = useCallback((visibleIds: string[]) => {
-    const { next, skipped } = selectVisibleRespectingConflicts(pendingPackIdsRef.current, visibleIds, conflictMapRef.current)
+    // FALHA FECHADA: "selecionar todos" e a porta larga — ela nao passa pelo veto
+    // visual de item nenhum. Sem grafo, marcar todos e exatamente o estado que o
+    // bloqueio existe para impedir, so que de uma vez.
+    //
+    // Recuso o clique INTEIRO em vez de deixar passar o primeiro (que e o que a
+    // regra pura permitiria, e ela segue valendo como rede): "selecionar todos"
+    // que marca um pack arbitrario da lista se le como bug, nao como protecao.
+    if (conflictUnknownRef.current) {
+      showInfo("Não foi possível verificar conflito entre packs agora. Selecione um pack por vez — somar packs que compartilham anúncios daria totais errados.")
+      return
+    }
+    const { next, skipped } = selectVisibleRespectingConflicts(pendingPackIdsRef.current, visibleIds, conflictMapRef.current, { graphUnavailable: conflictUnknownRef.current })
     pendingPackIdsRef.current = next
     isDirtyRef.current = true
     setPendingPackIds(new Set(next))
@@ -123,13 +178,12 @@ export function TopbarFilters() {
     setPackPreferences(newPrefs)
   }, [setPackPreferences])
 
-  if (!isAuthenticated || isPacksPage || isUploadPage || isAdminPage) return null
-
   return (
     <div className="hidden md:flex items-center gap-2">
       <PackFilter
         packs={packs}
         conflictMap={conflictMap}
+        conflictUnknown={conflictUnknown}
         selectedPackIds={pendingPackIds}
         onTogglePack={handleTogglePack}
         onSelectAll={handleSelectAllPacks}

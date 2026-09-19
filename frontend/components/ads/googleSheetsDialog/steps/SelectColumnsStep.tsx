@@ -141,8 +141,8 @@ function SamplePreviewTable({ duplicates, columnsWithIndices, sampleRows }: Samp
   const maxPreviewRows = 5;
 
   return (
-    <div className="rounded-md border border-border bg-muted-30 overflow-hidden">
-      <p className="text-xs font-medium px-3 py-2 text-muted-foreground bg-muted-50">
+    <div className="rounded-md border border-border bg-background overflow-hidden">
+      <p className="text-xs font-medium px-3 py-2 text-muted-foreground border-b border-border">
         Amostra das colunas duplicadas (até {maxPreviewRows} linhas) — use para identificar qual coluna escolher
       </p>
       <div className="overflow-x-auto max-h-48 overflow-y-auto">
@@ -150,7 +150,7 @@ function SamplePreviewTable({ duplicates, columnsWithIndices, sampleRows }: Samp
           <thead>
             <tr>
               {duplicateColumns.map(({ label }) => (
-                <th key={label} className="text-left px-3 py-2 font-medium border-b border-border bg-background-80 sticky top-0">
+                <th key={label} className="text-left px-3 py-2 font-medium border-b border-border bg-background sticky top-0">
                   {label}
                 </th>
               ))}
@@ -158,7 +158,7 @@ function SamplePreviewTable({ duplicates, columnsWithIndices, sampleRows }: Samp
           </thead>
           <tbody>
             {sampleRows.slice(0, maxPreviewRows).map((row, rowIdx) => (
-              <tr key={rowIdx} className="border-b border-border-50 hover:bg-muted-20">
+              <tr key={rowIdx} className="border-b border-border hover:bg-muted">
                 {duplicateColumns.map(({ index }) => (
                   <td key={`${rowIdx}-${index}`} className="px-3 py-1.5 text-muted-foreground">
                     {row[index] ?? "—"}
@@ -307,7 +307,7 @@ function ExtraColumnRow({
         </div>
       )}
       {(problem || hint) && (
-        <p className={`text-2xs ${problem ? "text-warning" : "text-muted-foreground"}`}>{problem ?? hint}</p>
+        <p className={`text-xs ${problem ? "text-warning" : "text-muted-foreground"}`}>{problem ?? hint}</p>
       )}
     </div>
   );
@@ -366,7 +366,7 @@ export function SelectColumnsStep({
       <h3 className="font-semibold text-lg flex items-center gap-2">Selecionar colunas</h3>
 
       {hasDuplicates && (
-        <Alert variant="default" className="border-warning-50 bg-warning-5">
+        <Alert variant="default" className="border-warning-50 bg-warning-10">
           <IconAlertTriangle className="h-4 w-4" />
           <AlertDescription>
             Esta planilha possui colunas com nomes duplicados. Selecione a coluna correta em cada campo (ex: &quot;Leadscore (coluna B)&quot;).
@@ -407,7 +407,7 @@ export function SelectColumnsStep({
                 onChange={(e) => onMqlLeadscoreMinChange(e.target.value)}
                 placeholder="ex: 80"
               />
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Leads com leadscore maior ou igual contam como MQL. Sem este valor não há como
                 calcular MQL nem CPMQL — a escala é a desta planilha.
               </p>
@@ -446,7 +446,7 @@ export function SelectColumnsStep({
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-0.5">
                 <h4 className="text-sm font-medium">Colunas adicionais (opcional)</h4>
-                <p className="text-2xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Outras colunas da mesma linha do lead: idade, renda, uma pergunta fechada, ou um segundo leadscore. Número rende média;
                   categoria rende a distribuição das respostas; leadscore rende MQLs, % MQL e CPMQL com corte próprio. Texto livre não entra.
                 </p>

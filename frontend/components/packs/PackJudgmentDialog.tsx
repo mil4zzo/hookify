@@ -121,9 +121,9 @@ export function PackJudgmentDialog({ pack, open, onOpenChange }: PackJudgmentDia
     <AppDialog isOpen={open} onClose={() => onOpenChange(false)} size="lg" title="Configuração do pack">
       <div className="space-y-6">
         <header className="space-y-1">
-          <h2 className="text-lg font-semibold text-text">Configuração do pack</h2>
+          <h2 className="text-lg font-semibold text-foreground">Configuração do pack</h2>
           <p className="text-sm text-muted-foreground">
-            Define como o pack <span className="font-medium text-text">{pack.name}</span> julga os
+            Define como o pack <span className="font-medium text-foreground">{pack.name}</span> julga os
             anúncios. Estes critérios pertencem ao pack e acompanham quem tiver acesso a ele.
           </p>
         </header>
@@ -132,8 +132,8 @@ export function PackJudgmentDialog({ pack, open, onOpenChange }: PackJudgmentDia
           {/* ── Leadscore mínimo para MQL ── */}
           <section className="space-y-2">
             <div>
-              <p className="text-sm font-medium text-text">Leadscore mínimo para MQL</p>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-sm font-medium text-foreground">Leadscore mínimo para MQL</p>
+              <p className="text-xs text-muted-foreground">
                 Leads com leadscore maior ou igual a este valor contam como MQL. A escala vem da
                 planilha integrada.
               </p>
@@ -152,14 +152,14 @@ export function PackJudgmentDialog({ pack, open, onOpenChange }: PackJudgmentDia
                   disabled={isSaving}
                 />
                 {parsedMql === null ? (
-                  <p className="flex items-start gap-2 text-2xs text-warning">
+                  <p className="flex items-start gap-2 text-xs text-warning">
                     <IconAlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
                     Sem corte definido, MQL e CPMQL ficam indisponíveis nas telas deste pack.
                   </p>
                 ) : null}
               </>
             ) : (
-              <p className="flex items-start gap-2 text-2xs text-muted-foreground">
+              <p className="flex items-start gap-2 text-xs text-muted-foreground">
                 <IconInfoCircle className="mt-0.5 h-3 w-3 shrink-0" />
                 Este pack não tem planilha integrada, então não há leadscore para qualificar.
               </p>
@@ -169,14 +169,14 @@ export function PackJudgmentDialog({ pack, open, onOpenChange }: PackJudgmentDia
           {/* ── CPR alvo por evento ── */}
           <section className="space-y-2">
             <div>
-              <p className="text-sm font-medium text-text">CPR alvo por evento</p>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-sm font-medium text-foreground">CPR alvo por evento</p>
+              <p className="text-xs text-muted-foreground">
                 Opcional. Usado pelo plano de ação para comparar o custo real com a sua meta.
               </p>
             </div>
 
             {conversionTypes.length === 0 ? (
-              <p className="flex items-start gap-2 text-2xs text-muted-foreground">
+              <p className="flex items-start gap-2 text-xs text-muted-foreground">
                 <IconInfoCircle className="mt-0.5 h-3 w-3 shrink-0" />
                 Este pack ainda não tem eventos de conversão registrados. Atualize o pack para
                 que os eventos apareçam aqui.

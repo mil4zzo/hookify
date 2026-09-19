@@ -15,10 +15,12 @@ const sparklineGradientMap: Record<MetricQualityTone, string> = {
   attention: "bg-gradient-to-b from-attention-50 to-attention-20",
   success: "bg-gradient-to-b from-success-50 to-success-20",
   primary: "bg-gradient-to-b from-primary-50 to-primary-20",
-  brand: "bg-gradient-to-b from-brand-50 to-brand-20",
-  muted: "bg-gradient-to-b from-muted-50 to-muted-20",
+  brand: "bg-gradient-to-b from-primary-50 to-primary-20",
+  // Neutro sai da escada (borda -> nivel 2), nao da escala: from-muted-50 misturava o
+  // nivel 1 com a pagina e a barra sumia sobre a linha da tabela nos dois temas.
+  muted: "bg-gradient-to-b from-border to-surface-2",
   accent: "bg-gradient-to-b from-ring-50 to-ring-20",
-  "muted-foreground": "bg-gradient-to-b from-muted-50 to-muted-20",
+  "muted-foreground": "bg-gradient-to-b from-border to-surface-2",
 };
 
 const sparklineBorderMap: Record<MetricQualityTone, string> = {
@@ -27,8 +29,8 @@ const sparklineBorderMap: Record<MetricQualityTone, string> = {
   attention: "border-t-attention",
   success: "border-t-success",
   primary: "border-t-primary",
-  brand: "border-t-brand",
-  muted: "border-t-muted",
+  brand: "border-t-primary",
+  muted: "border-t-border",
   accent: "border-t-ring",
   "muted-foreground": "border-t-muted-foreground",
 };
@@ -39,7 +41,7 @@ const sparklineTextMap: Record<MetricQualityTone, string> = {
   attention: "text-attention-70",
   success: "text-success-70",
   primary: "text-primary-70",
-  brand: "text-brand-70",
+  brand: "text-primary-70",
   muted: "text-muted-foreground",
   accent: "text-accent-foreground",
   "muted-foreground": "text-muted-foreground",
@@ -51,21 +53,23 @@ const metricValueTextMap: Record<MetricQualityTone, string> = {
   attention: "text-attention",
   success: "text-success",
   primary: "text-primary",
-  brand: "text-brand",
+  brand: "text-primary",
   muted: "text-muted-foreground",
   accent: "text-accent-foreground",
   "muted-foreground": "text-muted-foreground",
 };
 
+// Borda a 30%: desde que a tinta virou alpha real, um contorno a 10% fica invisivel
+// e os cartoes vizinhos se fundem (visto no painel do compartilhamento e no modal do anuncio).
 const cardSurfaceMap: Record<MetricQualityTone, string> = {
-  destructive: "border-destructive-10 bg-destructive-5 shadow-elevation-raised",
-  warning: "border-warning-10 bg-warning-5 shadow-elevation-raised",
-  attention: "border-attention-10 bg-attention-5 shadow-elevation-raised",
-  success: "border-success-10 bg-success-5 shadow-elevation-raised",
-  primary: "border-primary-10 bg-primary-5 shadow-elevation-raised",
-  brand: "border-brand-10 bg-brand-5 shadow-elevation-raised",
+  destructive: "border-destructive-30 bg-destructive-10 shadow-elevation-raised",
+  warning: "border-warning-30 bg-warning-10 shadow-elevation-raised",
+  attention: "border-attention-30 bg-attention-10 shadow-elevation-raised",
+  success: "border-success-30 bg-success-10 shadow-elevation-raised",
+  primary: "border-primary-30 bg-primary-10 shadow-elevation-raised",
+  brand: "border-primary-30 bg-primary-10 shadow-elevation-raised",
   muted: "border-border bg-background shadow-none",
-  accent: "border-ring-10 bg-ring-5 shadow-elevation-raised",
+  accent: "border-ring-30 bg-ring-10 shadow-elevation-raised",
   "muted-foreground": "border-border bg-background shadow-none",
 };
 

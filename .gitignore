@@ -157,7 +157,7 @@ backend/cython_debug/
 # ===========================================
 
 # Dependencies
-frontend/node_modules/
+node_modules/
 frontend/npm-debug.log*
 frontend/yarn-debug.log*
 frontend/yarn-error.log*
@@ -425,3 +425,6 @@ AUX
 !tailwind.config.ts
 !postcss.config.js
 !components.json
+# Fixtures de teste versionados (dados sintéticos ou anonimizados — nunca dado de cliente)
+!**/__tests__/fixtures/*.json
+certificates

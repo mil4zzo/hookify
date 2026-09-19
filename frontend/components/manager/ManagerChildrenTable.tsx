@@ -8,6 +8,7 @@ import { StatePanel } from "@/components/common/States";
 import { SearchInputWithClear } from "@/components/common/SearchInputWithClear";
 import { ThumbnailImage } from "@/components/common/ThumbnailImage";
 import { Checkbox } from "@/components/ui/checkbox";
+import { cn } from "@/lib/utils/cn";
 import { BulkActionsBar } from "@/components/common/BulkActionsBar";
 import { buildManagerBulkActions } from "@/components/manager/managerBulkActions";
 import { useMultiSelect } from "@/lib/hooks/useMultiSelect";
@@ -144,6 +145,10 @@ interface ManagerChildrenTableProps {
   packIds?: string[];
 }
 
+/** Identificacao congelada: selecao, status e nome ficam parados enquanto as metricas passam. */
+const PINNED_CELL = "sticky z-10";
+
+
 export function ManagerChildrenTable({
   childrenData,
   isLoading = false,
@@ -170,6 +175,13 @@ export function ManagerChildrenTable({
     direction: "desc",
   });
   const [searchTerm, setSearchTerm] = useState("");
+
+  // Sombra da identificacao congelada: so aparece quando ha coluna escondida atras dela.
+  const [isScrolledX, setIsScrolledX] = useState(false);
+  const handleTableScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const scrolled = event.currentTarget.scrollLeft > 2;
+    setIsScrolledX((previous) => (previous === scrolled ? previous : scrolled));
+  };
 
   const bulk = useBulkEntityStatusControl(config.bulkEntityType, packIds);
 
@@ -212,22 +224,14 @@ export function ManagerChildrenTable({
     }
 
     const dataWithCalculations = childrenData.map((child) => {
-      let conversions = child.conversions || {};
-
-      if (Object.keys(conversions).length === 0 && child.series?.conversions) {
-        conversions = {};
-
-        for (const dayConversions of child.series.conversions) {
-          if (dayConversions && typeof dayConversions === "object") {
-            for (const [conversionActionType, value] of Object.entries(dayConversions)) {
-              if (!conversions[conversionActionType]) {
-                conversions[conversionActionType] = 0;
-              }
-              conversions[conversionActionType] += Number(value || 0);
-            }
-          }
-        }
-      }
+      // 160: aqui havia um plano B que somava as conversões dia a dia a partir de
+      // `child.series` quando `child.conversions` vinha vazio. Nenhuma das três
+      // rotas que alimentam esta tabela manda série: a de campanha nunca mandou
+      // (`include_series=False`), e as de ad_name e adset_id pararam na 160, porque
+      // montar a mini-série por anúncio custava 35% do que saía do banco para uma
+      // tela que não a desenha. Era código morto — somava a partir de `undefined`.
+      // As conversões desta linha vêm dos totais do período, que é a fonte certa.
+      const conversions = child.conversions || {};
       return {
         ...buildManagerComputedRow(
           {
@@ -333,7 +337,7 @@ export function ManagerChildrenTable({
     return formatManagerChildMetricValue(columnId as ManagerMetricKey, child, { currencyFormatter: formatCurrency });
   };
 
-  const metricColumnClass = "cursor-pointer select-none px-4 py-3 text-center hover:text-brand";
+  const metricColumnClass = "cursor-pointer select-none px-4 py-3 text-center hover:text-primary";
 
   const loadingContent = (
     <StatePanel kind="loading" message={`Carregando ${childrenLabel}...`} framed={false} density="compact" align="left" />
@@ -351,7 +355,7 @@ export function ManagerChildrenTable({
     return asContent ? (
       loadingContent
     ) : (
-      <tr className="bg-border">
+      <tr className="bg-card">
         <td className="p-0" colSpan={colspan}>
           {loadingContent}
         </td>
@@ -363,7 +367,7 @@ export function ManagerChildrenTable({
     return asContent ? (
       errorContent
     ) : (
-      <tr className="bg-border">
+      <tr className="bg-card">
         <td className="p-0" colSpan={colspan}>
           {errorContent}
         </td>
@@ -375,7 +379,7 @@ export function ManagerChildrenTable({
     return asContent ? (
       emptyContent
     ) : (
-      <tr className="bg-border">
+      <tr className="bg-card">
         <td className="p-0" colSpan={colspan}>
           {emptyContent}
         </td>
@@ -442,11 +446,17 @@ export function ManagerChildrenTable({
           </div>
         </div>
       ) : (
-        <div className={asContent ? "min-h-0 flex-1 overflow-auto" : "overflow-x-auto"}>
+        <div className="relative min-h-0 flex-1">
+        {/* Divisoria da identificacao: um elemento so (ver TableContent para o porque). */}
+        <div aria-hidden className="pointer-events-none absolute inset-y-0 left-[5.5rem] z-sticky flex">
+          <div className="w-px bg-border" />
+          <div className={cn("w-3 bg-gradient-to-r from-black/25 to-transparent transition-opacity duration-150", isScrolledX ? "opacity-100" : "opacity-0")} />
+        </div>
+        <div onScroll={handleTableScroll} className={asContent ? "h-full min-h-0 overflow-auto" : "overflow-x-auto"}>
           <table className="w-full border-collapse text-xs">
-            <thead className={asContent ? "sticky top-0 z-sticky" : undefined}>
+            <thead className={asContent ? "sticky top-0 z-sticky shadow-[0_1px_0_0_var(--border)]" : undefined}>
               <tr className="bg-card">
-                <th className="w-10 px-2 py-4 text-center">
+                <th className={cn("w-10 px-2 py-3 text-center", PINNED_CELL, "left-0 bg-card")}>
                   <div className="flex items-center justify-center">
                     <Checkbox
                       checked={allSelected ? true : someSelected ? "indeterminate" : false}
@@ -456,14 +466,14 @@ export function ManagerChildrenTable({
                     />
                   </div>
                 </th>
-                <th className={`w-20 cursor-pointer select-none p-4 text-center hover:text-brand ${sortConfig.column === "status" ? "text-primary" : ""}`} onClick={() => handleSort("status")}>
+                <th className={cn("w-20 cursor-pointer select-none px-3 py-3 text-center text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, "left-10 bg-card", sortConfig.column === "status" && "text-primary")} onClick={() => handleSort("status")}>
                   <div className="flex items-center justify-center gap-1">
                     Status
                     {filteredColumnIds.has("status") && filterIndicator}
                     <IconArrowsSort className="h-3 w-3" />
                   </div>
                 </th>
-                <th className={`cursor-pointer select-none p-4 text-left hover:text-brand ${sortConfig.column === config.nameSortKey ? "text-primary" : ""}`} onClick={() => handleSort(config.nameSortKey)}>
+                <th className={cn("min-w-[15rem] cursor-pointer select-none px-3 py-3 text-left text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, "left-[5.5rem] bg-card", sortConfig.column === config.nameSortKey && "text-primary")} onClick={() => handleSort(config.nameSortKey)}>
                   <div className="flex items-center gap-1">
                     {config.nameHeader}
                     {isNameColumnFiltered && filterIndicator}
@@ -485,10 +495,10 @@ export function ManagerChildrenTable({
               {sortedData.map((child) => (
                 <tr
                   key={config.rowKey(child)}
-                  className={`bg-background border-b border-border hover:bg-muted ${onRowClick ? "cursor-pointer" : ""}`}
+                  className={`bg-background border-b border-surface-3 hover:bg-muted ${onRowClick ? "cursor-pointer" : ""}`}
                   onClick={onRowClick ? () => onRowClick(child as RankingsChildrenItem) : undefined}
                 >
-                  <td className="px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                  <td className={cn("px-2 py-3 text-center", PINNED_CELL, "left-0 bg-inherit")} onClick={(e) => e.stopPropagation()}>
                     {config.selectionId(child) && !isTerminalEntityStatus((child as any)?.effective_status) ? (
                       <div className="flex items-center justify-center">
                         <Checkbox
@@ -501,10 +511,10 @@ export function ManagerChildrenTable({
                       </div>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                  <td className={cn("px-3 py-3 text-center", PINNED_CELL, "left-10 bg-inherit")} onClick={(e) => e.stopPropagation()}>
                     <StatusCell original={child} currentTab={config.statusTab} packIds={packIds} />
                   </td>
-                  <td className="px-4 py-3 text-left">
+                  <td className={cn("px-3 py-3 text-left", PINNED_CELL, "left-[5.5rem] bg-inherit")}>
                     {config.richNameCell ? (
                       <div className="flex items-center gap-2">
                         <ThumbnailImage src={getAdThumbnail(child)} alt="thumb" size="sm" />
@@ -530,6 +540,7 @@ export function ManagerChildrenTable({
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
 

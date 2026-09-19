@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { IconLoader2, IconMail, IconTrash, IconUsers } from "@tabler/icons-react";
+import { IconLoader2, IconTrash, IconUsers } from "@tabler/icons-react";
 
 import { AppDialog } from "@/components/common/AppDialog";
 import { Button } from "@/components/ui/button";
+import { InlineNotice } from "@/components/common/States";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api/endpoints";
@@ -23,6 +24,31 @@ interface ShareRow {
   display_name: string | null;
   role: "editor" | "viewer";
   created_at: string;
+}
+
+/**
+ * Avatar de iniciais + nome + detalhe. Uma lista de pessoas só com o nome lia chapada;
+ * o círculo e a segunda linha dão o ritmo que o olho usa para percorrer a lista.
+ * Neutro de propósito: um círculo de cor sólida por membro pesaria mais que o conteúdo.
+ */
+function MemberIdentity({ name, fallback, since }: { name: string | null; fallback: string; since?: string }) {
+  const label = name?.trim() || fallback;
+  const words = label.split(/\s+/).filter(Boolean);
+  const initials = (words.length > 1 ? `${words[0][0]}${words[words.length - 1][0]}` : label.slice(0, 2)).toUpperCase();
+  const sinceDate = since ? new Date(since) : null;
+  const sinceLabel = sinceDate && !Number.isNaN(sinceDate.getTime()) ? sinceDate.toLocaleDateString("pt-BR") : null;
+
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <span aria-hidden className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-surface-3 text-xs font-semibold text-foreground">
+        {initials}
+      </span>
+      <div className="min-w-0">
+        <div className="truncate text-sm font-medium text-foreground">{label}</div>
+        {sinceLabel && <div className="text-2xs text-muted-foreground">Acesso desde {sinceLabel}</div>}
+      </div>
+    </div>
+  );
 }
 
 const ROLE_LABEL: Record<"editor" | "viewer", string> = {
@@ -138,21 +164,21 @@ export function PackShareDialog({ pack, open, onOpenChange }: PackShareDialogPro
     <AppDialog isOpen={open} onClose={() => onOpenChange(false)} size="lg" title="Compartilhar pack">
       <div className="space-y-6">
         <header className="space-y-1">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-text">
+          <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
             <IconUsers className="h-5 w-5" />
             Compartilhar «{pack.name}»
           </h2>
           <p className="text-sm text-muted-foreground">
             O convidado vê e analisa este pack ao vivo — sem copiar dados e sem precisar
-            conectar o Facebook. <span className="font-medium text-text">Editor</span> também
-            atualiza e calibra os critérios; <span className="font-medium text-text">Leitura</span> só
+            conectar o Facebook. <span className="font-medium text-foreground">Editor</span> também
+            atualiza e calibra os critérios; <span className="font-medium text-foreground">Leitura</span> só
             consulta.
           </p>
         </header>
 
         {/* ── Convite ── */}
         <section className="space-y-2">
-          <label className="text-sm font-medium text-text">Convidar por e-mail</label>
+          <label className="text-sm font-medium text-foreground">Convidar por e-mail</label>
           <div className="flex gap-2">
             <Input
               type="email"
@@ -172,20 +198,19 @@ export function PackShareDialog({ pack, open, onOpenChange }: PackShareDialogPro
               {isLookingUp ? <IconLoader2 className="h-4 w-4 animate-spin" /> : "Buscar"}
             </Button>
           </div>
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             E-mail exato de quem já tem conta no Hookify.
           </p>
 
           {lookupResult === "not_found" && (
-            <p className="flex items-center gap-2 rounded-md border border-border bg-background p-3 text-xs text-muted-foreground">
-              <IconMail className="h-4 w-4 shrink-0" />
-              Nenhuma conta com este e-mail. A pessoa precisa criar uma conta no Hookify primeiro.
-            </p>
+            <InlineNotice tone="info" title="Nenhuma conta com este e-mail">
+              A pessoa precisa criar uma conta no Hookify primeiro.
+            </InlineNotice>
           )}
 
           {lookupResult && lookupResult !== "not_found" && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-3">
-              <span className="text-sm font-medium text-text">{lookupResult.display_name || email.trim()}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 p-3">
+              <MemberIdentity name={lookupResult.display_name} fallback={email.trim()} />
               <div className="flex items-center gap-2">
                 <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as "editor" | "viewer")}>
                   <SelectTrigger size="sm" className="w-28">
@@ -206,7 +231,7 @@ export function PackShareDialog({ pack, open, onOpenChange }: PackShareDialogPro
 
         {/* ── Membros ── */}
         <section className="space-y-2">
-          <label className="text-sm font-medium text-text">Membros</label>
+          <label className="text-sm font-medium text-foreground">Membros</label>
           {isLoadingShares ? (
             <div className="flex items-center justify-center py-6">
               <IconLoader2 className="h-5 w-5 animate-spin text-muted-foreground" />
@@ -214,10 +239,10 @@ export function PackShareDialog({ pack, open, onOpenChange }: PackShareDialogPro
           ) : shares.length === 0 ? (
             <p className="text-xs text-muted-foreground">Ninguém ainda — só você vê este pack.</p>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-border rounded-md border border-border bg-surface-2">
               {shares.map((share) => (
-                <div key={share.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-3">
-                  <span className="truncate text-sm text-text">{share.display_name || share.grantee_id.slice(0, 8)}</span>
+                <div key={share.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                  <MemberIdentity name={share.display_name} fallback={share.grantee_id.slice(0, 8)} since={share.created_at} />
                   <div className="flex items-center gap-2">
                     <Select
                       value={share.role}

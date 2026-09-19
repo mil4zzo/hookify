@@ -44,7 +44,7 @@ function formatPct2(v: number): string {
 }
 
 // Estilização padronizada das linhas da tabela
-const ROW_BASE_CLASS = "grid grid-cols-7 gap-2 py-2 px-3 rounded items-center border border-border";
+const ROW_BASE_CLASS = "grid grid-cols-7 gap-2 py-2 px-3 rounded-sm items-center border border-border";
 const ROW_MUTED_CLASS = `${ROW_BASE_CLASS} bg-border`;
 const ROW_GREEN_CLASS = `${ROW_BASE_CLASS} bg-success-20`;
 
@@ -189,9 +189,9 @@ export function OpportunityWidget({ rows, averages, actionType, onAdClick, globa
 
   if (rows.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 px-4 rounded-lg border border-dashed border-border bg-muted-30">
+      <div className="flex flex-col items-center justify-center py-12 px-4 rounded-lg border border-dashed border-border bg-background">
         <div className="flex flex-col items-center gap-3 text-center max-w-md">
-          <div className="p-4 rounded-full bg-muted-50">
+          <div className="p-4 rounded-full bg-surface-2">
             <IconMoodEmptyFilled className="h-8 w-8 text-muted-foreground" />
           </div>
           <div className="space-y-1">
@@ -206,7 +206,7 @@ export function OpportunityWidget({ rows, averages, actionType, onAdClick, globa
   return (
     <div className="relative">
       {/* Gradiente lateral esquerdo */}
-      {canScrollLeft && <div className="absolute left-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-r from-background via-background/80 to-transparent" />}
+      {canScrollLeft && <div className="absolute left-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-r from-background via-background-80 to-transparent" />}
 
       {/* Botão anterior */}
       {canScrollLeft && (
@@ -224,7 +224,7 @@ export function OpportunityWidget({ rows, averages, actionType, onAdClick, globa
       </div>
 
       {/* Gradiente lateral direito */}
-      {canScrollRight && <div className="absolute right-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-l from-background via-background/80 to-transparent" />}
+      {canScrollRight && <div className="absolute right-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-l from-background via-background-80 to-transparent" />}
 
       {/* Botão próximo */}
       {canScrollRight && (
@@ -334,7 +334,7 @@ function OpportunityCard({ row, idx, formatCurrency, avgHook, avgHoldRate, avgWe
               ad={r}
               aspectRatio="1:1"
               size={56}
-              className="rounded"
+              className="rounded-sm"
               onPlayClick={(e) => {
                 e.stopPropagation();
                 if (onAdClick) {

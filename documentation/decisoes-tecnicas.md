@@ -1810,6 +1810,8 @@ As páginas **Plano, GOLD e Insights** montavam o request de `/ad-performance` *
 
 **Ainda com guard ≥1 de propósito:** `store.togglePack` (`if (isEnabled && enabledCount <= 1) return`) — usado por `FiltersDropdown`/`AdGrid`, não pelo Topbar. Então o Topbar chega a 0 e esses dois não; sem deadlock (adicionar pack nunca é bloqueado). Consistência total exigiria relaxar esse guard também (follow-up).
 
+**Follow-up encerrado (2026-09-18) — o guard foi REMOVIDO, junto com a função:** ao revisar o topbar descobriu-se que os dois callers citados acima já não existiam. `FiltersDropdown` era código morto (nenhum JSX o renderizava; arquivo apagado) e o `AdGrid` do upload usa um `handleTogglePack` **local**, nunca o do store — a frase "usado por `FiltersDropdown`/`AdGrid`" já estava errada quanto ao `AdGrid`. Sem caller, `store.togglePack` era só uma regra escrita dizendo o oposto do que o app faz (o Topbar commita `packPreferences` direto, via `setPackPreferences`). Removidos a ação do store e sua exposição em `useFilters`. A **Regra para código futuro** abaixo agora vale sem exceção: não existe mais nenhum guard ≥1 pack no código.
+
 **Regra para código futuro:** não reintroduzir guards ≥1 pack; manter o gate de queries em `selectedPackIds.size > 0` — é o que torna 0-packs seguro.
 
 ## Conexão do Facebook falhava com "Network Error" — status 'degraded' sem migration + CORS ausente no 500 (2026-07-06)
@@ -4333,6 +4335,67 @@ Memória: `manager_table_memo_signal_prop_for_cell_rerender.md` (atualizada, nã
 
 **Por que bloquear e não deduplicar.** O dedup (`row_number() over (partition by ad_id, date)`) já existia para o caso cross-silo e não pode sair: é a rede de segurança da janela entre um refresh criar sobreposição e o grafo de conflito (cache de 5 min) perceber. O que muda é que ele deixa de ser o mecanismo e vira sentinela. Bloquear é decisão de produto: analisar packs sobrepostos juntos não é o uso esperado — recortes que se cruzam se comparam separados, ou num pack que junte os dois. Pré-filtro por conta de anúncios e por janela de datas antes do EXISTS caro: 649 pares → 53 avaliados, 538 → 40 ms.
 
+> **CORREÇÃO (2026-09-09, precisada em 10/09).** O parágrafo acima diz que o dedup "não pode
+> sair" e "vira sentinela". Onde ele está e onde não está, exatamente:
+>
+> | função | rota | dedup? |
+> |---|---|---|
+> | `fetch_manager_performance_base_v145` | Manager (tabela e totais) | **não** — o único `row_number() over ()` ali é ordinal de paginação |
+> | `fetch_entity_performance_v145` | detalhe de entidade | **sim** — `row_number() over (partition by ad_id, date)` (schema.sql:1488) |
+>
+> Ou seja: o dedup **existe**, no detalhe. O que não existe é no Manager — e a **sentinela**
+> não existe em lugar nenhum: `x_cross_silo` ficou como constante `false`
+> (migration 145, linhas 666 e 684), então `overlap` nunca é emitido, `serverOverlapRows` é
+> sempre `null` e o ramo do `PackConflictGuard` que o consome é inalcançável. Foi exatamente
+> essa promessa não cumprida que, ao ser lida meses depois, gerou uma proposta de "restaurar
+> a camada 2" — proposta **rejeitada pelo dono**, e com razão: restaurar a detecção no
+> read-path é refazer o `GROUP BY` que a 145 tirou de propósito, ou seja, devolver o −12% do
+> Manager. Medido em 09/09: a detecção como consulta separada sobre 3 packs selecionados
+> custa 295 ms estáveis, num Manager de 907 ms.
+>
+> **A decisão fica como está: prevenir, não deduplicar.** O que mudou é a consequência
+> assumida — **o grafo de conflito é a única proteção, sem rede atrás**. Duas coisas seguem:
+>
+> 1. **Reduzir a frequência da busca do grafo é decisão de segurança, não de performance.**
+>    Ela alarga a janela de grafo velho. Relevante porque editar a data de um pack (feature
+>    em construção) é a única ação capaz de criar sobreposição onde não havia.
+> 2. **O bloqueio precisava falhar fechado, e não falhava.** Se a busca do grafo falhasse
+>    (`retry: 1`, depois desiste), `conflictMap` vinha vazio — e mapa vazio era lido como
+>    "sem conflito". Nada era desabilitado, o `PackConflictGuard` não bloqueava, e
+>    "Selecionar todos" marcava tudo. Ou seja: na única situação em que o app não sabia se
+>    havia conflito, ele liberava. Corrigido em 09/09 — a regra virou uma função pura
+>    (`components/common/packConflictGate.ts`) compartilhada pelo veto por item, pelo atalho
+>    bulk e pelo bloqueio da área, porque escrita três vezes ela já havia divergido uma.
+>
+> **Dano verificado: nenhum.** Zero anúncio-dia em 2+ packs em **qualquer** silo (medido em
+> 09/09), zero na época da 145, e nenhum pack criado ou editado desde então (`pack_action_log`
+> só tem refresh, sync de planilha, status, orçamento e share) — e sobreposição só nasce
+> quando a *definição* de dois packs passa a se cruzar. O risco nunca se materializou.
+>
+> **O que o dano SERIA, medido (10/09).** Dois packs sintéticos com o mesmo anúncio-dia, em
+> transação revertida contra produção — para não depender de leitura de SQL:
+>
+> | | |
+> |---|---|
+> | gasto real do anúncio-dia | R$ 450,99 |
+> | Manager com 1 pack | R$ 450,99 ✓ |
+> | **Manager com os 2 packs** | **R$ 901,98** — o dobro exato |
+> | impressões | 11.403 → **22.806** |
+> | sinal `overlap` | **não emitido** |
+> | rota de detalhe | o anúncio vem como **2 grupos** |
+>
+> A rota de detalhe erra de um jeito diferente, e vale registrar porque o dedup dela
+> **funciona**: cada grupo traz R$ 450,99, não dobrado. Quem duplica é o join da linha
+> representante (`fetch_entity_performance_v145`, `left join public.ad_metrics ... and
+> (p_pack_ids is null or am.pack_id = any(p_pack_ids))` — aceita qualquer pack da seleção
+> em vez de fixar um), então as duas linhas casam e o grupo se repete. **As duas rotas erram
+> com packs sobrepostos, cada uma do seu jeito; nenhuma é rede para a outra.** Isso reforça a
+> decisão de bloquear: não há um lugar só onde deduplicar resolveria.
+>
+> Reparo do join do representante: **não feito**, de propósito. Ele só se manifesta no estado
+> que o bloqueio impede, e mexer na rota de detalhe para um caso inalcançável é superfície
+> sem retorno. Fica registrado para o dia em que alguém for tocar essa função.
+
 **Por que NÃO é uma jogada de performance de leitura — e as três correções que custou saber.** As primeiras medições diziam "leitura 3–7× mais rápida". Eram reproduções minhas do *formato* de consulta (escopo → dedup → join), que é ~13% do tempo do Manager; o resto é agregação por grupo, igual nos dois. A forma 4 nem usava o índice por nome que a rota de detalhe real usa. Medidas as RPCs reais, com JSON idêntico no diferencial: Manager 1,59 s → 1,38–1,41 s (−12%, só porque o `keys` perdeu um `GROUP BY` que o bloqueio tornou desnecessário); detalhe ~70 ms → ~68 ms por nome, 48 → 69 ms por adset (o índice de adset saiu; o prefixo do pack varre o pack e filtra em memória). O que a re-chaveagem compra: correção (acima), `delete_pack` trivial, índices 233 → ~101 MB (desenhados pelas `pg_stat_user_indexes` de produção, não traduzidos: dois índices carregavam 99,9% do uso; o maior, 99 MB, foi usado 445 vezes na vida), escrita 3–7× mais barata (3 índices em vez de 8), gatilho do rollup idêntico (o custo mora em `derive_row`).
 
 **Por que o mapa fica (fase 1).** Continua escrito pelo refresh e lido por `detect_pack_conflicts` e por leitores do backend; ganhou FK para a chave nova e virou derivável de `ad_metrics.pack_id`. Sai na fase 2, junto com o índice de compatibilidade `(id, user_id)`, quando nenhum consumidor casar por `id` (hoje: `batch_update_ad_metrics_enrichment` e `calculate_pack_stats_essential`). Trocar armazenamento e todo o caminho de leitura no mesmo cutover era superfície demais para validar de uma vez.
@@ -4722,3 +4785,524 @@ efeito rodar com a lista vazia, cair na guarda de "nenhuma planilha conectada" e
 mais reavaliar. Por isso `packs.length` entra nas dependências — e o cancelamento foi
 amarrado ao desmonte (ref), não à lista de deps, senão cada reavaliação abortaria a
 requisição em voo.
+
+## Worktrees paralelos: número de migration colide, e sessão aberta dentro deles some do histórico (2026-09-11)
+
+Dois efeitos colaterais do trabalho em paralelo (`Hookify-chat`, `Hookify-ds`,
+`.claude/worktrees/perf-carregamento`), descobertos ao procurar uma conversa "perdida":
+
+**1. Duas migrations 149 diferentes.** Cada worktree escolheu o "próximo número" olhando só a
+própria pasta: `149_escopo_de_pais_sem_varredura` (perf) e
+`149_execute_de_funcoes_deixa_de_ser_public` + `150_chat_schema` (chat). Conferido em produção
+no mesmo dia: **nenhuma das duas foi aplicada** (a função `present_parent_ids` não existe; PUBLIC
+ainda executa `fetch_manager_rankings_core_v2`; não há tabela de chat). Como as migrations são
+aplicadas à mão via psql, sem tabela de controle, a colisão não daria erro — daria ordem ambígua e
+rollback trocado.
+
+Regra: antes de numerar uma migration, listar `supabase/migrations` de **todos** os worktrees
+(`git worktree list`) e usar o maior + 1. No merge, quem entra em segundo lugar renumera (arquivo,
+rollback, teste SQL e as referências nos docs). Como a 149 do chat revoga EXECUTE de PUBLIC, quando
+ela entrar é preciso conferir que as funções criadas por outros branches continuam executáveis por
+`authenticated`/`service_role`.
+
+**2. A conversa some do histórico.** O Claude Code arquiva cada conversa pela pasta de trabalho. A
+sessão do perf entrou no worktree e passou a ser listada só com aquela pasta aberta — com o Hookify
+aberto, o usuário não a encontrava. Os worktrees chat/ds foram trabalhados a partir da pasta
+principal (caminhos absolutos + `git -C`) e não tiveram o problema. Regra: trabalhar sempre da
+pasta principal; não mover a sessão para dentro do worktree.
+
+## Leads "sem match" da planilha não são falha do Hookify — e a planilha não cria linha (2026-09-13)
+
+Investigado ao revisar o F5 do plano de eficiência. A cada sincronização, ~138 pares
+anúncio + dia davam "não encontrado". A hipótese inicial ("lead em dia sem gasto, sem linha")
+**caiu por medição**: esse caso tem 0 leads no meio da vida do anúncio.
+
+Leitura completa da aba DADOS (60.308 leads, 7 packs do EI.31), sem gravar nada:
+
+| Situação | Leads | Natureza |
+|---|---|---|
+| `AD_ID = indefinido` | 2.845 | Orgânico (bio do IG, WhatsApp, popup), WhatsApp do comercial, YouTube. Só 3 pagos da Meta |
+| `AD_ID = {{ad.id}}` | 218 | Todas as UTMs sem preencher: clique pela Biblioteca de Anúncios (bots e espiões) |
+| Captura anterior à criação do anúncio | 129 | Data gravada pela automação do CRM, que às vezes pega data anterior; as UTMs batem com o anúncio |
+| ID real fora de qualquer pack | 46 | Metade é do próprio dia (o refresh resolve) |
+| Sem ID / sem data | 115 / 89 | Células vazias |
+
+**Decisão do idealizador:** a planilha **não cria linha** em `ad_metrics`. Criar linha para um
+lead com data fora da vida do anúncio inventaria uma entrega que não houve. Se um dia for
+necessário, a regra segura é criar só dentro de `[criação do anúncio, última vez visto ativo]`.
+
+**Consequência para o F5:** sem linha-zero, os ~49 leads que hoje caem em dia ativo sem entrega
+ficam sem destino. A decisão está em aberto no plano (§8.7). O descarte ganha visibilidade num
+tooltip do card da integração (F6).
+
+## O cabeçalho de uso da Meta não avisa antes do limite — proteção só reativa (2026-09-13)
+
+O F4 do plano de eficiência previa trocar a espera fixa de 1 s entre páginas do relatório
+por uma "espera guiada pelo cabeçalho de uso", tratada como mais segura. **A medição derrubou
+a ideia:**
+
+| Medida | Resultado |
+|---|---|
+| Uso informado em 4.291 páginas de relatório (14 dias) | nunca passou de 1% |
+| Maior uso informado em qualquer chamada no dia do `(#4)` (07/09) | 2% |
+| Origem do `(#4)` | 40+ relatórios **criados** no mesmo dia, não leitura de páginas |
+| Erros de limite nos logs de produção (7 dias) | 0 |
+
+**Decisão:** página de 1.000 (diferencial contra a Meta: linhas idênticas, ~40% mais rápido),
+espera curta (0,25 s) crescente com o uso quando ele aparecer e, principalmente, **espera e
+nova tentativa ao receber o erro de limite** (#4/#17/#32/#613/800xx: 15/30/60 s). Antes, esse
+erro derrubava o job.
+
+**Armadilha de medição:** a primeira comparação (1.000 lida depois de 500) deu 1.000 mais
+lenta por causa de uma única página de 15,7 s. Com a ordem alternada, 1.000 ficou em 15–17 s e
+500 em 25–28 s.
+
+**Nota:** chamadas que falham não aparecem em `meta_api_usage`, porque o registro só acontece
+depois de `raise_for_status()`.
+
+## Esperar o deploy pela trava, não por `pgrep -f` (2026-09-13)
+
+Um vigia `ssh "while pgrep -f deploy.sh; do sleep 10; done; ..."` **nunca termina**: o `bash -c`
+do próprio vigia contém o texto `deploy.sh`, e o `pgrep -f` casa consigo mesmo. No deploy de
+13/09 isso deixou o vigia girando depois de um deploy bem-sucedido, e havia mais dois vigias
+órfãos de sessões anteriores, com o mesmo defeito, em loop no servidor.
+
+O `deploy.sh` já segura `flock /tmp/hookify_deploy.lock` durante toda a execução. Esperar essa
+trava (`flock /tmp/hookify_deploy.lock true`) termina exatamente quando o deploy termina, sem
+casar com nada.
+
+## F7: gravar em `ads` só o que mudou — e o `in_` do PostgREST não escapa texto livre (2026-09-13)
+
+**Problema.** Todo refresh regravava idênticos todos os anúncios do pack: 8,7 GB de WAL em 18 dias
+numa tabela de 276 MB. Também vinculava de novo ao pack quem já estava nele, consultava
+transcrição nome a nome e regravava miniaturas já em cache (mais 3,1 GB). Cada regravação desfaz o
+index-only scan da migration 152.
+
+**Decisão.** Comparar com a leitura que o refresh já fazia (`get_existing_ads_map`), numa cópia
+profunda tirada antes do enriquecimento, e gravar só o novo ou mudado. A comparação é **genérica**
+(todo campo gravado), com um teste de guarda que falha se um campo gravado não estiver na leitura.
+A data de criação é comparada como instante. A migration 153 filtra o vínculo com
+`NOT COALESCE(p_pack_id = ANY(pack_ids), false)`: sem o COALESCE, um elemento NULL no array faria a
+linha nunca ganhar o pack. Simulação com 8.207 anúncios reais: 0 mudados.
+
+**Armadilha que a revisão pegou.** Trocar `.eq` por nome por um `.in_` em lote é regressão para
+texto livre: o postgrest-py só põe aspas em valores com `,:()` e nunca escapa `"` nem `\`. A lista
+passou a ser montada à mão (`_postgrest_in_list`), com lote por tamanho de URL e queda para `.eq`
+se o lote falhar. `get_cached_thumbs_by_ad_names` ainda usa `in_` com nomes (latente: 0 nomes com
+esses caracteres em produção).
+
+## Banco de produção pelo session pooler, não pelo host direto (2026-09-15)
+
+Na hora de aplicar a migration 154, o host direto `db.<projeto>.supabase.co` não resolveu nesta
+máquina: ele só tem endereço IPv6, e a rede não tinha. Manutenção (psql, pg_dump, migrations)
+passa a usar o **session pooler** do Supabase, `aws-1-sa-east-1.pooler.supabase.com`, porta
+**5432**, usuário `postgres.<projeto>`. A porta 5432 do pooler é modo *sessão*: aceita
+`VACUUM FULL`, procedure com `COMMIT`, `SET` de sessão e `pg_dump`. A 6543 é modo transação e
+quebra migration. Credencial: memória `db_connection` (nunca em código ou commit).
+
+## Detalhe de entidade: juntar etapa com etapa vira N² — montar por agregação (2026-09-15)
+
+**Sintoma.** "Erro ao carregar variações." no modal do Manager, para criativos que o cliente
+repete em centenas de anúncios. A rota de filhos chama `fetch_entity_performance` com um grupo
+por anúncio. Medido na v145: 326 anúncios num dia = 19 s (o backend corta em 15 s → 500); 616
+anúncios na semana = 2 min 26 s. Na v155 (depois da 156) caiu para 0,3–2,4 s só porque o plano
+sorteado mudou; a forma quadrática continuou no plano.
+
+**Causa.** Toda etapa derivada do filtro por nome/conjunto sai com estimativa de 1 linha. Com isso,
+cada junção entre duas etapas (representante × totais × packs, dias por subconsulta) vira laço
+aninhado, e o lado de dentro roda uma vez por anúncio. Com ~77 grupos (Manager por criativo) não
+aparece; com 600 explode.
+
+**Rejeitado (medido).** `MATERIALIZED` só na etapa cara: 13,6 s, e 2,4 s noutro período (depende do
+plano). `MATERIALIZED` em todas: 0,73 s, ainda N². Lista de chaves pronta via `unnest` para a
+estimativa acertar: 15,5 s. `SET work_mem = '32MB'`: sem ganho.
+
+**Decisão (migration 157).** As partes de cada grupo são calculadas uma vez e empilhadas numa lista
+marcada pelo tipo; uma agregação por grupo monta o objeto. Linear: 0,3 s nos maiores casos, saída
+byte a byte idêntica à v155 em 14 telas de produção e 515 combinações sintéticas. Escala no lab:
+200 → 1.600 anúncios cresce ~10× (v155: 138×).
+
+**Armadilha do teste.** A primeira calibração da escala (300 × 1.200 anúncios) deixava a v155
+passar: nesse tamanho a parte quadrática ainda não dominava. Teste de escala só prova algo num
+tamanho em que a versão ruim já é claramente ruim.
+
+## Repetir uma chamada só recupera o que não aconteceu (2026-09-15)
+
+**Sintoma.** O mesmo incidente das variações demorava ~60 s antes de mostrar o erro, e o banco
+ficava mais carregado justamente durante a falha.
+
+**Causa 1 — repetir o que já estava rodando.** `with_postgrest_retry` repetia em `ReadTimeout`,
+porque a lista de exceções citava `httpx.TimeoutException`, que é a classe-**mãe** de ReadTimeout.
+Ninguém escreveu "ReadTimeout"; ele entrou por herança. Uma consulta de 18 s contra um teto de
+15 s virava 4 tentativas de 15 s. E repetir não cancela nada: medido em produção, um cliente que
+desiste em 0,15 s de uma leitura de ~3 s deixa a consulta rodando no banco por mais de 1 s depois.
+São 4 cópias da mesma consulta, somando carga na hora errada.
+
+Havia um **segundo** mecanismo, só para as RPCs do Manager (as mais pesadas do app), que era pior:
+classificava por texto antes de olhar o tipo, e o marcador `"Timeout"` casava com qualquer timeout.
+
+**Causa 2 — o cliente desistindo antes do banco.** Quando o backend desiste primeiro, a consulta
+continua no banco sem ninguém para ler o resultado. Estava assim: detalhe/variações com banco em
+30 s e cliente em 15 s; `detect_pack_conflicts` com 25 s e 15 s. As duas linhas desalinhadas eram
+exatamente as duas rotas que davam problema — o Manager, já alinhado (35 s > 30 s), não dava.
+
+**Decisão.** (a) Repetir só falha de "não aconteceu": queda de conexão, falta de conexão no pool,
+deadlock. Timeout de leitura, nunca. (b) Migration 159: o banco corta em 20 s (no papel, para
+cobrir também as leituras que não passam por função) e o cliente espera 25 s, com orçamento
+separado por fase. O erro que chega passa a ser `57014`, que é inequívoco e já era tratado como
+não-repetível — as duas correções se reforçam.
+
+**Escrita.** O helper embrulha ~87 chamadas, incluindo upserts do refresh. Repetir é seguro
+porque essas escritas gravam valores absolutos em colunas disjuntas; rodar duas vezes deixa o
+mesmo estado. Se entrar uma escrita que não seja idempotente, ela tem de sair do helper.
+
+**Armadilha da sabotagem.** Uma das quatro sabotagens passou ilesa: o teste usava um `ReadTimeout`
+de verdade, que é barrado pelo nome da classe antes de chegar à linha sabotada. Trocado por um
+erro **serializado em texto** — que é como o PostgREST entrega boa parte dos erros aqui. Teste
+que não passa pela linha alterada não prova a linha.
+
+**Armadilha da conferência.** Não dá para conferir o teto do papel com `set role authenticated;
+select pg_sleep(25);` — passa direto. Configuração de papel entra no login, e `SET ROLE` não é
+login. Quem aplica o teto é o PostgREST, lendo `pg_db_role_setting` por transação.
+
+## Manager com todas as linhas: colunas, dicionários e a máquina de produção (2026-09-16)
+
+**Sintoma.** A aba "Por anúncio" do Igor (7 packs, 3 semanas) dava "Erro ao carregar dados":
+`57014` aos 20 s. Sem limite de tempo a consulta levava 39–44 s — falharia também com os 30 s
+de antes da 159. A 159 escolheu 20 s olhando o nível de criativo (1,2 s) sem medir o nível
+por anúncio do maior usuário.
+
+**E um corte silencioso.** O `limit: 10000` do Manager nasceu em 03/2026 como "tirar o limite
+de 1.000"; a função repetia o teto. O Igor tinha 26.015 linhas: as somas do cabeçalho
+(calculadas no navegador), os filtros e a seleção em massa enxergavam só a fatia de maior
+gasto. Decisão do idealizador: **carregar tudo** (teto de segurança de 100 mil), sem paginar —
+filtros, busca e somas rodam no navegador, e paginar refaz a agregação a cada página.
+
+**A máquina manda.** Produção tem 256 MB de memória para um banco de 1,2 GB (`ads` sozinha tem
+548 MB). O laboratório (tudo em memória) media 2,6 s onde produção media 29 s: a diferença era
+leitura aleatória de disco, uma por anúncio. Toda otimização desta rodada foi medida com o
+plano de PRODUÇÃO — no laboratório, as duas maiores economias nem apareciam.
+
+**O que se fez (migration 161), cada item medido em produção:**
+- mídia/transcrição/tags uma vez por NOME (antes: N², ~9 s);
+- dicionários {chave: valor} lidos por subconsulta escalar no lugar de junções entre etapas
+  (no laboratório, uma estimativa trocada fez uma etapa ser relida por linha: ~15 s) — o
+  padrão da 157 generalizado;
+- nomes do representante da linha de `ads` já lida, não da linha do dia em `ad_metrics`
+  (12,4 s e ~99 MB de disco por requisição). Seguro porque, medido, nenhum dos 58.499
+  anúncios foi renomeado e nenhum id de campanha/conjunto tem dois nomes;
+- o dicionário `names` com os nomes que as linhas já trouxeram (54 mil buscas, ~26 s);
+- a ordem calculada sobre as somas e entregue em `row_order`, sem ordenar nem copiar as
+  linhas largas (~200 MB de arquivos temporários por requisição);
+- saída em colunas (45% menos na rede) e o backend repassando os bytes (o
+  `jsonable_encoder` custava 1–3 s a cada 10 mil linhas).
+
+**Resultado.** Por anúncio, 7 packs: 39–44 s cortado → 7,7–10,6 s completo. Por conjunto, 38
+packs: 21,8 s (estourava) → 11,7 s. Criativo e campanha: iguais ou melhores. Diferencial: 591
+cenários, 344.605 linhas, zero divergências.
+
+**O que ficou de fora, e por quê.** Por anúncio com 38 packs e 120 dias (51 mil linhas) ainda
+leva 35–54 s: o que sobra é a leitura de `ads` (duas buscas por anúncio, ~16 s com cache
+frio) e da tabela diária (~9 s). (Correção de 16/09, à tarde: a primeira versão desta nota
+atribuía ~4 s a montar o JSON; o plano mostra ~0,5 s a cada 26 mil linhas.) As alavancas restantes são outra classe de trabalho — mais
+memória na instância, índice de cobertura para os nomes, ou agregado pré-calculado — e ficaram
+registradas no plano pós-157 para decisão.
+
+**Formato em colunas: colunas para trafegar e gravar, linhas para usar.** Medido: o Chrome lê
+JSON de linhas muito bem (objetos iguais compartilham forma); montar linhas a partir das
+colunas campo a campo dobra a memória (50 MB contra 23 MB por 10 mil linhas). A cópia de um
+molde criado pelo `JSON.parse` empata com as linhas — e `new Function` (que também empata)
+viola a CSP de produção.
+
+**A memória também é limite — e ela, o laboratório mede bem (16/09, à tarde).** A máquina de
+produção tem ~950 MB de RAM e 1 GB de swap. Medido no laboratório, pelo pico de memória
+privada do processo: a v161 por anúncio com todas as linhas (44 mil, 55 MB de JSON) chega a
+**957 MB**; os 7 packs do Igor (17 MB de resposta), 447 MB. Montar a resposta custa ~11× o
+tamanho dela — cada camada (`json_agg`, blocos, lista, objeto final, CTE, variável do
+plpgsql, retorno) é uma cópia viva até o fim da consulta — e o `work_mem 32MB` da função soma
+~180 MB. A máquina de produção reiniciou inteira (banco e Auth às 12:11:20) no meio de uma
+medição de 38 packs por anúncio e despejou 5,3 GB em swap nas duas horas seguintes. Lição:
+resposta grande num banco pequeno é risco de estabilidade, não só de tempo — medir o pico no
+laboratório antes de soltar, e não repetir o caso pesado em produção para medir.
+
+**A saída (migration 162): devolver em pedaços, não montar o envelope.** A função passou a
+`RETURNS SETOF json` — uma linha de metadados e uma linha `{campo: [valores]}` por campo —
+e os leitores fundem os pedaços. `return query` manda cada linha para o armazenamento da
+função (que vai a disco), e o PostgREST, para SETOF, faz só `json_agg` (sem o `->0` que
+copiava e reanalisava a resposta inteira — conferido no código do PostgREST 14.5). Pico no
+pior caso: 957 → 400 MB; com o `work_mem` de 32 → 16 MB (o tempo de 16 e 32 empatou em
+produção; 8 MB ficou 60% mais lento). E ficou mais RÁPIDO: 7 packs do Igor em produção,
+10,8–25,8 s → 4,6 s — as cópias e o swap eram tempo também. Rejeitado: blocos menores
+dentro do mesmo objeto (cada `json_build_object` por cima continua sendo uma cópia) e
+subir a instância (decisão do idealizador: corrigir o desperdício primeiro).
+
+**Visibilidade das páginas (163).** O Manager lê por índice e só pula a tabela nas páginas
+marcadas como visíveis — e só o VACUUM marca. Com o padrão de 20%, `ad_metrics` estava 0%
+marcada. Depois do VACUUM, as idas à tabela na aba de 7 packs caíram de ~74 mil para 0; com
+cache quente o tempo não muda, o ganho é com cache frio. Autovacuum a 2% nas três tabelas
+para a marca não envelhecer.
+
+## O Manager espera 40 s; o resto do app, 20 s (migration 164) — 2026-09-16
+
+**Decisão do idealizador:** numa seleção enorme do Manager, esperar até 40 s é melhor do
+que um erro aos 20 s. **Só a função do Manager** (`statement_timeout` na própria função,
+que o PostgREST aplica à transação): nas outras telas tudo mede menos de 1 s, e passar de
+20 s lá é defeito — esperar mais só atrasaria o erro. Aceitável agora porque a 162 cortou
+o pico de memória pela metade; com a v161, segurar ~1 GB por 40 s seria arriscado.
+
+**A ordem continua: banco < backend < navegador** — 40 s / 45 s / 60 s. O navegador tinha
+um teto genérico de 2 min desde o primeiro commit; as leituras de análise passaram a 60 s,
+para um backend travado virar erro em 1 min. **Achado na mudança:** a rota de filhos de
+campanha chamava a mesma função pelo cliente comum (25 s) — com o banco em 40 s, viraria
+consulta órfã. Todo caminho que chama a função do Manager usa `_get_analytics_supabase`
+(teste que falha se não usar).
+
+---
+
+## Quatro jeitos de uma classe não gerar CSS — e o botão primário que renderizava chapado (2026-09-16)
+
+**O contexto.** Refatoração do design system (branch `feat/design-system-tokens`,
+fases F0–F2). Ao medir o uso real dos tokens para decidir o que cortar, apareceram
+classes e valores que o Tailwind 3.4 descarta **sem erro nenhum** — o estilo
+simplesmente não aparece. Nenhum dos casos era visível no código.
+
+| Tipo | Exemplo | Casos | O que a tela mostrava |
+|---|---|---|---|
+| `var()` indefinida | `var(--primary-900)` no gradiente | 2 | Botão primário e de sucesso **chapados** (o gradiente inteiro caía) |
+| Barra em cor do tema | `bg-destructive/5` | 31 | Avisos sem borda/fundo, degradê de rolagem ausente, corpo de toda InlineNotice sem o esmaecimento |
+| Sintaxe do Tailwind 4 | `aria-invalid:`, `has-focus:` | 5 | Anel vermelho de botão inválido e foco do calendário inexistentes |
+| Classe que nunca existiu | `text-text-muted`, `var(--brand)` | 5 | Texto secundário em contraste cheio; sparkline sem traço |
+
+**Por que cada um some calado.**
+- `var()` sem fallback apontando para variável inexistente torna a declaração
+  inválida *inteira* no tempo de valor computado — não só aquela parada de cor.
+  A escala de tom do tema tem 950/800/600/400/300; nunca teve 900.
+- A barra de opacidade só funciona em cor definida com `<alpha-value>`. As cores do
+  tema são `var(--x)` puro, então o compilador desiste da classe.
+- O projeto roda Tailwind 3.4 e o registro atual do shadcn já emite sintaxe da v4.
+- Classe de família que não existe no config simplesmente não casa com nada.
+
+**Como foi provado.** Nada disso foi assumido de memória: cada caso foi compilado
+com o CLI do Tailwind contra o `tailwind.config.ts` real, e o gradiente foi
+renderizado num Chrome headless (`getComputedStyle` devolveu `background-image: none`
+em produção). Um detector compila o CSS do app e confere cada uma das ~510 classes
+de token escritas no código: zero mortas depois das correções.
+
+**A escala alpha: 15 passos viraram 9, por medição.** A auditoria tinha proposto
+cortar para 3 degraus. Medido em OKLab, 5 pontos de passo valem dE 1,2–3,8 (limiar
+de percepção) e 10 pontos valem dE 3–7 (visível). Três degraus apagariam diferenças
+que a tela mostra — o `-20`, com 87 usos, é distinguível do `-10` e do `-30`. Ficou
+uma rampa regular: 10, 20 … 90. Os passos removidos (5, 45, 75, 82, 88, 95) migraram
+para a década vizinha sem nenhuma troca acima de dE 3,8.
+
+**Efeito de segunda ordem.** A classe morta escondia o elemento também de outras
+regras do checker: com a sintaxe corrigida, `inline-notice-pattern` passou a ver um
+aviso montado à mão no Upload. Virou `InlineNotice`.
+
+**O que ficou para não voltar.** Regras novas no checker: `alpha-step-out-of-scale`,
+`semantic-color-slash-opacity`, `tailwind-v4-syntax` (todas sabotadas de propósito
+antes do commit). Doc do padrão visual ganhou as seções "Escala alpha" e
+"Tailwind 3.4, não 4", com o comando para compilar uma classe em dúvida.
+
+---
+
+## Status das telas pelo uso real — onde investir design e performance (2026-09-16)
+
+Definido pelo idealizador ao ordenar a repintura do design system. Vale para qualquer
+trabalho "tela a tela".
+
+| Grupo | Telas | Postura |
+|---|---|---|
+| Em uso hoje | onboarding, packs, manager e seus modais (planilha, carregar pack, detalhe de criativo/campanha/conjunto, configurações) | prioridade |
+| Próximas, ainda vão mudar | insights, boards | não repintar antes do redesign |
+| Reativação futura | upload, admin | depois das otimizações |
+| Debug | meta-usage | perdeu utilidade |
+| Legado | gold, explorer, plano | decisão pendente (apagar ou migrar) — não investir |
+
+As decisões anteriores sobre o `/plano` registradas neste arquivo (redesign v2,
+alavancas, comparação do dia) continuam válidas como referência para uma eventual
+migração das funcionalidades, não como tela a evoluir.
+
+---
+
+## A interface achatou ao repintar — planos precisam alternar (2026-09-16)
+
+Na F3 do design system, a escada de superfícies foi aplicada pelo nome dos tokens:
+poço = `muted`, grupo = `surface-2`, linhas herdando o painel. Em duas rodadas o
+idealizador apontou o mesmo defeito: seções da mesma cor, sem diferenciação (opções
+que pareciam desabilitadas, lista de membros chapada, e o modal de variações do
+Manager com cabeçalho, barra e tabela num cinza só).
+
+**A causa é numérica.** No tema escuro, `muted` (0,313) e `surface-2` (0,398) ficam
+a 0,035 e 0,050 de luminosidade do `card` (0,348). O olho não separa planos tão
+próximos. A única distância realmente perceptível é cartão ↔ página (0,139).
+
+**A regra.** Dentro de cartão ou modal os planos alternam: região de leitura volta ao
+plano da página (`bg-background`); grupo de ação pequeno usa `surface-2` com borda;
+`muted` não é fundo de região. Dois planos vizinhos precisam de ~0,08 de diferença
+ou de borda + espaço. Detalhe em `authenticated-app-visual-standard.md` →
+"Alternância de planos", com item no checklist.
+
+**Correção de raiz, no mesmo dia.** A alternância ainda deixou o critério subjetivo
+(transcrição funda demais, membros quase da cor do modal). A escada foi refeita com
+cinco níveis igualmente espaçados — escuro 0,209 · 0,289 · 0,369 · 0,449 · 0,529, claro
+1 · 0,967 · 0,930 · 0,895 · 0,780 — em tokens `level-0..4`, e a regra virou mecânica:
+agir sobe um nível, ler desce um, vizinhos nunca no mesmo nível sem borda. `muted`
+passou a ser o nível 1, então todo `bg-muted` sobre cartão foi revisto (trilho de abas
+foi para o nível 0; separador e ponto de status para `bg-border`; chips para o nível 2).
+A temperatura do cinza passou a morar em dois tokens (`neutral-chroma`, `neutral-hue`).
+
+---
+
+## Borda, texto e degradê também misturam com a página (2026-09-17)
+
+Na F4 apareceram três formas novas do mesmo defeito da escala `-N` (mistura com o
+fundo da PÁGINA, não com o que está atrás):
+
+- **Borda "fraca".** `border-border-50` cai exatamente no nível 2 da escada, então a
+  linha some sobre qualquer grupo `surface-2`. A borda passou a ser um token só,
+  sem escala.
+- **Texto.** `text-foreground-80/90` eram um terceiro e um quarto tom de texto sem
+  papel; `text-primary-foreground-10` no botão colorido virava contorno escuro no
+  tema escuro e branco no claro. Os tokens `*-foreground` perderam a escala: texto
+  apagado = `text-muted-foreground opacity-50`; sobre superfície colorida, `white/N`.
+- **Degradê.** `from-muted-50 to-muted-20` escapava da regra de superfície porque ela
+  só olhava `bg-`. As barras neutras do sparkline do Manager estavam praticamente
+  invisíveis nos dois temas. A regra passou a olhar `from-/via-/to-`; degradê neutro
+  sai da escada (`from-border to-surface-2`).
+
+Achado lateral: barra de opacidade em tom numerado (`text-destructive-300/70`) também
+não gera CSS — a regra da barra agora cobre `-950…-300`/`-label`.
+
+---
+
+## Tinta com transparência real; temperatura mantida (2026-09-17)
+
+Decisões do ajuste final de cores, tomadas comparando as opções lado a lado com o CSS
+real do app:
+
+- **Temperatura do cinza: mantida em "frio sutil"** (`neutral-chroma` 0,007, matiz
+  265). Neutro e quente sutil foram vistos e descartados.
+- **Tinta semântica passa a ser alpha real** (`oklch(from var(--x) l c h / N)`) em
+  primary, destructive, success, warning, info, attention, ring e chart-*. A mistura com
+  a página fazia a opção escolhida e os avisos ficarem mais escuros que o modal no tema
+  escuro. Com alpha o tom é o mesmo em página, cartão e modal. Custo aceito: sobre mídia
+  a imagem aparece por baixo — selo sobre mídia usa passo alto ou `bg-black/60`.
+- `muted`, `input` e `accent` seguem com a mistura antiga porque os usos com passo são o
+  backlog de `structural-alpha-surface`; não devem crescer.
+
+---
+
+## Uma física para a interface: luz de cima, acionado afunda (2026-09-17)
+
+Rodada de ajustes visuais pedida pelo idealizador, decidida comparando maquetes com
+o CSS real:
+
+- **Foco por dentro.** O anel de foco era desenhado FORA da caixa (`ring` +
+  `ring-offset` = 4px) e qualquer container com rolagem o cortava — havia 20 no app.
+  Em vez de dar folga container a container, o foco passou a ser desenhado para
+  dentro: campo usa a própria borda em azul, o resto usa `focus-inset` (outline com
+  deslocamento negativo). Regra `outer-focus-ring`.
+- **Campo um degrau abaixo.** `input` saiu do nível 3 para o 2: num app escuro, o
+  campo era o objeto mais claro da tela, acima do dado.
+- **Uma receita de luz.** O degradê radial do botão vinha de baixo e destoava.
+  Agora: `btn-lit` (degradê vertical curto + fio no topo + sombra de contato),
+  `btn-tonal` (a mesma luz sobre véu da cor do texto, que funciona em qualquer nível)
+  e `state-pressed` (a mesma cor com a luz invertida). A regra que saiu disso:
+  **o que é clicável tem relevo, o que já foi acionado afunda** — aba ativa, item de
+  menu da página atual, dia do calendário, opção selecionada. Hover não entra: é
+  antecipação, não ação.
+- **Tabela compacta.** A grade vertical saiu; ficou o filete fraco e uma divisória
+  depois da identificação, que agora fica congelada (as métricas passam por trás).
+  Divisória e sombra respondem a perguntas diferentes: onde termina a identificação,
+  e se ainda há coluna escondida.
+- **Altura única de 40px.** Havia 40 e 32, escolhidos no olho; a mesma barra saía com
+  alturas diferentes em telas diferentes. Exceções: chip de uma palavra (24px) e aba
+  (32px, que com o padding do trilho fecha 40).
+
+---
+
+## Célula fixa em tabela: a borda some (2026-09-17)
+
+A divisória da coluna congelada aparecia parada e sumia no primeiro scroll. Medido com
+as quatro combinações renderizadas lado a lado: no Chrome, uma célula `position: sticky`
+dentro de `border-collapse: collapse` **não pinta borda nem box-shadow**; com `separate`,
+a borda aparece nas linhas mas não no cabeçalho. A primeira correção (pseudo-elemento por célula) ainda
+falhava nas linhas de preenchimento da virtualização e obrigava cada célula a ter hover
+próprio, o que dessincronizava a linha. A solução final é um elemento só, absoluto no
+wrapper da tabela, ancorado na largura das colunas congeladas — e a célula congelada usa
+`bg-inherit`, herdando o fundo da linha (hover incluído).
+
+Na mesma revisão: o fio de luz de 1px no topo do botão, quando aplicado a um controle que
+JÁ tem borda, lê como borda superior grossa — por isso o gatilho de campo (`control-lit`)
+usa só o degradê, e o fio fica para quem não tem borda.
+
+---
+
+## Sombra que nunca foi pintada, e o cabeçalho de 1px (2026-09-18)
+
+Dois defeitos de renderização achados medindo, não olhando:
+
+- **`box-shadow` com recuo negativo num elemento de 1px não existe.** A divisória da
+  coluna congelada tinha `8px 0 10px -3px`: o recuo de 3px encolhe a sombra além da
+  largura do elemento, e o navegador não pinta nada. Na maquete funcionava porque lá a
+  sombra estava numa célula larga. Agora a profundidade é uma faixa de degradê de 12px
+  ao lado da linha — não depende de aritmética de spread.
+- **Onde a borda entra na altura decide 1px.** A topbar tinha `h-16` no conteúdo e a
+  borda por fora (65px no total); o cabeçalho do menu lateral tinha `h-16` com a borda
+  por dentro (64px). As duas divisórias ficavam desalinhadas por 1px. Agora as duas usam
+  a mesma receita: 64px totais, borda incluída.
+
+E a medição de contraste no navegador exige pintar a cor num canvas e ler o pixel: o
+`getComputedStyle` devolve `oklch(...)` literal, e calcular em cima disso dá número sem
+sentido (o primeiro cálculo deu 14:1 para um verde que tem 2:1).
+
+---
+
+## As duas receitas de barra de rolagem não convivem (2026-09-18)
+
+As setas da barra de rolagem não saíam com `::-webkit-scrollbar-button { display: none }`.
+Medido no Chromium: **quando o elemento declara as propriedades padrão
+(`scrollbar-width`/`scrollbar-color`), o navegador ignora todo o estilo
+`::-webkit-scrollbar` dele** e desenha a barra do sistema — que no Windows vem com setas.
+O app declarava as duas receitas no mesmo seletor `*`, então a de webkit nunca valia.
+
+Correção: as propriedades padrão ficam dentro de
+`@supports not selector(::-webkit-scrollbar)`, ou seja, só no Firefox; Chromium, Edge,
+Opera e Safari usam os pseudo-elementos. Não é limitação do navegador do usuário.
+
+---
+
+## O `VACUUM` depois de apagar em massa está revogado (medido em 2026-09-19)
+
+Desde o incidente de 08/09 — apagar 922 linhas em produção levou `detect_pack_conflicts`
+de 1,1 s a 10,3 s **para os usuários**, porque página sem bit de visibilidade derruba o
+index-only scan — a regra registrada era: todo DELETE em massa pede `VACUUM (ANALYZE)`
+logo depois. A edição de período de pack (que apaga por desenho) ia nascer carregando
+esse passo.
+
+**Medido de novo antes de implementar, e não reproduz.** Laboratório restaurado do dump
+do dia (o que estava na máquina era anterior à 156: 688 mil linhas contra 172 mil, mapa
+de 202 MB contra 54 MB, sem as funções 157–162 — medir ali seria medir outro banco).
+Apagados 6,2 mil linhas do maior pack do dono de 42 packs:
+
+| estado do mapa | idas à tabela (`Heap Fetches`) | blocos | páginas visíveis |
+|---|---|---|---|
+| antes | 0 | 1.961 | 99,9% |
+| logo após apagar (6.208 tuplas mortas) | **0** | 1.961 | 99,9% |
+| após `VACUUM` do mapa | 0 | 1.961 | 100% |
+
+Por que sumiu: a **156** apagou as 553 mil linhas-zero (a tabela ficou 4× menor) e a
+**163/165** puseram o autovacuum em 2% — que é exatamente o conserto daquele incidente.
+Com 6,2 mil tuplas mortas contra um gatilho de ~3,5 mil, o autovacuum passa sozinho em
+seguida.
+
+**Decisão: nenhuma rota roda `VACUUM`.** Medido, `VACUUM (ANALYZE)` das três tabelas leva
+**109 s** (só do mapa, 842 ms). Seria um passo mais caro que o problema que resolveria.
+Se o sintoma voltar, o gatilho é a tabela crescer de novo, não o DELETE em si.
+
+**A lição de método, essa fica:** tempo de parede no laboratório não atravessa para
+produção. O mesmo grafo de conflito que produção faz em 1,3–2,4 s levou 16–26 s no lab, e
+variou 10→37 s entre repetições **do mesmo estado** — ruído maior que o efeito procurado.
+Quem decide é a estrutura (idas à tabela, blocos, páginas marcadas), como a 165 já tinha
+feito. Medições em `documentation/plano-edicao-periodo-pack.md` §6.6.

@@ -328,7 +328,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
 
   function VideoMetricSkeletonCard({ showInlineSubtitle = false }: { showInlineSubtitle?: boolean }) {
     return (
-      <div className="rounded border border-border p-2">
+      <div className="rounded-sm border border-border p-2">
         {showInlineSubtitle ? (
           <div className="mb-1 flex items-center justify-between gap-2">
             <Skeleton className="h-2.5 w-14" />
@@ -451,8 +451,18 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   }, [ad, averages?.cpmql, childrenData]);
 
   // Calcular séries dinâmicas (cpr, cpc, cplc e page_conv)
+  //
+  // 160: `adDetails` entrou na fila de fontes. As rotas de filhos pararam de mandar
+  // a mini-série por anúncio — a tabela de variações não a desenha, e montá-la
+  // custava 35% do que saía do banco para 630 anúncios. Quem desenha série é este
+  // modal, para UM anúncio, e todas as células que a usam vivem na aba de vídeo —
+  // a mesma em que `useAdDetails` já é buscado (`shouldLoadDetails`). Ou seja: não
+  // há requisição nova, a série só passa a chegar por ela.
+  //
+  // Mesma ordem de prioridade já usada para a curva de retenção e o p50 logo
+  // abaixo: período sobrescrito > linha que abriu o modal > detalhe do anúncio.
   const series = useMemo(() => {
-    const baseSeries = effectiveAd?.series ?? ad?.series;
+    const baseSeries = effectiveAd?.series ?? ad?.series ?? (adDetails as any)?.series;
     if (!baseSeries) return baseSeries;
 
     return {
@@ -464,7 +474,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
       page_conv: buildMetricSeriesFromSourceSeries(baseSeries as any, "page_conv", { actionType: localActionType }),
       website_ctr: buildMetricSeriesFromSourceSeries(baseSeries as any, "website_ctr"),
     } as any;
-  }, [ad?.series, effectiveAd?.series, localActionType]);
+  }, [ad?.series, effectiveAd?.series, adDetails, localActionType]);
 
   // Retenção de vídeo (array 0..100 por segundo) - priorizar effectiveAd > ad > adDetails
   const retentionSeries: number[] = useMemo(() => {
@@ -649,7 +659,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
     }
   }, [transcriptionData, transcriptionPending, adName]);
 
-  const statusDotClass = groupByAdName ? (activeVariations > 0 ? "bg-success" : "bg-muted") : isAdActive ? "bg-success" : "bg-muted";
+  const statusDotClass = groupByAdName ? (activeVariations > 0 ? "bg-success" : "bg-border") : isAdActive ? "bg-success" : "bg-border";
   const detailsTabContentGapClassName = "gap-4 md:gap-8";
 
   // Procedência: de qual conta e de qual pack vieram os dados deste anúncio. No modal aparece
@@ -684,7 +694,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
             )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground">{groupByAdName ? "Agrupado" : "Individual"}</span>
+            <span className="text-xs px-2 py-0.5 rounded-sm bg-surface-2 text-muted-foreground">{groupByAdName ? "Agrupado" : "Individual"}</span>
             <ProvenanceBadge names={packNames} noun="Pack" pluralNoun="Packs" />
             <ProvenanceBadge names={accountNames} noun="Conta" pluralNoun="Ad Accounts" />
           </div>
@@ -787,7 +797,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                     disabled={isImageAd}
                     headerAction={isImageAd ? undefined : (
                       <TooltipProvider>
-                        <div className="flex rounded-lg border border-input bg-background" role="group" aria-label="Modo de visualização da retenção">
+                        <div className="flex rounded-lg border border-border bg-background" role="group" aria-label="Modo de visualização da retenção">
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button variant={retentionViewMode === "chart" ? "secondary" : "ghost"} size="sm" onClick={() => setRetentionViewMode("chart")} className="h-8 px-2.5 rounded-md" aria-label="Visualização do gráfico de retenção" aria-pressed={retentionViewMode === "chart"}>
@@ -851,7 +861,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                     <div className="flex items-center gap-2">
                       {transcriptionData?.timestamped_text && resolvedRetentionSeries.length > 0 && (
                         <TooltipProvider>
-                          <div className="flex rounded-lg border border-input bg-background" role="group" aria-label="Modo de visualização da transcrição">
+                          <div className="flex rounded-lg border border-border bg-background" role="group" aria-label="Modo de visualização da transcrição">
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <Button variant={transcriptionViewMode === "plain" ? "secondary" : "ghost"} size="sm" onClick={() => setTranscriptionViewMode("plain")} className="h-8 px-2.5 rounded-md" aria-label="Texto simples" aria-pressed={transcriptionViewMode === "plain"}>
@@ -876,7 +886,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                         </TooltipProvider>
                       )}
                       {transcriptionData?.full_text && (
-                        <Button variant="ghost" size="sm" onClick={handleCopyTranscription} aria-label="Copiar transcrição" className={`px-2.5 rounded-md transition-colors duration-200 ${copiedTranscription ? "bg-success/15 hover:bg-success/20 text-success" : ""}`}>
+                        <Button variant="ghost" size="sm" onClick={handleCopyTranscription} aria-label="Copiar transcrição" className={`px-2.5 rounded-md transition-colors duration-200 ${copiedTranscription ? "bg-success-10 hover:bg-success-20 text-success" : ""}`}>
                           {copiedTranscription ? <IconCheck className="h-4 w-4 text-success animate-in zoom-in-50 duration-150" /> : <IconCopy className="h-4 w-4" />}
                         </Button>
                       )}

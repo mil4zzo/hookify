@@ -76,13 +76,64 @@ LOG_SUPPRESS_HTTPX = os.getenv("LOG_SUPPRESS_HTTPX", "true").lower() in ("true",
 #   Use para observar consumo de quota antes de atingir rate limit.
 LOG_META_USAGE = os.getenv("LOG_META_USAGE", "false").lower() in ("true", "1", "yes")
 
+# ---------------------------------------------------------------------------
+# Tempos de espera: o BANCO desiste antes do CLIENTE
+# ---------------------------------------------------------------------------
+# Espelho, no código, do teto que a migration 159 gravou no banco para leituras
+# feitas com o JWT do usuário (papel `authenticated`). Não é ele quem manda no
+# banco — quem manda é a migration; esta constante existe para o backend
+# conseguir GARANTIR que espera mais que ele.
+#
+# Se o cliente desiste primeiro, a consulta não para: segue rodando no banco sem
+# ninguém para ler o resultado (a "consulta órfã"), e o erro que chega é um
+# ReadTimeout ambíguo em vez do `57014` inequívoco do banco.
+#
+# Mudou o teto no banco? Mude aqui junto — e `tests/test_timeout_alinhado.py`
+# confere que a ordem continua de pé.
+DB_READ_STATEMENT_TIMEOUT_SECONDS = 20.0
+
+# Folga do cliente sobre o banco: fila do PostgREST + serialização do JSON + rede.
+POSTGREST_TIMEOUT_MARGIN_SECONDS = 5.0
+
+# Teto mínimo de qualquer cliente de leitura. Abaixo disso a ordem se inverte.
+MIN_POSTGREST_READ_TIMEOUT_SECONDS = (
+    DB_READ_STATEMENT_TIMEOUT_SECONDS + POSTGREST_TIMEOUT_MARGIN_SECONDS
+)
+
+# Exceção de propósito (migration 164, decisão do idealizador em 16/09): a função
+# do Manager tem teto PRÓPRIO de 40 s no banco — uma seleção enorme é pesada de
+# verdade, e esperar vale mais do que um erro. As demais leituras seguem em 20 s.
+MANAGER_STATEMENT_TIMEOUT_SECONDS = 40.0
+MIN_MANAGER_READ_TIMEOUT_SECONDS = MANAGER_STATEMENT_TIMEOUT_SECONDS + POSTGREST_TIMEOUT_MARGIN_SECONDS
+
 try:
     ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = float(
-        os.getenv("ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS", "35")
+        os.getenv("ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS", "45")
     )
 except ValueError:
-    ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = 35.0
-ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = max(1.0, ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS)
+    ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = MIN_MANAGER_READ_TIMEOUT_SECONDS
+# Piso pela REGRA, não por sanidade genérica: um `max(1.0, ...)` aceitava 2 s
+# vindos do .env e invertia a ordem em produção sem ninguém notar. Todo caminho que
+# chama a função do Manager tem de usar este cliente (`_get_analytics_supabase`).
+ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = max(
+    MIN_MANAGER_READ_TIMEOUT_SECONDS, ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS
+)
+
+# Manager pela `fetch_manager_rankings_v161` (migration 161): todas as linhas, saída em
+# colunas, e a rota só repassa os bytes. `false` volta ao caminho antigo (v155 +
+# core_v2 + hidratação em Python, com o corte de 10 mil) sem novo deploy de código —
+# é a volta atrás da 161. Ligado por padrão.
+ANALYTICS_MANAGER_V161 = os.getenv("ANALYTICS_MANAGER_V161", "true").strip().lower() in ("true", "1", "yes")
+
+# Qual função em colunas o caminho acima chama. A 162 devolve a MESMA resposta em
+# pedaços (uma linha por campo) para não montar um JSON gigante dentro do banco: o
+# pico de memória caiu de ~960 para ~400 MB no pior caso medido. Os leitores aceitam
+# as duas formas, então `fetch_manager_rankings_v161` aqui é a volta atrás da 162
+# sem deploy. Nome fora da lista vira a 162 (não se chama função arbitrária por env).
+_MANAGER_COLUMNS_RPCS = ("fetch_manager_rankings_v161", "fetch_manager_rankings_v162")
+ANALYTICS_MANAGER_COLUMNS_RPC = os.getenv("ANALYTICS_MANAGER_COLUMNS_RPC", "").strip()
+if ANALYTICS_MANAGER_COLUMNS_RPC not in _MANAGER_COLUMNS_RPCS:
+    ANALYTICS_MANAGER_COLUMNS_RPC = "fetch_manager_rankings_v162"
 
 # Supabase Auth (Frontend JWT validation and RLS usage)
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")

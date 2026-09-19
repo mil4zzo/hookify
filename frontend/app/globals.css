@@ -44,14 +44,130 @@
     var(--gradient-fill);
 }
 
+
+
+
+/* GATILHO DE CAMPO (seletor, combobox, botao de filtro, seletor de periodo).
+   Mesma luz do botao secundario, mas SEM o fio de 1px no topo: o gatilho tem borda
+   propria, e o fio somado a ela lia como uma borda superior grossa. Aqui a luz vem so
+   do degrade — o topo do degrade e o proprio fio. Campo de TEXTO nao entra: nele se
+   escreve, entao continua chapado. Sem sombra de contato: sombra e do BOTAO, que executa
+   uma acao; o gatilho so guarda um valor, e a borda ja o separa do fundo. */
+.control-lit {
+  background-image: linear-gradient(
+    180deg,
+    oklch(1 0 0 / 0.07),
+    oklch(1 0 0 / 0) 55%,
+    oklch(0 0 0 / 0.06)
+  );
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.control-lit:disabled { background-image: none; }
+
+/* ESTADO PRESSIONADO — a contraparte de `btn-lit`: mesma cor, luz invertida.
+   Clicavel tem relevo (a luz cai de cima); o que JA foi acionado afunda (a luz do topo
+   vira sombra interna curta). Vale para aba ativa, item de menu da pagina atual, dia
+   escolhido no calendario e opcao selecionada — nunca para hover, que e so antecipacao. */
+.state-pressed {
+  background-color: var(--primary);
+  background-image: linear-gradient(
+    180deg,
+    oklch(0 0 0 / 0.16),
+    oklch(0 0 0 / 0) 55%,
+    oklch(1 0 0 / 0.10)
+  );
+  box-shadow:
+    inset 0 1px 0 oklch(0 0 0 / 0.45),
+    inset 0 2px 2px -1px oklch(0 0 0 / 0.38),
+    inset 0 -1px 0 oklch(1 0 0 / 0.16);
+}
+
+/* Dia escolhido no calendario: o mesmo estado, pelo atributo que a biblioteca escreve. */
+[data-slot="calendar"] [data-selected-single="true"],
+[data-slot="calendar"] [data-range-start="true"],
+[data-slot="calendar"] [data-range-end="true"] {
+  background-image: linear-gradient(180deg, oklch(0 0 0 / 0.16), oklch(0 0 0 / 0) 55%, oklch(1 0 0 / 0.10));
+  box-shadow:
+    inset 0 1px 0 oklch(0 0 0 / 0.45),
+    inset 0 2px 2px -1px oklch(0 0 0 / 0.38),
+    inset 0 -1px 0 oklch(1 0 0 / 0.16);
+}
+
+/* BOTAO — UMA receita de luz, tres camadas.
+   A luz cai de cima: degrade vertical curto, fio claro na primeira linha de pixels e
+   sombra fina de contato embaixo. Pressionado inverte (a luz do topo vira sombra).
+   O degrade RADIAL antigo (.primary-gradient e familia) continua existindo para o cartao
+   do toast de progresso, que e superficie grande e tem desenho proprio. */
+.btn-lit {
+  --lit: var(--primary);
+  background-color: var(--lit);
+  background-image: linear-gradient(
+    180deg,
+    oklch(1 0 0 / 0.16),
+    oklch(1 0 0 / 0) 52%,
+    oklch(0 0 0 / 0.10)
+  );
+  box-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 0.28),
+    inset 0 -1px 0 oklch(0 0 0 / 0.20),
+    0 1px 1.5px oklch(0 0 0 / 0.35);
+  text-shadow: 0 1px 1px oklch(0 0 0 / 0.35);
+  transition: filter 0.15s ease, box-shadow 0.15s ease;
+}
+/* O tom do TEXTO nao serve de preenchimento: medido no tema escuro, branco sobre
+   --success da 2,03:1 e sobre --destructive da 2,70:1 (o minimo e 4,5). Os tons abaixo
+   passam — success-800 6,27:1 e destructive-600 4,63:1 — e o azul primario, a referencia,
+   tem 4,97:1. Os tokens de texto/indicador continuam claros, onde brilham. */
+.btn-lit-success { --lit: var(--success-800); }
+.btn-lit-destructive { --lit: var(--destructive-600); }
+.btn-lit:hover { filter: brightness(1.07); }
+.btn-lit:active,
+.btn-lit[data-state="on"],
+.btn-lit[data-state="open"] {
+  filter: brightness(0.96);
+  box-shadow:
+    inset 0 1px 0 oklch(0 0 0 / 0.45),
+    inset 0 2px 2px -1px oklch(0 0 0 / 0.38),
+    inset 0 -1px 0 oklch(1 0 0 / 0.16);
+}
+.btn-lit:disabled { filter: none; box-shadow: none; background-image: none; text-shadow: none; }
+
+/* Secundario: a mesma luz sobre um veu da cor do texto — funciona em qualquer nivel da
+   escada, porque e transparencia e nao um cinza fixo. */
+.btn-tonal {
+  background-color: oklch(from var(--foreground) l c h / 0.10);
+  background-image: linear-gradient(180deg, oklch(1 0 0 / 0.07), oklch(1 0 0 / 0) 60%);
+  box-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 0.16),
+    inset 0 -1px 0 oklch(0 0 0 / 0.16),
+    0 1px 1.5px oklch(0 0 0 / 0.26);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-tonal:hover { background-color: oklch(from var(--foreground) l c h / 0.16); }
+.btn-tonal:active,
+.btn-tonal[data-state="open"] {
+  background-color: oklch(from var(--foreground) l c h / 0.08);
+  box-shadow: inset 0 1px 0 oklch(0 0 0 / 0.35), inset 0 2px 2px -1px oklch(0 0 0 / 0.30);
+}
+.btn-tonal:disabled { box-shadow: none; background-image: none; }
+
 /* Primary radial gradient */
+/* FOCO POR DENTRO — o anel externo (ring + ring-offset) ocupa 4px fora da caixa e
+   QUALQUER container com rolagem o corta (havia 20 no app). Desenhado para dentro, com
+   outline de deslocamento negativo, nao existe o que cortar. Campos usam a propria borda
+   em azul; botoes e controles sem borda usam este utilitario. */
+.focus-inset:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 .primary-gradient {
   --gradient-fill: radial-gradient(
     circle at 50% 100%,
     color-mix(in oklab, var(--primary-400) 95%, transparent),
     color-mix(in oklab, var(--primary) 92%, transparent) 34%,
     color-mix(in oklab, var(--primary-800) 98%, transparent) 72%,
-    var(--primary-900) 100%
+    var(--primary-950) 100%
   );
   --gradient-glow: 0px 0px 18px color-mix(in oklab, var(--primary-600) 10%, transparent);
   --gradient-glow-hover: 0px 0px 28px color-mix(in oklab, var(--primary-600) 42%, transparent);
@@ -73,7 +189,7 @@
     color-mix(in oklab, var(--success-400) 95%, transparent),
     color-mix(in oklab, var(--success-600) 92%, transparent) 34%,
     color-mix(in oklab, var(--success-800) 98%, transparent) 72%,
-    var(--success-900) 100%
+    var(--success-950) 100%
   );
   --gradient-glow: 0px 0px 18px color-mix(in oklab, var(--success-600) 10%, transparent);
   --gradient-glow-hover: 0px 0px 28px color-mix(in oklab, var(--success-600) 25%, transparent);
@@ -180,16 +296,30 @@ html body[data-scroll-locked] {
   outline-offset: 2px;
 }
 
-/* Estilização global de scrollbars para todo o app */
-* {
-  /* Firefox */
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 40%, transparent) transparent;
+/* Estilização global de scrollbars para todo o app.
+   MEDIDO (Chromium/Opera, 2026-09-18): quando um elemento declara as propriedades
+   PADRAO (`scrollbar-width`/`scrollbar-color`), o Chromium IGNORA todo o estilo
+   `::-webkit-scrollbar` dele e desenha a barra do sistema — que no Windows vem com as
+   setas de rolagem. As duas receitas nao convivem. Por isso as propriedades padrao
+   ficam so onde os pseudo-elementos nao existem (Firefox). */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 40%, transparent) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
+}
+
+/* Sem as setas do sistema: elas so aparecem em algumas plataformas e quebram a barra
+   fina que o resto da regra desenha. */
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 *::-webkit-scrollbar-track {
@@ -399,7 +529,7 @@ html body[data-scroll-locked] {
 .animated-gradient-primary {
   position: relative;
   padding: 2px;
-  border-radius: 0.25rem; /* rounded equivalente */
+  border-radius: 0.25rem; /* = rounded-sm */
 }
 
 .animated-gradient-primary::before {
@@ -421,7 +551,7 @@ html body[data-scroll-locked] {
   animation: gradient-shift 8s linear infinite;
   pointer-events: none;
   z-index: 0;
-  border-radius: 0.25rem; /* rounded equivalente */
+  border-radius: 0.25rem; /* = rounded-sm */
   opacity: 1;
 }
 
@@ -429,7 +559,7 @@ html body[data-scroll-locked] {
   position: relative;
   z-index: 1;
   background: var(--background);
-  border-radius: 0.25rem; /* rounded equivalente */
+  border-radius: 0.25rem; /* = rounded-sm */
   width: 100%;
   height: 100%;
 }

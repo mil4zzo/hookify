@@ -128,16 +128,16 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
       <div className="flex flex-col gap-4">
         <p className="text-sm text-muted-foreground">
           Link público em formato stories com {items.length} criativo{items.length !== 1 ? "s" : ""} e as métricas do
-          período <span className="font-medium text-text">{formatDatePt(dateStart)} – {formatDatePt(dateStop)}</span>.
+          período <span className="font-medium text-foreground">{formatDatePt(dateStart)} – {formatDatePt(dateStop)}</span>.
         </p>
 
-        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+        <div className="max-h-72 divide-y divide-border overflow-y-auto rounded-md border border-border bg-background">
           {items.map((row) => (
-            <div key={row.ad_name} className="flex items-center gap-3 rounded-md border border-border bg-card px-2.5 py-1.5">
+            <div key={row.ad_name} className="flex items-center gap-3 px-2.5 py-1.5">
               <ThumbnailImage src={getAdThumbnail(row)} size="sm" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{row.ad_name}</p>
-                <p className="text-2xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {formatCurrency(Number(row.spend || 0))}
                   {Number.isFinite(row.ctr) ? ` · CTR ${(Number(row.ctr) * 100).toFixed(2)}%` : ""}
                 </p>
@@ -165,7 +165,7 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
           <div className="space-y-2">
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-sm font-medium">Métricas em destaque</p>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 {highlights.length}/{MAX_HIGHLIGHT_METRICS} · aparecem sem precisar expandir
               </p>
             </div>
@@ -182,8 +182,8 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
                     className={cn(
                       "rounded-full border px-2.5 py-1 text-xs transition-colors",
                       isSelected
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-card text-muted-foreground hover:text-text",
+                        ? "border-primary state-pressed text-white"
+                        : "border-border bg-surface-2 text-muted-foreground hover:bg-accent hover:text-foreground",
                     )}
                   >
                     {option.label}
@@ -207,7 +207,7 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
                 Copiar
               </Button>
             </div>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Vídeos usam a CDN da Meta e podem expirar antes do link — as métricas continuam visíveis.
             </p>
           </div>

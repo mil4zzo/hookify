@@ -72,6 +72,11 @@ export const colorTokenDefinitions: ColorTokenDef[] = [
   { name: "ring-foreground", value: "var(--ring-foreground)", category: "Componentes" },
 
   // === SUPERFÍCIES ===
+  { name: "level-0", value: "var(--level-0)", category: "Superfícies" },
+  { name: "level-1", value: "var(--level-1)", category: "Superfícies" },
+  { name: "level-2", value: "var(--level-2)", category: "Superfícies" },
+  { name: "level-3", value: "var(--level-3)", category: "Superfícies" },
+  { name: "level-4", value: "var(--level-4)", category: "Superfícies" },
   { name: "surface", value: "var(--surface)", category: "Superfícies" },
   { name: "surface-fill", value: "var(--surface-fill)", category: "Superfícies" },
   { name: "surface-2", value: "var(--surface-2)", category: "Superfícies" },
@@ -81,8 +86,6 @@ export const colorTokenDefinitions: ColorTokenDef[] = [
   { name: "muted-20", value: "color-mix(in oklab, var(--muted) 20%, var(--background))", category: "Superfícies" },
   { name: "accent", value: "var(--accent)", category: "Superfícies" },
   { name: "accent-foreground", value: "var(--accent-foreground)", category: "Superfícies" },
-  { name: "secondary", value: "var(--secondary)", category: "Superfícies" },
-  { name: "secondary-foreground", value: "var(--secondary-foreground)", category: "Superfícies" },
 
   // === BRAND ===
   { name: "primary", value: "var(--primary)", category: "Brand" },

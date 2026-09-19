@@ -126,7 +126,7 @@ export function TranscriptionStatusDialog({ isOpen, onClose, packId, packName, o
       showCloseButton={false}
     >
       <div className="flex flex-col gap-6 py-4">
-        <h2 className="text-xl font-semibold text-text">Transcrição — {packName}</h2>
+        <h2 className="text-xl font-semibold text-foreground">Transcrição — {packName}</h2>
 
         {isLoading && <TranscriptionStatusSkeleton />}
 
@@ -334,7 +334,7 @@ function TranscriptionStatusSkeleton() {
 
       {/* espelha TabsList: mesma moldura, 3 triggers dividindo a largura */}
       <div>
-        <div className="flex w-full items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-elevation-raised">
+        <div className="flex w-full items-center gap-1 rounded-lg border border-border bg-background p-1">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-control-compact flex-1 rounded-md" />
           ))}
@@ -351,7 +351,7 @@ function TranscriptionStatusSkeleton() {
             {SKELETON_ROW_WIDTHS.map((width, i) => (
               <div key={i} className="flex items-center gap-3 p-3">
                 <Skeleton className="h-4 w-4 shrink-0 rounded-sm" />
-                <Skeleton className="h-9 w-9 shrink-0 rounded" />
+                <Skeleton className="h-9 w-9 shrink-0 rounded-sm" />
                 <Skeleton className={cn("h-4", width)} />
               </div>
             ))}
@@ -377,7 +377,7 @@ function AdRow({ ad, checked, onToggle }: AdRowProps) {
     <label className="flex w-full cursor-pointer select-none items-center rounded-md p-3 hover:bg-accent transition-colors gap-3">
       <Checkbox checked={checked} onCheckedChange={() => onToggle()} />
       <Thumbnail url={ad.thumbnail_url} />
-      <span className="min-w-0 truncate text-sm text-text flex-1">{ad.ad_name}</span>
+      <span className="min-w-0 truncate text-sm text-foreground flex-1">{ad.ad_name}</span>
     </label>
   );
 }
@@ -387,7 +387,7 @@ function ProcessingAdRow({ ad }: { ad: TranscriptionAdInfo }) {
     <div className="flex items-center gap-3 rounded-md p-3 opacity-50">
       <IconLoader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
       <Thumbnail url={ad.thumbnail_url} />
-      <span className="min-w-0 truncate text-sm text-text flex-1">{ad.ad_name}</span>
+      <span className="min-w-0 truncate text-sm text-foreground flex-1">{ad.ad_name}</span>
     </div>
   );
 }
@@ -396,7 +396,7 @@ function ReadOnlyAdRow({ ad }: { ad: TranscriptionAdInfo }) {
   return (
     <div className="flex items-center gap-3 rounded-md p-3">
       <Thumbnail url={ad.thumbnail_url} />
-      <span className="min-w-0 truncate text-sm text-text flex-1">{ad.ad_name}</span>
+      <span className="min-w-0 truncate text-sm text-foreground flex-1">{ad.ad_name}</span>
     </div>
   );
 }
@@ -404,9 +404,9 @@ function ReadOnlyAdRow({ ad }: { ad: TranscriptionAdInfo }) {
 function Thumbnail({ url }: { url?: string | null }) {
   if (url) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={url} alt="" className="h-9 w-9 shrink-0 rounded object-cover" />;
+    return <img src={url} alt="" className="h-9 w-9 shrink-0 rounded-sm object-cover" />;
   }
-  return <div className="h-9 w-9 shrink-0 rounded bg-input-30" />;
+  return <div className="h-9 w-9 shrink-0 rounded-sm bg-border" />;
 }
 
 function AdBreakdownBar({
@@ -437,7 +437,7 @@ function AdBreakdownBar({
     <div className="flex flex-col gap-2.5">
       <span className="text-sm text-muted-foreground">
         Dos{" "}
-        <span className="font-semibold text-text">{total}</span>{" "}
+        <span className="font-semibold text-foreground">{total}</span>{" "}
         de vídeo:
       </span>
 

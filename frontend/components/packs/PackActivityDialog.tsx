@@ -12,6 +12,7 @@ import {
 
 import { AppDialog } from "@/components/common/AppDialog";
 import { Button } from "@/components/ui/button";
+import { InlineNotice } from "@/components/common/States";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePackActivity } from "@/lib/hooks/usePackActivity";
 import type { PackActionVerb, PackActivityEntry } from "@/lib/api/schemas";
@@ -43,6 +44,7 @@ const VERB_LABEL: Record<PackActionVerb, string> = {
   "pack.judgment": "mudou os critérios de julgamento",
   "pack.auto_refresh": "mudou a atualização automática",
   "pack.rename": "renomeou o pack",
+  "pack.date_range": "alterou o período do pack",
   "pack.delete": "apagou o pack",
   "share.grant": "deu acesso a",
   "share.role": "mudou o papel de",
@@ -95,6 +97,12 @@ function describeDetail(entry: PackActivityEntry): string | null {
   if (entry.action === "pack.rename") {
     return d.from && d.to ? `«${String(d.from)}» → «${String(d.to)}»` : null;
   }
+  if (entry.action === "pack.date_range") {
+    const from = d.from as { date_start?: string; date_stop?: string } | undefined;
+    const to = d.to as { date_start?: string; date_stop?: string } | undefined;
+    const fmt = (s?: string) => (s ? s.slice(0, 10).split("-").reverse().join("/") : "?");
+    return from && to ? `${fmt(from.date_start)} → ${fmt(from.date_stop)} virou ${fmt(to.date_start)} → ${fmt(to.date_stop)}` : null;
+  }
   if (entry.action === "pack.auto_refresh") {
     return d.to === true ? "ligou" : "desligou";
   }
@@ -137,7 +145,7 @@ function ActivityRow({ entry }: { entry: PackActivityEntry }) {
     <li className="flex gap-3 border-b border-border py-3 last:border-b-0">
       <IconUserCircle className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="text-sm text-text">
+        <p className="text-sm text-foreground">
           <span className="font-medium">{entry.actor_name || "Alguém"}</span>{" "}
           <span className="text-muted-foreground">{VERB_LABEL[entry.action] ?? entry.action}</span>
           {target && <span className="font-medium"> {target}</span>}
@@ -161,7 +169,7 @@ function ActivityRow({ entry }: { entry: PackActivityEntry }) {
         {/* Falha registrada de propósito: "tentei pausar e não pausou" é
             exatamente a pergunta que chega no suporte sem esta linha. */}
         {failed && (
-          <p className="mt-1 flex items-start gap-1.5 text-2xs text-destructive">
+          <p className="mt-1 flex items-start gap-1.5 text-xs text-destructive">
             <IconAlertTriangle className="mt-px h-3 w-3 shrink-0" />
             <span>Não concluído{entry.error ? `: ${entry.error}` : ""}</span>
           </p>
@@ -206,7 +214,7 @@ export function PackActivityDialog({ pack, open, onOpenChange }: PackActivityDia
     <AppDialog isOpen={open} onClose={() => onOpenChange(false)} size="lg" title="Histórico do pack">
       <div className="space-y-4">
         <header className="space-y-1">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-text">
+          <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
             <IconHistory className="h-5 w-5" />
             Histórico de «{pack.name}»
           </h2>
@@ -242,11 +250,11 @@ export function PackActivityDialog({ pack, open, onOpenChange }: PackActivityDia
             Carregando histórico...
           </div>
         ) : isError ? (
-          <p className="rounded-md border border-border bg-background p-4 text-sm text-muted-foreground">
-            Não foi possível carregar o histórico{error instanceof Error ? `: ${error.message}` : ""}.
-          </p>
+          <InlineNotice tone="destructive" title="Não foi possível carregar o histórico">
+            {error instanceof Error ? error.message : "Tente abrir de novo em instantes."}
+          </InlineNotice>
         ) : entries.length === 0 ? (
-          <p className="rounded-md border border-border bg-background p-4 text-sm text-muted-foreground">
+          <p className="py-10 text-center text-sm text-muted-foreground">
             Nenhuma ação registrada neste pack ainda. Pausar um anúncio, mudar um orçamento
             ou atualizar os dados aparece aqui.
           </p>
@@ -270,7 +278,7 @@ export function PackActivityDialog({ pack, open, onOpenChange }: PackActivityDia
               </Button>
             )}
 
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               O histórico guarda os últimos 365 dias.
             </p>
           </>

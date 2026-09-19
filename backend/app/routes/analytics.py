@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Literal, Set, Tuple
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+import json
 import logging
 import time
 
@@ -13,13 +14,17 @@ from app.core.supabase_retry import with_postgrest_retry
 from app.core.db_concurrency import db_slot
 from app.core.client_disconnect import ClientGone, abort_if_client_gone
 from app.core.auth import get_current_user
+from fastapi.responses import JSONResponse, Response
+from postgrest.exceptions import APIError
+from app.core import config as _config
 from app.core.config import ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS
 from app.services import supabase_repo
 from app.services import entity_performance as EP
 from app.services.pack_access import assert_pack_role, resolve_entity_pack_scope
 from app.services import pack_action_log
 from app.services.ad_media import resolve_media_type
-from app.services.thumbnail_cache import build_public_storage_url, DEFAULT_BUCKET
+from app.services.manager_columns import as_row_payload
+from app.services.thumbnail_cache import build_public_storage_url, public_storage_prefix, DEFAULT_BUCKET
 
 try:
     import httpx
@@ -44,47 +49,48 @@ def _get_analytics_supabase(jwt_token: str):
 
 
 def _is_transient_analytics_rpc_error(error: Exception) -> bool:
-    # 57014 (statement timeout) NÃO é transitório: a retentativa cai na mesma
-    # conexão do pool e re-executa a mesma query, só dobrando a carga no banco.
+    """Repetir esta RPC recuperaria alguma coisa?
+
+    Mesma regra de `app/core/supabase_retry.py` (a tabela está lá): só repete
+    quando o trabalho NÃO aconteceu. Timeout de leitura significa que o banco
+    recebeu o pedido e está trabalhando — repetir não cancela a consulta
+    anterior, só empilha uma cópia. Aqui isso doía o dobro: as RPCs do Manager
+    são as mais pesadas do app.
+
+    Duas armadilhas que esta versão fecha, e que a anterior tinha:
+    - o marcador de texto `"Timeout"` casava com QUALQUER timeout, ReadTimeout
+      incluído, antes mesmo de olhar o tipo da exceção;
+    - `httpx.TimeoutException` é a classe-MÃE de ReadTimeout — listá-la trazia
+      o ReadTimeout de volta por herança.
+    """
+    # O banco desistiu sozinho (statement timeout): repetir cai na mesma conexão
+    # do pool e re-executa a mesma consulta, só dobrando a carga.
     if getattr(error, "code", None) == "57014":
         return False
 
+    # Nome exato da classe — barra antes de qualquer heurística de texto/herança.
+    if type(error).__name__ in ("ReadTimeout", "WriteTimeout", "TimeoutException"):
+        return False
+
     text = str(error or "")
-    transient_markers = (
-        "ReadTimeout",
-        "ConnectTimeout",
-        "Timeout",
-        "timed out",
-        "connection reset",
-        "temporarily unavailable",
-    )
-    if any(marker in text for marker in transient_markers):
+    if "57014" in text or "statement timeout" in text.lower():
+        return False
+    # Sem "Timeout"/"timed out" aqui: eram o caminho pelo qual o ReadTimeout
+    # entrava pelo texto, sem nunca passar pela checagem de tipo abaixo.
+    if any(m in text for m in ("connection reset", "temporarily unavailable", "Server disconnected")):
         return True
 
     transient_types: List[type] = []
-    if httpx is not None:
-        transient_types.extend(
-            [
-                getattr(httpx, "ReadTimeout", tuple()),
-                getattr(httpx, "ConnectTimeout", tuple()),
-                getattr(httpx, "TimeoutException", tuple()),
-                getattr(httpx, "ReadError", tuple()),
-                getattr(httpx, "ConnectError", tuple()),
-                getattr(httpx, "NetworkError", tuple()),
-            ]
-        )
-    if httpcore is not None:
-        transient_types.extend(
-            [
-                getattr(httpcore, "ReadTimeout", tuple()),
-                getattr(httpcore, "ConnectTimeout", tuple()),
-                getattr(httpcore, "TimeoutException", tuple()),
-                getattr(httpcore, "ReadError", tuple()),
-                getattr(httpcore, "ConnectError", tuple()),
-                getattr(httpcore, "NetworkError", tuple()),
-            ]
-        )
-    transient_types = [t for t in transient_types if isinstance(t, type)]
+    for modulo in (httpx, httpcore):
+        if modulo is None:
+            continue
+        # Só folhas de "não aconteceu" — nunca TimeoutException nem NetworkError
+        # (que é mãe de ConnectError, ReadError E WriteError, mas não de timeouts;
+        # fica de fora por simetria: a lista abaixo é a intenção escrita).
+        for nome in ("ConnectError", "ConnectTimeout", "PoolTimeout", "ReadError", "WriteError", "RemoteProtocolError"):
+            cls = getattr(modulo, nome, None)
+            if isinstance(cls, type):
+                transient_types.append(cls)
     return bool(transient_types and isinstance(error, tuple(transient_types)))
 
 
@@ -174,6 +180,11 @@ class RankingsRequest(BaseModel):
     )
     series_window: Optional[int] = Field(default=None, description="Limitar series aos Ãºltimos N dias do range. Se None, usa range completo.")
     offset: int = Field(default=0, ge=0, description="Offset para paginaÃ§Ã£o server-side")
+    # 161: "columns" = a resposta da v161 repassada como veio do banco (uma lista por
+    # campo em `data_columns`); o frontend monta as linhas. "rows" (padrão) = o
+    # formato antigo, para quem ainda não pede colunas (aba aberta com o JavaScript
+    # de antes do deploy).
+    format: Literal["rows", "columns"] = "rows"
     include_available_conversion_types: bool = Field(
         # DEFAULT FALSE de proposito (2026-08-25): calcular esta lista expande ~70 tipos
         # de conversao do jsonb linha a linha. Medido com EXPLAIN ANALYZE: +0,8 s numa
@@ -512,18 +523,85 @@ def _get_rankings_core_v2_rpc(req: RankingsRequest, user: Dict[str, Any], sb) ->
     return _normalize_rankings_rpc_response(rpc_result.data)
 
 
+def _get_rankings_v161_raw(
+    req: RankingsRequest,
+    user: Dict[str, Any],
+    sb,
+    *,
+    thumb_prefix: Optional[str],
+) -> bytes:
+    """A resposta da v161 como BYTES, sem decodificar.
+
+    POR QUE BYTES
+    -------------
+    Decodificar a resposta em objetos Python e reescrevê-la custava, medido em 16/09
+    com 10 mil linhas, 1–3 s só no `jsonable_encoder` do FastAPI, mais ~0,5 s de
+    `json.loads`/`json.dumps` — para devolver um JSON que o banco já tinha montado.
+    Com a 161 o banco entrega a resposta pronta (miniatura e `status_resolved`
+    inclusos), e a rota só repassa.
+
+    MESMA REQUISIÇÃO DA BIBLIOTECA
+    ------------------------------
+    `sb.rpc(...)` monta caminho, corpo e cabeçalhos; aqui só trocamos o `.execute()`
+    (que decodifica) pela chamada direta na MESMA sessão. A sessão é a
+    `_SlottedHTTPXClient`: o teto de concorrência de banco e o JWT do usuário vêm
+    junto. Erro do PostgREST vira o mesmo `APIError` do `.execute()`, com `.code`
+    (o `57014` continua sendo reconhecido pelo retry).
+    """
+    f = req.filters or RankingsFilters()
+    params: Dict[str, Any] = {
+        "p_user_id": user["user_id"],
+        "p_date_start": req.date_start,
+        "p_date_stop": req.date_stop,
+        "p_group_by": req.group_by,
+        "p_pack_ids": req.pack_ids,
+        "p_account_ids": f.adaccount_ids,
+        "p_campaign_name_contains": f.campaign_name_contains,
+        "p_adset_name_contains": f.adset_name_contains,
+        "p_ad_name_contains": f.ad_name_contains,
+        "p_campaign_id": f.campaign_id,
+        "p_action_type": req.action_type,
+        "p_include_leadscore": bool(req.include_leadscore),
+        "p_include_custom": bool(req.include_custom),
+        "p_include_available_conversion_types": bool(req.include_available_conversion_types),
+        "p_limit": max(1, int(req.limit or 500)),
+        "p_offset": max(0, int(req.offset or 0)),
+        "p_order_by": (req.order_by or "spend"),
+        "p_thumb_public_prefix": thumb_prefix,
+    }
+    abort_if_client_gone("rankings:antes_do_slot")
+    # Slot explícito pelo mesmo motivo do `_get_rankings_core_v2_rpc`: checar
+    # desconexão DEPOIS de ganhar a vez e ANTES de disparar a consulta.
+    with db_slot("rankings_v161_rpc"):
+        abort_if_client_gone("rankings:rpc_principal")
+        rb = sb.rpc(_config.ANALYTICS_MANAGER_COLUMNS_RPC, params)
+        r = rb.session.request(rb.http_method, rb.path, json=rb.json, params=rb.params, headers=rb.headers)
+    if not r.is_success:
+        try:
+            erro = r.json()
+        except ValueError:
+            erro = {"message": r.text[:500], "code": str(r.status_code), "hint": None, "details": None}
+        raise APIError(erro if isinstance(erro, dict) else {"message": str(erro)[:500], "code": str(r.status_code)})
+    return r.content
+
+
 def _get_rankings_core_v2_rpc_with_retry(
     req: RankingsRequest,
     user: Dict[str, Any],
     sb,
     *,
     max_attempts: int,
-) -> Dict[str, Any]:
-    """Executa RPC agregada com retry curto apenas para falhas transitÃ³rias."""
+    rpc_call=None,
+) -> Any:
+    """Executa RPC agregada com retry curto apenas para falhas transitÃ³rias.
+
+    `rpc_call(req, user, sb)`: a chamada a repetir (padrão: a v155 via core_v2).
+    """
+    call = rpc_call or _get_rankings_core_v2_rpc
     attempts = max(1, int(max_attempts or 1))
     for attempt in range(1, attempts + 1):
         try:
-            return _get_rankings_core_v2_rpc(req, user, sb)
+            return call(req, user, sb)
         except ClientGone:
             # Cancelamento não é falha de RPC: não re-tentar, não virar 500.
             # Guarda obrigatória — ClientGone é Exception comum e este `except
@@ -911,6 +989,61 @@ def _hydrate_transcription_flags_for_rankings_rows(
     return flagged
 
 
+def _get_rankings_v161_response(
+    req: RankingsRequest,
+    user: Dict[str, Any],
+    sb,
+    *,
+    started_at: float,
+    is_probe: bool,
+) -> Response:
+    """Caminho da 161: a v161 responde pronta; a rota repassa.
+
+    `format="columns"`: os bytes do banco, sem tocar. `format="rows"` (aba aberta com
+    o JavaScript anterior ao deploy): as colunas viram linhas aqui e a resposta tem o
+    formato antigo — sem a hidratação Python, que a 161 já fez no banco, e sem o
+    `jsonable_encoder` (JSONResponse serializa direto).
+    """
+    thumb_prefix = public_storage_prefix(DEFAULT_BUCKET)
+    try:
+        raw = _get_rankings_core_v2_rpc_with_retry(
+            req,
+            user,
+            sb,
+            max_attempts=2 if req.group_by == "ad_id" else 1,
+            rpc_call=lambda r, u, s: _get_rankings_v161_raw(r, u, s, thumb_prefix=thumb_prefix),
+        )
+    except ClientGone:
+        raise
+    except Exception as e:
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        logger.exception(
+            "[rankings] rpc_failed v161 elapsed_ms=%.2f group_by=%s range=%s..%s packs=%s limit=%s format=%s is_probe=%s error=%s",
+            elapsed_ms, req.group_by, req.date_start, req.date_stop, len(req.pack_ids or []),
+            int(req.limit or 0), req.format, is_probe, e,
+        )
+        raise HTTPException(status_code=500, detail="Erro ao consultar analytics agregados.")
+
+    rpc_ms = (time.perf_counter() - started_at) * 1000.0
+    # O navegador pode ter desistido durante a consulta: não montar resposta para ninguém.
+    abort_if_client_gone("rankings:resposta")
+
+    if req.format == "columns":
+        logger.info(
+            "[rankings] rpc_success %s format=columns elapsed_ms=%.2f group_by=%s range=%s..%s packs=%s bytes=%s is_probe=%s",
+            _config.ANALYTICS_MANAGER_COLUMNS_RPC, rpc_ms, req.group_by, req.date_start, req.date_stop, len(req.pack_ids or []), len(raw), is_probe,
+        )
+        return Response(content=raw, media_type="application/json")
+
+    primary = _normalize_rankings_rpc_response(as_row_payload(json.loads(raw)))
+    logger.info(
+        "[rankings] rpc_success %s format=rows elapsed_ms=%.2f total_ms=%.2f group_by=%s range=%s..%s packs=%s rows=%s bytes=%s is_probe=%s",
+        _config.ANALYTICS_MANAGER_COLUMNS_RPC, rpc_ms, (time.perf_counter() - started_at) * 1000.0, req.group_by, req.date_start, req.date_stop,
+        len(req.pack_ids or []), len(primary.get("data") or []), len(raw), is_probe,
+    )
+    return JSONResponse(content=primary)
+
+
 @router.post("/rankings")
 @router.post("/ad-performance")
 def get_rankings(req: RankingsRequest, user=Depends(get_current_user)):
@@ -947,6 +1080,8 @@ def get_rankings(req: RankingsRequest, user=Depends(get_current_user)):
         req.action_type or "",
         is_probe,
     )
+    if _config.ANALYTICS_MANAGER_V161:
+        return _get_rankings_v161_response(req, user, sb, started_at=started_at, is_probe=is_probe)
     try:
         max_rpc_attempts = 2 if req.group_by == "ad_id" else 1
         primary = _get_rankings_core_v2_rpc_with_retry(
@@ -1184,18 +1319,27 @@ def _entity_child_item(
     mql: Optional[float],
     include_leadscore: bool,
     *,
-    series_null_when_empty: bool = False,
+    incluir_serie: bool = True,
 ) -> Dict[str, Any]:
     """Linha-filha (um anúncio) no contrato de /children — comum a ad-name e adset-id.
 
-    `series_null_when_empty`: os filhos por ad_name sempre devolveram `series: null`
-    para o anúncio sem nenhum dia no eixo de 5 dias (os de adset devolvem o objeto
-    com nulls). Contrato mantido — provado pelo diferencial.
+    `incluir_serie=False`: `series` sai como `null` para TODA linha. As telas de
+    filhos não desenham a mini-série — quem a usa é o modal de um anúncio, que a
+    busca por `/rankings/ad-id/{id}` (mesmo `EP.series_of`, mesmos 5 dias). Medido
+    em 15/09 com 630 anúncios: a série era 35% do que saía do banco e ~1/3 do tempo.
+    Devolver `null` explícito, e não um objeto de nulls, deixa o contrato legível:
+    "esta rota não tem série", em vez de "esta rota tem série sem dados".
+
+    HISTÓRICO, para quem um dia religar a série aqui: havia um
+    `series_null_when_empty` porque as duas rotas divergiam — o filho por ad_name
+    devolvia `null` para o anúncio sem nenhum dia no eixo de 5 dias, e o de adset
+    devolvia o objeto com nulls. Com as duas em `null` sempre, esse flag passou a
+    não ter efeito observável e saiu (160). Religar a série exige decidir de novo
+    o que fazer com o anúncio sem dia no eixo.
     """
     t = EP.totals_of(group)
     d = EP.derived_of(t)
     status = group.get("effective_status")
-    has_axis_days = any(str((day or {}).get("date") or "")[:10] in axis for day in (group.get("days") or []))
     return {
         "account_id": group.get("account_id"),
         # Packs de onde vieram as metricas desta filha, restritos a selecao
@@ -1231,7 +1375,7 @@ def _entity_child_item(
         # 140: histogramas das colunas vinculadas ({} quando a rota não pediu)
         "custom_histograms": t["custom_histograms"],
         "thumbnail": _entity_thumbnail(group),
-        "series": None if (series_null_when_empty and not has_axis_days) else EP.series_of(group, axis, mql),
+        "series": None if not incluir_serie else EP.series_of(group, axis, mql),
     }
 
 
@@ -1244,7 +1388,10 @@ def _sort_children(items: List[Dict[str, Any]], order_by: Optional[str]) -> None
         items.sort(key=lambda x: (x.get(order) or 0), reverse=(order != "cpr"))
 
 
-@router.get("/rankings/ad-name/{ad_name}/details")
+# `:path` porque nome de anúncio pode ter "/": o servidor decodifica %2F antes de
+# escolher a rota, e `{ad_name}` não casa com barra (404 e "Erro ao carregar variações.").
+# O sufixo fixo (/details, /children, /history) desfaz a ambiguidade.
+@router.get("/rankings/ad-name/{ad_name:path}/details")
 def get_ad_name_details(
     ad_name: str,
     date_start: str,
@@ -1302,7 +1449,7 @@ def get_ad_name_details(
     }
 
 
-@router.get("/rankings/ad-name/{ad_name}/children")
+@router.get("/rankings/ad-name/{ad_name:path}/children")
 def get_rankings_children(
     ad_name: str,
     date_start: str,
@@ -1313,18 +1460,22 @@ def get_rankings_children(
     user=Depends(get_current_user),
     include_custom: bool = False,
 ):
-    """Linhas-filhas (um anúncio por ad_id) de um ad_name no período, com série de 5
-    dias (read model, migration 133). Com `pack_ids`, só os packs selecionados."""
+    """Linhas-filhas (um anúncio por ad_id) de um ad_name no período (read model,
+    migration 133). Com `pack_ids`, só os packs selecionados.
+
+    SEM mini-série por anúncio (160): a tabela de variações não a desenha, e montá-la
+    custava 35% do que saía do banco. Quem precisa da série é o modal de um anúncio,
+    que a busca por `/rankings/ad-id/{id}`."""
     axis = _axis_5_days(date_stop)
     payload = _entity_payload(
         user, date_start=date_start, date_stop=date_stop, entity="ad_name", entity_id=ad_name,
-        pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=5,
+        pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=0,
         include_custom=include_custom,
     )
     mql = payload["mql_leadscore_min"]
     items: List[Dict[str, Any]] = []
     for g in payload["groups"]:
-        item = _entity_child_item(g, axis, mql, include_leadscore, series_null_when_empty=True)
+        item = _entity_child_item(g, axis, mql, include_leadscore, incluir_serie=False)
         item["ad_name"] = ad_name
         items.append(item)
     _sort_children(items, order_by)
@@ -1343,8 +1494,11 @@ def get_campaign_children(
     user=Depends(get_current_user),
     include_custom: bool = False,
 ):
-    """Retorna linhas-filhas agregadas por adset_id para um campaign_id no perÃ­odo.
-    Inclui sÃ©ries de 5 dias (hook, spend, ctr, connect_rate, lpv, impressions, conversions).
+    """Retorna linhas-filhas agregadas por adset_id para um campaign_id no período.
+
+    SEM série: `include_series=False` abaixo. A docstring dizia o contrário e estava
+    errada desde antes da 160 — as três rotas que alimentam a tabela de filhos (esta,
+    a de ad_name e a de adset_id) devolvem `series` vazia ou nula.
     """
     req = RankingsRequest(
         date_start=date_start,
@@ -1361,8 +1515,17 @@ def get_campaign_children(
         include_custom=include_custom,
         include_available_conversion_types=False,
     )
-    sb = get_supabase_for_user(user["token"])
-    result = _get_rankings_core_v2_rpc(req, user, sb)
+    # Cliente do Manager: a função tem teto de 40 s no banco (164); o cliente comum
+    # desistiria aos 25 s e deixaria a consulta órfã.
+    sb = _get_analytics_supabase(user["token"])
+    if _config.ANALYTICS_MANAGER_V161:
+        # Sem prefixo de miniatura de propósito: esta rota nunca hidratou a miniatura
+        # do Storage, e as linhas de conjunto seguem como eram (a tela não a mostra).
+        result = _normalize_rankings_rpc_response(
+            as_row_payload(json.loads(_get_rankings_v161_raw(req, user, sb, thumb_prefix=None)))
+        )
+    else:
+        result = _get_rankings_core_v2_rpc(req, user, sb)
     items: List[Dict[str, Any]] = []
     for row in (result.get("data") or []):
         if not isinstance(row, dict):
@@ -1388,18 +1551,23 @@ def get_adset_children(
     user=Depends(get_current_user),
     include_custom: bool = False,
 ):
-    """Linhas-filhas (um anúncio por ad_id) de um adset_id no período, com série de 5
-    dias (read model, migration 133). Com `pack_ids`, só os packs selecionados."""
+    """Linhas-filhas (um anúncio por ad_id) de um adset_id no período (read model,
+    migration 133). Com `pack_ids`, só os packs selecionados.
+
+    SEM mini-série por anúncio (160) — mesma razão da rota por ad_name: a tabela de
+    filhos não desenha a série; o modal de um anúncio a busca por
+    `/rankings/ad-id/{id}`. Antes desta mudança esta rota devolvia o objeto de série
+    com os dados; agora devolve `null`."""
     axis = _axis_5_days(date_stop)
     payload = _entity_payload(
         user, date_start=date_start, date_stop=date_stop, entity="adset_id", entity_id=adset_id,
-        pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=5,
+        pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=0,
         include_custom=include_custom,
     )
     mql = payload["mql_leadscore_min"]
     items: List[Dict[str, Any]] = []
     for g in payload["groups"]:
-        item = _entity_child_item(g, axis, mql, include_leadscore)
+        item = _entity_child_item(g, axis, mql, include_leadscore, incluir_serie=False)
         items.append({
             "unique_id": None,
             "account_id": item["account_id"],
@@ -1621,7 +1789,7 @@ def get_ad_history(
     return {"data": EP.history_rows(EP.single_group(payload), axis, payload["mql_leadscore_min"])}
 
 
-@router.get("/rankings/ad-name/{ad_name}/history")
+@router.get("/rankings/ad-name/{ad_name:path}/history")
 def get_ad_name_history(
     ad_name: str,
     date_start: str,
@@ -2112,6 +2280,41 @@ def get_pack_activity(
     except Exception as e:
         logger.exception(f"Erro ao listar atividade do pack {pack_id}: {e}")
         raise HTTPException(status_code=500, detail="Erro ao listar atividade do pack")
+
+
+@router.get("/packs/{pack_id}/date-range/preview")
+def preview_pack_date_range(
+    pack_id: str,
+    date_start: str,
+    date_stop: str,
+    user=Depends(get_current_user),
+):
+    """O que SAI do pack se o período virar [date_start, date_stop]. Só leitura.
+
+    Alimenta o aviso do diálogo ("X dias saem, somando R$ Y") antes de confirmar.
+    Conta o dado real, não a janela declarada: existem linhas fora da janela do
+    próprio pack (847 no mapa em produção, medido na 146) e elas também saem.
+
+    Só o DONO: o período define o que o pack é, como o nome.
+    """
+    try:
+        access = assert_pack_role(user["user_id"], pack_id, roles=("dono",))
+        try:
+            date.fromisoformat(date_start)
+            date.fromisoformat(date_stop)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Datas inválidas. Use formato YYYY-MM-DD.")
+
+        return {
+            "success": True,
+            "pack_id": pack_id,
+            **supabase_repo.pack_trim_preview(pack_id, access.owner_id, date_start, date_stop),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Erro na prévia de período do pack {pack_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao calcular a prévia: {str(e)}")
 
 
 @router.patch("/packs/{pack_id}/name")

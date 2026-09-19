@@ -77,7 +77,7 @@ function RefList({ items }: { items: Array<{ token: string; value: string }> }) 
   return (
     <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
       {items.map((it) => (
-        <div key={it.token} className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted-20 px-2 py-1">
+        <div key={it.token} className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-2 py-1">
           <code className="text-xs text-foreground">{it.token}</code>
           <span className="text-xs text-muted-foreground">{it.value}</span>
         </div>
@@ -155,8 +155,8 @@ export default function DesignSystemPage() {
     >
       <div className="space-y-stack">
         <InlineNotice tone="info" title="Referência interna (dev)">
-          Tokens vivem em <code className="rounded bg-muted px-1 py-0.5">lib/design-system/themeDefinitions.ts</code> (gerados em <code className="rounded bg-muted px-1 py-0.5">app/theme-generated.css</code>) e mapeados em{" "}
-          <code className="rounded bg-muted px-1 py-0.5">tailwind.config.ts</code>. Guia completo em <code className="rounded bg-muted px-1 py-0.5">frontend/docs/DESIGN_SYSTEM.md</code>.
+          Tokens vivem em <code className="rounded-sm bg-surface-2 px-1 py-0.5">lib/design-system/themeDefinitions.ts</code> (gerados em <code className="rounded-sm bg-surface-2 px-1 py-0.5">app/theme-generated.css</code>) e mapeados em{" "}
+          <code className="rounded-sm bg-surface-2 px-1 py-0.5">tailwind.config.ts</code>. Guia completo em <code className="rounded-sm bg-surface-2 px-1 py-0.5">frontend/docs/DESIGN_SYSTEM.md</code>.
         </InlineNotice>
 
         {/* ===================== PALETA DE CORES ===================== */}
@@ -190,7 +190,7 @@ export default function DesignSystemPage() {
                             </div>
                             <div className="flex items-center justify-between gap-1 p-1.5">
                               <span className="truncate text-2xs font-medium text-foreground">{color.name}</span>
-                              <button type="button" onClick={() => copyToken(color)} className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={`Copiar ${snippet}`} aria-label={`Copiar ${snippet}`}>
+                              <button type="button" onClick={() => copyToken(color)} className="shrink-0 rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={`Copiar ${snippet}`} aria-label={`Copiar ${snippet}`}>
                                 <IconCopy className="h-3 w-3" />
                               </button>
                             </div>
@@ -201,7 +201,7 @@ export default function DesignSystemPage() {
                                 </code>
                               </div>
                             )}
-                            {copied === snippet && <span className="absolute bottom-6 left-1/2 z-20 -translate-x-1/2 rounded border border-border bg-popover px-1.5 py-0.5 text-[9px] text-popover-foreground shadow">Copiado</span>}
+                            {copied === snippet && <span className="absolute bottom-6 left-1/2 z-20 -translate-x-1/2 rounded-sm border border-border bg-popover px-1.5 py-0.5 text-[9px] text-popover-foreground shadow">Copiado</span>}
                           </div>
                         );
                       })}
@@ -220,7 +220,7 @@ export default function DesignSystemPage() {
               <div className="flex flex-wrap gap-4">
                 {(["sm", "md", "lg"] as const).map((r) => (
                   <div key={r} className="flex flex-col items-center gap-1">
-                    <div className={cn("h-16 w-16 border border-border bg-muted", r === "sm" && "rounded-sm", r === "md" && "rounded-md", r === "lg" && "rounded-lg")} />
+                    <div className={cn("h-16 w-16 border border-border bg-surface-2", r === "sm" && "rounded-sm", r === "md" && "rounded-md", r === "lg" && "rounded-lg")} />
                     <span className="text-xs text-muted-foreground">{r}</span>
                   </div>
                 ))}
@@ -257,7 +257,7 @@ export default function DesignSystemPage() {
               <div className="space-y-2">
                 {([["compact", "h-row-compact", "2.5rem"], ["detailed", "h-row-detailed", "7.5rem"]] as const).map(([label, cls, val]) => (
                   <div key={label} className="flex items-center gap-2">
-                    <div className={cn("w-28 rounded-md border border-border bg-muted", cls)} />
+                    <div className={cn("w-28 rounded-md border border-border bg-surface-2", cls)} />
                     <span className="text-xs text-muted-foreground">{label} · {val}</span>
                   </div>
                 ))}
@@ -269,7 +269,7 @@ export default function DesignSystemPage() {
                 {(["compact", "default", "spacious"] as const).map((d) => (
                   <div key={d} className="flex flex-col items-center gap-1">
                     <div className={cn("rounded-md border border-dashed border-primary-40 bg-primary-10", d === "compact" && "p-widget-compact", d === "default" && "p-widget-default", d === "spacious" && "p-widget-spacious")}>
-                      <div className="h-8 w-8 rounded bg-primary-40" />
+                      <div className="h-8 w-8 rounded-sm bg-primary-40" />
                     </div>
                     <span className="text-xs text-muted-foreground">{d}</span>
                   </div>
@@ -401,7 +401,7 @@ export default function DesignSystemPage() {
             <WidgetPanel title="Input" density="compact">
               <div className="space-y-2">
                 <Input placeholder="Default (h-control-default)" />
-                <Input size="sm" placeholder='size="sm" (h-control-compact)' />
+                <Input size="sm" placeholder='size="sm" (40px, px-3)' />
                 <Input disabled placeholder="Desabilitado" />
               </div>
             </WidgetPanel>
@@ -419,7 +419,7 @@ export default function DesignSystemPage() {
                 </Select>
                 <Select>
                   <SelectTrigger size="sm">
-                    <SelectValue placeholder='size="sm" (h-control-compact)' />
+                    <SelectValue placeholder='size="sm" (40px, px-3)' />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="a">Opção A</SelectItem>
@@ -432,7 +432,7 @@ export default function DesignSystemPage() {
             <WidgetPanel title="Combobox" description="select com busca" density="compact">
               <div className="space-y-2">
                 <Combobox value={comboboxValue} onValueChange={setComboboxValue} options={COMBOBOX_DEMO_OPTIONS} placeholder="Default (h-control-default)" />
-                <Combobox size="sm" value={comboboxValue} onValueChange={setComboboxValue} options={COMBOBOX_DEMO_OPTIONS} placeholder='size="sm" (h-control-compact)' />
+                <Combobox size="sm" value={comboboxValue} onValueChange={setComboboxValue} options={COMBOBOX_DEMO_OPTIONS} placeholder='size="sm" (40px, px-3)' />
               </div>
             </WidgetPanel>
 
@@ -522,7 +522,7 @@ export default function DesignSystemPage() {
         </Section>
 
         <p className="text-sm text-muted-foreground">
-          Documentação: <code className="rounded bg-muted px-1 py-0.5">frontend/docs/DESIGN_SYSTEM.md</code>
+          Documentação: <code className="rounded-sm bg-surface-2 px-1 py-0.5">frontend/docs/DESIGN_SYSTEM.md</code>
         </p>
       </div>
     </PageContainer>

@@ -1,5 +1,7 @@
 import { apiClient } from './client'
 import { getActiveCustomColumns } from '@/lib/metrics/customColumnsRegistry'
+import { asRowPayload, type ColumnarPayload } from './managerColumns'
+import { ANALYTICS_REQUEST_TIMEOUT_MS } from './limits'
 import {
   GetMeResponse,
   GetAdsRequest,
@@ -164,8 +166,10 @@ export const api = {
      * (true ⇒ o frontend NÃO deve disparar sheets — orquestrador único; ausente
      * = backend antigo/flag off ⇒ fluxo client-side atual).
      */
-    refreshPack: (packId: string, untilDate: string, refreshType: "since_last_refresh" | "full_period" = "since_last_refresh", skipSheetsSync: boolean = false, chainSheetsAfterMeta: boolean = false, sheetIntegrationId?: string): Promise<{ job_id: string; status: string; message: string; pack_id: string; date_range: { since: string; until: string }; sync_job_id?: string; server_chain?: boolean }> =>
-      apiClient.post(`/facebook/refresh-pack/${packId}`, { until_date: untilDate, refresh_type: refreshType, skip_sheets_sync: skipSheetsSync, chain_sheets_after_meta: chainSheetsAfterMeta, sheet_integration_id: sheetIntegrationId }),
+    // refresh_type "window_edit" = edição do período do pack: `windowEdit` leva o
+    // período novo; o backend busca a fatia que ele pede e, no fim, troca as datas.
+    refreshPack: (packId: string, untilDate: string, refreshType: "since_last_refresh" | "full_period" | "window_edit" = "since_last_refresh", skipSheetsSync: boolean = false, chainSheetsAfterMeta: boolean = false, sheetIntegrationId?: string, windowEdit?: { date_start: string; date_stop: string }): Promise<{ job_id?: string; status: string; message: string; pack_id: string; date_range: { since: string; until: string }; sync_job_id?: string; server_chain?: boolean; removido?: { dias_apagados: number; cabeca_apagada: number; inventario_ajustado: number; inventario_removido: number; ads_removidos: number; thumbs_removidas: number } }> =>
+      apiClient.post(`/facebook/refresh-pack/${packId}`, { until_date: untilDate, refresh_type: refreshType, skip_sheets_sync: skipSheetsSync, chain_sheets_after_meta: chainSheetsAfterMeta, sheet_integration_id: sheetIntegrationId, ...(windowEdit ? { date_start: windowEdit.date_start, date_stop: windowEdit.date_stop } : {}) }),
 
     /** Retorna contagens e listas de ads por categoria de transcrição para um pack. */
     getPackTranscriptionStatus: (packId: string): Promise<PackTranscriptionStatus> =>
@@ -306,15 +310,24 @@ export const api = {
     // `options.signal` permite que o TanStack Query aborte o HTTP em-voo
     // (ex.: queryClient.cancelQueries() no logout) — sem ele a query pesada
     // continua rodando no backend até estourar o statement_timeout (57014).
-    getRankings: (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
-      apiClient.post('/analytics/rankings', params, { signal: options?.signal }),
+    //
+    // 161: pedimos a resposta em COLUNAS (`format: 'columns'`) e a convertemos em
+    // linhas aqui, num ponto só — Manager, Boards, Explorer e Insights recebem o
+    // formato de sempre. Colunas trafegam ~45% menores; o navegador usa linhas.
+    // Ver lib/api/managerColumns.ts.
+    getRankings: async (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
+      asRowPayload(
+        await apiClient.post<RankingsResponse | ColumnarPayload | unknown[]>('/analytics/rankings', { ...params, format: 'columns' }, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
+      ) as RankingsResponse,
     // Alias semântico para evolução futura: mesma payload, rota nova
-    getAdPerformance: (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
-      apiClient.post('/analytics/ad-performance', params, { signal: options?.signal }),
+    getAdPerformance: async (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
+      asRowPayload(
+        await apiClient.post<RankingsResponse | ColumnarPayload | unknown[]>('/analytics/ad-performance', { ...params, format: 'columns' }, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
+      ) as RankingsResponse,
     getRankingsSeries: (params: RankingsSeriesRequest, options?: { signal?: AbortSignal }): Promise<RankingsSeriesResponse> =>
-      apiClient.post('/analytics/rankings/series', params, { signal: options?.signal }),
+      apiClient.post('/analytics/rankings/series', params, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
     getRankingsRetention: (params: RankingsRetentionRequest, options?: { signal?: AbortSignal }): Promise<RankingsRetentionResponse> =>
-      apiClient.post('/analytics/rankings/retention', params, { signal: options?.signal }),
+      apiClient.post('/analytics/rankings/retention', params, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
     // 140: rotas de detalhe/filhos só agregam os histogramas das colunas vinculadas
     // quando pedido — e só há o que pedir quando algum pack selecionado tem vínculo
     // (o registro ativo é publicado pela página que conhece os packs).
@@ -331,7 +344,7 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/children?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getAdDetails: (
       adId: string,
@@ -345,7 +358,7 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getAdCreative: (adId: string, options?: { signal?: AbortSignal; packIds?: string[] }): Promise<AdCreativeResponse> =>
       apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}/creative`, {
@@ -364,7 +377,7 @@ export const api = {
       params.pack_ids?.forEach((packId) => {
         if (packId) qs.append('pack_ids', packId)
       })
-      return apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}/history?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}/history?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getAdNameDetails: (
       adName: string,
@@ -378,7 +391,7 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/details?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/details?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getAdNameHistory: (
       adName: string,
@@ -391,7 +404,7 @@ export const api = {
       params.pack_ids?.forEach((packId) => {
         if (packId) qs.append('pack_ids', packId)
       })
-      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/history?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/history?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getTranscription: async (adName: string): Promise<AdTranscriptionResponse | null> => {
       try {
@@ -418,7 +431,7 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getAdsetChildren: (
       adsetId: string,
@@ -433,7 +446,7 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}/children?${qs.toString()}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     getCampaignChildren: (
       campaignId: string,
@@ -450,7 +463,7 @@ export const api = {
       })
       appendIncludeCustom(qs)
       const query = qs.toString()
-      return apiClient.get(`/analytics/rankings/campaign-id/${encodeURIComponent(campaignId)}/children${query ? `?${query}` : ''}`, { signal: options?.signal })
+      return apiClient.get(`/analytics/rankings/campaign-id/${encodeURIComponent(campaignId)}/children${query ? `?${query}` : ''}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
     },
     listPacks: (includeAds?: boolean): Promise<{ success: boolean; packs: any[] }> =>
       apiClient.get('/analytics/packs', { params: { include_ads: includeAds || false } }),
@@ -462,6 +475,10 @@ export const api = {
       apiClient.deleteWithBody(`/analytics/packs/${packId}`, { ad_ids: adIds }),
     updatePackAutoRefresh: (packId: string, autoRefresh: boolean): Promise<{ success: boolean; pack_id: string; auto_refresh: boolean }> =>
       apiClient.patch(`/analytics/packs/${packId}/auto-refresh`, { auto_refresh: autoRefresh }),
+    // Prévia do recorte: o que sai do pack se o período virar este. Só leitura.
+    previewPackDateRange: (packId: string, dateStart: string, dateStop: string): Promise<{ success: boolean; pack_id: string; dias: number; investimento: number; linhas: number; anuncios: number }> =>
+      apiClient.get(`/analytics/packs/${packId}/date-range/preview`, { params: { date_start: dateStart, date_stop: dateStop } }),
+
     updatePackName: (packId: string, name: string): Promise<{ success: boolean; pack_id: string; name: string }> =>
       apiClient.patch(`/analytics/packs/${packId}/name`, { name }),
     /**
