@@ -4541,6 +4541,26 @@ zero; agora é "sem dado". Memórias: `share_creative_media_type_classification.
 `rule_engine_offered_field_must_be_answerable.md`; o adendo errado de
 `metrics_all_ads_validation_only_for_judgment.md` foi removido.
 
+**Onde essa regra passou a morar, e por que não na ingestão (2026-09-19, migration 168).** A
+ideia do idealizador era podar a métrica de vídeo já na ingestão, para o banco não guardar o
+número falso. Medido e rejeitado, por três motivos: (a) **apagaria o sinal que a própria
+classificação de mídia usa** — "tem play ⇒ é vídeo" é o degrau que auto-corrigiu ~2.200
+anúncios em maio; um anúncio marcado errado nunca mais se corrigiria; (b) `ad_metrics` é a
+cópia fiel do que a Meta disse, o que permite auditar um número; (c) **não economiza byte
+nenhum** — as colunas existem em toda linha, gravar 0 ou nada custa igual. Volume real: 82
+anúncios e 572 de 172.510 linhas-dia (0,33%). A regra foi para a LEITURA do servidor: a RPC
+do Manager (v168) zera as sete colunas de vídeo do anúncio de imagem na soma anúncio→grupo,
+por variação — vale para todo grão, para os totais e para quem lê o número cru da RPC
+(G.O.L.D., oportunidades, plano, que não passam pela leitura da tela). **O índice faz parte
+da mudança:** pedir `media_type` no lookup por anúncio sem pô-lo no índice de cobertura
+trocou *index-only scan* (5.323 páginas) por *Seq Scan* (~21 mil); com ele no `INCLUDE`,
+5.406 páginas e o mesmo tamanho de índice. **A sabotagem ensinou duas coisas** que o
+diferencial sobre dados reais não pega: travar só `plays` INFLA o hook de um nome misturado
+(0,6 em vez de 0,5 — o play da imagem sai do denominador e o hook dela fica no numerador), e
+travar `unknown` junto apagaria métrica de 808 anúncios sem formato que têm play. Os dois
+casos não existem nos dados do laboratório: quem os pega é o teste sintético
+(`supabase/tests/168_video_em_imagem.test.sql`).
+
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o
 desfecho, soltar o lease, apagar o escopo). Experimento antes de confiar: com UM
