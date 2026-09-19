@@ -130,10 +130,16 @@ ANALYTICS_MANAGER_V161 = os.getenv("ANALYTICS_MANAGER_V161", "true").strip().low
 # pico de memória caiu de ~960 para ~400 MB no pior caso medido. Os leitores aceitam
 # as duas formas, então `fetch_manager_rankings_v161` aqui é a volta atrás da 162
 # sem deploy. Nome fora da lista vira a 162 (não se chama função arbitrária por env).
-_MANAGER_COLUMNS_RPCS = ("fetch_manager_rankings_v161", "fetch_manager_rankings_v162")
+#
+# A 168 é a v162 com a regra "métrica de vídeo não se aplica a anúncio de imagem"
+# (a Meta às vezes manda plays num estático). MIGRATION ANTES DO DEPLOY: sem a 168
+# aplicada, esta função não existe. `fetch_manager_rankings_v162` aqui é a volta
+# atrás sem deploy — com ela, os plays espúrios voltam.
+_MANAGER_COLUMNS_RPCS = ("fetch_manager_rankings_v161", "fetch_manager_rankings_v162",
+                         "fetch_manager_rankings_v168")
 ANALYTICS_MANAGER_COLUMNS_RPC = os.getenv("ANALYTICS_MANAGER_COLUMNS_RPC", "").strip()
 if ANALYTICS_MANAGER_COLUMNS_RPC not in _MANAGER_COLUMNS_RPCS:
-    ANALYTICS_MANAGER_COLUMNS_RPC = "fetch_manager_rankings_v162"
+    ANALYTICS_MANAGER_COLUMNS_RPC = "fetch_manager_rankings_v168"
 
 # Supabase Auth (Frontend JWT validation and RLS usage)
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")

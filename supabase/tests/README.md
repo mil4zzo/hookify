@@ -205,6 +205,35 @@ Armadilha: uma verificação "razão sem as 20 casas do numeric" por quantidade 
 decimais dá falso positivo — float8 pequeno (0,00012…) tem 20+ casas. A assinatura
 inequívoca do numeric é zero no fim depois do ponto, que o float8 nunca imprime.
 
+## Migration 168 — métrica de vídeo não se aplica a imagem
+
+```bash
+export PATH="/c/Program Files/PostgreSQL/17/bin:$PATH"
+export PGPASSWORD='lab_hookify_2026'; export PGHOST=127.0.0.1; export PGUSER=hookify_lab
+
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/168_video_em_imagem.test.sql
+PGPASSWORD=lab_hookify_2026 PSQL="C:/Program Files/PostgreSQL/17/bin/psql.exe"   py backend/scripts/diff_manager_v168.py --jobs 3        # v162 x v168, ~25 min
+```
+
+O diferencial não compara por igualdade — a mudança é o objetivo. Ele cobra um contrato:
+mesmo conjunto de linhas (exceto em ranking ORDENADO por métrica de vídeo, onde mudar é o
+ponto), tudo que não é vídeo idêntico, plays/thruplays nunca aumentam, linha de imagem
+zerada, e no grão do anúncio quem não é imagem fica igual.
+
+Medições (19/09, laboratório com a cópia de 08/09):
+- índice: pedir `media_type` sem pô-lo no índice de cobertura troca *index-only scan*
+  (5.323 páginas, 0 heap fetches) por **Seq Scan** (~21 mil páginas). Com ele no índice:
+  5.406 páginas, 0 heap fetches, mesmo tamanho de índice (12 MB);
+- tempo: diferença dentro do ruído da máquina (−4% a +23%, cenas grandes empatadas).
+
+Sabotagens (19/09) — **duas passaram pelo diferencial e só o teste SQL pegou**:
+- regra invertida (trava o vídeo) → diferencial acusa (178 de 178 execuções);
+- gasto travado junto → diferencial acusa (dano colateral fora do vídeo);
+- travar só plays/thruplays → diferencial ILESO; o teste pega no nome misturado (hook 0,6
+  em vez de 0,5);
+- travar também `unknown` → diferencial ILESO (os 808 anúncios sem formato com play estão
+  fora dos packs dos cenários); o teste pega em C3/C4.
+
 ## Numeracao de migration
 
 O proximo numero e o maior de TODOS os branches, nao so do atual (`CLAUDE.md`, secao

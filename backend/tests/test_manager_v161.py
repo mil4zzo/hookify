@@ -133,7 +133,7 @@ def test_chamada_leva_o_prefixo(cliente, monkeypatch):
     sb = _com_sb(monkeypatch, _Sb(_ok()))
     cliente.post("/analytics/ad-performance", json=BODY)
     nome, params = sb.rpcs[0]
-    assert nome == "fetch_manager_rankings_v162"
+    assert nome == "fetch_manager_rankings_v168"
     assert params["p_thumb_public_prefix"] == public_storage_prefix(DEFAULT_BUCKET)
     assert params["p_limit"] == 100000
 
@@ -158,9 +158,11 @@ def test_configuracao_volta_para_a_v161(cliente, monkeypatch):
 
 
 @pytest.mark.parametrize("valor,esperado", [
-    ("", "fetch_manager_rankings_v162"),
+    ("", "fetch_manager_rankings_v168"),
     ("fetch_manager_rankings_v161", "fetch_manager_rankings_v161"),
-    ("drop_tudo", "fetch_manager_rankings_v162"),
+    # a volta atrás da 168 (sem a regra de imagem) é escolher a v162 por env
+    ("fetch_manager_rankings_v162", "fetch_manager_rankings_v162"),
+    ("drop_tudo", "fetch_manager_rankings_v168"),
 ])
 def test_nome_da_funcao_so_aceita_a_lista(monkeypatch, valor, esperado):
     import importlib
@@ -249,7 +251,7 @@ def test_filhos_de_campanha_leem_linhas_sem_prefixo(cliente, monkeypatch):
                     params={"date_start": "2026-08-26", "date_stop": "2026-09-15"})
     assert r.status_code == 200
     nome, params = sb.rpcs[0]
-    assert nome == "fetch_manager_rankings_v162"
+    assert nome == "fetch_manager_rankings_v168"
     assert params["p_thumb_public_prefix"] is None
     assert params["p_group_by"] == "adset_id"
     assert [x["group_key"] for x in r.json()["data"]] == ["a1", "a2"]
