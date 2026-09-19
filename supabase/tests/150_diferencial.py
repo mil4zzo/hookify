@@ -121,7 +121,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
 
     view = qj(CHAT, f"""
       select jsonb_agg(t) from (
-        select {view_key} k, count(distinct ad_id) variacoes, max(tipo_midia) tipo, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
+        select {view_key} k, count(distinct ad_id) variacoes, case max(case tipo_midia when 'video' then 2 when 'image' then 1 else 0 end) when 2 then 'video' when 1 then 'image' end tipo, sum(spend) spend, sum(impressions) impressions, sum(clicks) clicks, sum(inline_link_clicks) inline_link_clicks,
           sum(lpv) lpv, sum(plays) plays, sum(thruplays) thruplays, sum(reach) reach, sum(resultados) resultados,
           sum(hook_wsum) hook_wsum, sum(hold_wsum) hold_wsum, sum(p50_wsum) p50_wsum, sum(p75_wsum) p75_wsum,
           sum(scroll_stop_wsum) scroll_stop_wsum, sum(freq_wsum) freq_wsum,
