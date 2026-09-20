@@ -4541,7 +4541,7 @@ zero; agora é "sem dado". Memórias: `share_creative_media_type_classification.
 `rule_engine_offered_field_must_be_answerable.md`; o adendo errado de
 `metrics_all_ads_validation_only_for_judgment.md` foi removido.
 
-**Onde essa regra passou a morar, e por que não na ingestão (2026-09-19, migration 168).** A
+**Onde essa regra passou a morar, e por que não na ingestão (2026-09-19, migration 170).** A
 ideia do idealizador era podar a métrica de vídeo já na ingestão, para o banco não guardar o
 número falso. Medido e rejeitado, por três motivos: (a) **apagaria o sinal que a própria
 classificação de mídia usa** — "tem play ⇒ é vídeo" é o degrau que auto-corrigiu ~2.200
@@ -4549,7 +4549,7 @@ anúncios em maio; um anúncio marcado errado nunca mais se corrigiria; (b) `ad_
 cópia fiel do que a Meta disse, o que permite auditar um número; (c) **não economiza byte
 nenhum** — as colunas existem em toda linha, gravar 0 ou nada custa igual. Volume real: 82
 anúncios e 572 de 172.510 linhas-dia (0,33%). A regra foi para a LEITURA do servidor: a RPC
-do Manager (v168) zera as sete colunas de vídeo do anúncio de imagem na soma anúncio→grupo,
+do Manager (v170) zera as sete colunas de vídeo do anúncio de imagem na soma anúncio→grupo,
 por variação — vale para todo grão, para os totais e para quem lê o número cru da RPC
 (G.O.L.D., oportunidades, plano, que não passam pela leitura da tela). **O índice faz parte
 da mudança:** pedir `media_type` no lookup por anúncio sem pô-lo no índice de cobertura
@@ -4559,7 +4559,29 @@ diferencial sobre dados reais não pega: travar só `plays` INFLA o hook de um n
 (0,6 em vez de 0,5 — o play da imagem sai do denominador e o hook dela fica no numerador), e
 travar `unknown` junto apagaria métrica de 808 anúncios sem formato que têm play. Os dois
 casos não existem nos dados do laboratório: quem os pega é o teste sintético
-(`supabase/tests/168_video_em_imagem.test.sql`).
+(`supabase/tests/170_video_em_imagem.test.sql`).
+
+**A revisão dessa série (2026-09-20) achou um furo de PROVA, não de código — e ele é
+instrutivo.** Dois revisores independentes releram as migrations e os testes. O achado
+principal: a trava é um `case` por coluna, e na RPC de linhas cada uma sustenta a sua
+sozinha; mas a única asserção que tocava quatro delas era num anúncio 100% imagem — onde
+`plays = 0` já zera a razão por divisão, **com ou sem trava**. Sabotagem confirmou: apagar
+só a trava de `hold_rate` passava pelo teste sintético E pelo diferencial de 907 mil
+linhas. A regra que fica: **num grupo onde o denominador zera, a asserção não prova a
+trava; quem prova é o grupo MISTO**, onde sobra denominador do vídeo. Curiosidade medida:
+na 171 (série e detalhe) é o contrário — lá as somas ponderadas nascem DEPOIS da trava, e
+só `plays`/`thruplays` são detectáveis; as outras cinco são redundantes por construção.
+Mesma regra, desenhos diferentes, provas diferentes.
+
+Outros três achados da mesma revisão: (a) a curva de retenção tinha uma **terceira porta**
+(`fetch_manager_rankings_retention_v2`, chamada direto pela rota) que a 171 ironicamente
+passou a acionar MAIS — virou a 172; (b) o `DROP INDEX` dentro da transação segurava lock
+exclusivo até o COMMIT, que só vinha depois de criar uma função de 1.300 linhas: com o teto
+de 40 s do Manager, isso enfileiraria o app — agora é `CONCURRENTLY` fora de transação,
+como a migration 124 já fazia; (c) o **rótulo de formato** da linha era o do NOME mesmo no
+grão do anúncio, então a variação estática de um nome misto saía como "vídeo" e a tela
+mostrava "hook 0%" em vez de "não se aplica" — passou a ser o da variação, e de quebra a
+subconsulta de formato por nome só roda no grão do nome (−17,9% no grão de campanha).
 
 **Passo 4 (2026-09-09): o "cleanup blindado" do design não blindava.** O design (e o
 plano) mandavam `anyio.CancelScope(shield=True)` em volta do cleanup do loop (gravar o

@@ -24,7 +24,8 @@ Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`,
 Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
 `leadscore_soma` (÷ `leads`).
-`tipo_midia` ('video' | 'image' | NULL) — o formato DESTA variação (`ad_id`). Em variação
+`tipo_midia` ('video' | 'image' | NULL — NULL é "formato desconhecido") — o formato
+DESTA variação (`ad_id`). Em variação
 de **imagem**, `plays`, `thruplays` e os `*_wsum` de vídeo já vêm NULL: a Meta às vezes
 manda plays espúrios num anúncio de imagem, e métrica de vídeo não se aplica a ele. Num
 nome que rodou como vídeo e como estático, a métrica de vídeo sai só das variações de

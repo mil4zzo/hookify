@@ -30,7 +30,7 @@ from app.core.supabase_retry import with_postgrest_retry
 # 158: idem, e `series_days=0` passa a significar NENHUM dia de série (na v157 caía junto
 #      do NULL e pedia o período inteiro). É o que deixa as rotas de filhos não pagarem por
 #      uma mini-série que a tabela de variações não desenha: 35% menos dado saindo do banco.
-# 169: idem, com a regra "metrica de video nao se aplica a anuncio de imagem" (a da 168,
+# 171: idem, com a regra "metrica de video nao se aplica a anuncio de imagem" (a da 170,
 #      que trata as linhas do Manager) — vale para totais, serie e curva de retencao.
 # Rollback: ANALYTICS_ENTITY_RPC=fetch_entity_performance_v158 (sem deploy); para voltar
 # alem disso, _v157 (e as rotas de filhos voltarem a pedir series_days=5).
