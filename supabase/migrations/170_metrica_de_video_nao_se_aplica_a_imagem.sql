@@ -1,5 +1,5 @@
 -- ===========================================================================
--- 168 — MÉTRICA DE VÍDEO NÃO SE APLICA A ANÚNCIO DE IMAGEM
+-- 170 — MÉTRICA DE VÍDEO NÃO SE APLICA A ANÚNCIO DE IMAGEM
 --
 -- A Meta às vezes manda métrica de vídeo num anúncio de imagem. Na cópia de
 -- produção de 08/09: 82 anúncios de imagem e 572 linhas-dia com plays, 5.554 plays
@@ -14,7 +14,7 @@
 -- errado, e ele ficaria imagem para sempre; (c) o tipo de mídia é do ANÚNCIO e muda
 -- com o tempo, a linha de métrica é do DIA e é histórico.
 --
--- O QUE MUDA: a v168 é a v162 com a trava no passo 5 (anúncio → grupo). Vale para
+-- O QUE MUDA: a v170 é a v162 com a trava no passo 5 (anúncio → grupo). Vale para
 -- todos os grãos e para os totais do cabeçalho, que descem do mesmo lugar.
 --
 -- O ÍNDICE FAZ PARTE DA MUDANÇA, não é acessório: o passo 4 lê `ads` por anúncio e
@@ -29,7 +29,7 @@
 -- AS SETE COLUNAS, NÃO SÓ O DENOMINADOR: travar apenas `plays` parece equivalente
 -- (toda razão divide por plays), mas num nome MISTURADO o hook sobe — o play da imagem
 -- sai do denominador e o hook dela fica no numerador. Provado por sabotagem: 0,6 em vez
--- de 0,5 (supabase/tests/168_video_em_imagem.test.sql, C1).
+-- de 0,5 (supabase/tests/170_video_em_imagem.test.sql, C1).
 --
 -- SÓ `image`, nunca `unknown`: "não sei o formato" não é "é imagem". Tratar `unknown`
 -- como imagem apagaria métrica de vídeo de um anúncio cuja classificação apenas falhou.
@@ -37,28 +37,43 @@
 -- e só 2 tiveram entrega. É regra de princípio, não de volume — e o teste sintético é
 -- quem a guarda, porque o dado real não a exercita.)
 --
--- PROVA: supabase/tests/168_video_em_imagem.test.sql (casos que o dado real não tem)
--- e backend/scripts/diff_manager_v168.py (v162 × v168 nos mesmos cenários do
+-- PROVA: supabase/tests/170_video_em_imagem.test.sql (casos que o dado real não tem)
+-- e backend/scripts/diff_manager_v170.py (v162 × v170 nos mesmos cenários do
 -- diferencial da 161/162: só métrica de vídeo de anúncio de imagem pode mudar).
 -- ===========================================================================
 
-BEGIN;
+-- 1. O índice de cobertura passa a levar media_type.
+--
+-- FORA DE TRANSAÇÃO, E CONCURRENTLY — de propósito. `CREATE INDEX` comum trava a
+-- escrita em `public.ads` (o refresh de pack escreve lá), e `DROP INDEX` pega lock
+-- exclusivo que, DENTRO de um BEGIN, só sai no COMMIT: com a função de 1.300 linhas
+-- no meio e o teto de 40 s da RPC do Manager (migration 164), uma consulta em voo
+-- enfileiraria o app inteiro. A migration 124 já criava este índice assim; a 132
+-- quebrou o padrão e esta migration repetia o erro até a revisão de 20/09.
+--
+-- CONCURRENTLY não roda dentro de transação: se o seu runner envolver o arquivo num
+-- BEGIN, rode ESTE trecho por psql direto, e só depois o resto. Se o CREATE falhar no
+-- meio, sobra um índice INVÁLIDO — derrube-o (`DROP INDEX CONCURRENTLY
+-- ads_user_ad_status_mt_idx`) e rode de novo.
+SET lock_timeout = '5s';
 
--- 1. O índice de cobertura passa a levar media_type. `ads` tem ~73 mil linhas: a
---    criação é de segundos. O nome muda para deixar claro o que ele cobre.
-CREATE INDEX IF NOT EXISTS ads_user_ad_status_mt_idx
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ads_user_ad_status_mt_idx
   ON public.ads (user_id, ad_id)
   INCLUDE (effective_status, meta_created_time, thumb_storage_path, media_type);
 
-DROP INDEX IF EXISTS public.ads_user_ad_status_idx;
+DROP INDEX CONCURRENTLY IF EXISTS public.ads_user_ad_status_idx;
+
+RESET lock_timeout;
 
 COMMENT ON INDEX public.ads_user_ad_status_mt_idx IS
   'Cobre o lookup por anúncio da RPC do Manager (passo 4): status, criação, miniatura e
-tipo de mídia sem tocar na tabela. media_type entrou na 168 — sem ele a leitura deixa de
+tipo de mídia sem tocar na tabela. media_type entrou na 170 — sem ele a leitura deixa de
 ser index-only e vira varredura.';
 
--- 2. A v168: a v162 com a regra.
-CREATE OR REPLACE FUNCTION public.fetch_manager_rankings_v168(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_include_leadscore boolean DEFAULT true, p_include_available_conversion_types boolean DEFAULT true, p_limit integer DEFAULT 500, p_offset integer DEFAULT 0, p_order_by text DEFAULT 'spend'::text, p_campaign_id text DEFAULT NULL::text, p_include_custom boolean DEFAULT false, p_thumb_public_prefix text DEFAULT NULL::text)
+BEGIN;
+
+-- 2. A v170: a v162 com a regra.
+CREATE OR REPLACE FUNCTION public.fetch_manager_rankings_v170(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_include_leadscore boolean DEFAULT true, p_include_available_conversion_types boolean DEFAULT true, p_limit integer DEFAULT 500, p_offset integer DEFAULT 0, p_order_by text DEFAULT 'spend'::text, p_campaign_id text DEFAULT NULL::text, p_include_custom boolean DEFAULT false, p_thumb_public_prefix text DEFAULT NULL::text)
  RETURNS SETOF json
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -339,14 +354,14 @@ begin
       a.effective_status,
       a.meta_created_time,
       a.thumb_storage_path,
-      -- (168) o tipo de mídia vem no MESMO lookup, pelo índice de cobertura.
+      -- (170) o tipo de mídia vem no MESMO lookup, pelo índice de cobertura.
       a.media_type
     from per_ad pa
     left join public.ads a
       on a.user_id = pa.user_id
      and a.ad_id = pa.ad_id
   ),
-  -- 5. Anúncio → grupo. (168) Anúncio de IMAGEM não contribui para métrica de
+  -- 5. Anúncio → grupo. (170) Anúncio de IMAGEM não contribui para métrica de
   --    VÍDEO: a Meta às vezes manda plays num estático (na cópia de 08/09, 82 anúncios
   --    e 572 linhas-dia), e "hook de 100% vindo de 1 play" vencia ranking. Não é zero
   --    do anúncio: é métrica que não se aplica a ele — quem decide como mostrar é a
@@ -367,6 +382,9 @@ begin
       sum(case when p.media_type = 'image' then 0 else p.video_watched_p50_wsum end)::numeric as video_watched_p50_wsum,
       sum(case when p.media_type = 'image' then 0 else p.video_watched_p75_wsum end)::numeric as video_watched_p75_wsum,
       sum(case when p.media_type = 'image' then 0 else p.scroll_stop_wsum end)::numeric as scroll_stop_wsum,
+      -- (170) o formato da VARIAÇÃO. No grão do anúncio o grupo É um anúncio só, então
+      -- min() é exato; nos outros grãos a linha usa o formato do NOME (mt_by_name).
+      min(p.media_type) as variacao_media_type,
       sum(p.reach)::bigint as reach,
       sum(p.frequency_wsum)::numeric as frequency_wsum,
       sum(p.results)::numeric as results,
@@ -650,6 +668,9 @@ begin
     from rep_scan rs
   ),
   mt_by_name as materialized (
+    -- (170) só o grão do NOME lê isto; no grão do anúncio a linha usa o formato da
+    -- própria variação, e nos de conjunto/campanha o campo nem vai na resposta.
+    -- Sob force_custom_plan o predicado é constante: a CTE some do plano.
     select a.ad_name as name_key,
            case max(case a.media_type when 'video' then 2 when 'image' then 1 end)
              when 2 then 'video' when 1 then 'image' end as media_type
@@ -657,6 +678,7 @@ begin
     join public.ads a
       on a.user_id = any(v_owners)
      and a.ad_name = n.name_key
+    where v_group_by = 'ad_name'
     group by a.ad_name
   ),
   tr_by_name as materialized (
@@ -769,10 +791,15 @@ begin
       -- v132: o que a rota hidratava com 15 requisições e 13,7 mil linhas por carga
       -- (medido) agora vem daqui. Só nos níveis de criativo/anúncio, como a hidratação
       -- fazia (num nível de conjunto/campanha o "ad_name" é o nome do pai).
-      -- media_type = maior precedência entre as cópias do nome (vídeo > imagem; 'unknown'
-      -- e NULL ignorados) — a semântica exata de _hydrate_media_type_for_rankings_rows.
+      -- No grão do NOME, o formato é a maior precedência entre as cópias (vídeo >
+      -- imagem; 'unknown' e NULL ignorados) — a semântica de
+      -- _hydrate_media_type_for_rankings_rows. No grão do ANÚNCIO é o formato DA
+      -- VARIAÇÃO (170): a linha é um anúncio só, e rotulá-la pelo nome fazia a variação
+      -- estática de um nome misto sair como "vídeo" — a tela então mostrava "hook 0%"
+      -- em vez do ícone de "não se aplica".
       case
-        when v_group_by in ('ad_name', 'ad_id') then nd.o ->> 'mt'
+        when v_group_by = 'ad_id' then g.variacao_media_type
+        when v_group_by = 'ad_name' then nd.o ->> 'mt'
         else null
       end as media_type,
       case
@@ -1276,7 +1303,7 @@ begin
   )
   -- (v161) sem `overlap`: `keys.x_cross_silo` é a constante false nos dois ramos da
   -- seleção, então a v155 nunca emitia a chave — mas pagava uma varredura de `keys`
-  -- inteira para contar zero (169 ms no caso do Igor).
+  -- inteira para contar zero (171 ms no caso do Igor).
   -- (v162) UMA LINHA POR PEDAÇO: metadados ({row_count, row_order, names, ...}) e um
   -- objeto {campo: [valores]} por campo. `return query` manda cada linha para o
   -- armazenamento da função (que vai a disco além do work_mem) e o PostgREST as junta
@@ -1360,42 +1387,53 @@ $function$
 
 -- EXECUTE só para quem chama pela API (o default de PUBLIC seria cross-tenant numa
 -- SECURITY DEFINER — ver migration 149/150).
-REVOKE ALL ON FUNCTION public.fetch_manager_rankings_v168(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.fetch_manager_rankings_v168(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.fetch_manager_rankings_v170(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fetch_manager_rankings_v170(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) TO authenticated, service_role;
 
-COMMENT ON FUNCTION public.fetch_manager_rankings_v168(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) IS
-  '168: a v162 com a regra "métrica de vídeo não se aplica a anúncio de imagem" — anúncio com media_type=image não contribui para plays, thruplays, hook, hold rate, scroll stop, 50% e 75% (nem nas linhas, nem nos totais). Resto idêntico à v162.';
+COMMENT ON FUNCTION public.fetch_manager_rankings_v170(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text) IS
+  '170: a v162 com a regra "métrica de vídeo não se aplica a anúncio de imagem" — anúncio com media_type=image não contribui para plays, thruplays, hook, hold rate, scroll stop, 50% e 75% (nem nas linhas, nem nos totais). Resto idêntico à v162.';
 
 -- Prova no próprio arquivo: índice, configuração, permissões e forma de retorno.
 DO $$
 DECLARE
   v_proc pg_proc%rowtype;
   v_def text;
+  v_col text;
 BEGIN
   SELECT pg_get_indexdef('public.ads_user_ad_status_mt_idx'::regclass) INTO v_def;
   IF v_def IS NULL OR position('media_type' in v_def) = 0 THEN
-    RAISE EXCEPTION '168: o índice de cobertura não leva media_type. def=%', v_def;
+    RAISE EXCEPTION '170: o índice de cobertura não leva media_type. def=%', v_def;
   END IF;
   IF to_regclass('public.ads_user_ad_status_idx') IS NOT NULL THEN
-    RAISE EXCEPTION '168: o índice antigo continua lá — duas cópias do mesmo índice';
+    RAISE EXCEPTION '170: o índice antigo continua lá — duas cópias do mesmo índice';
   END IF;
 
-  SELECT * INTO v_proc FROM pg_proc WHERE oid = 'public.fetch_manager_rankings_v168(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text)'::regprocedure;
+  SELECT * INTO v_proc FROM pg_proc WHERE oid = 'public.fetch_manager_rankings_v170(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text)'::regprocedure;
   IF v_proc.proconfig IS NULL OR NOT ('plan_cache_mode=force_custom_plan' = ANY(v_proc.proconfig)) THEN
-    RAISE EXCEPTION '168: sem plan_cache_mode. proconfig=%', v_proc.proconfig;
+    RAISE EXCEPTION '170: sem plan_cache_mode. proconfig=%', v_proc.proconfig;
   END IF;
   IF NOT v_proc.proretset OR v_proc.prorettype <> 'json'::regtype THEN
-    RAISE EXCEPTION '168: a função deveria ser SETOF json (como a v162)';
+    RAISE EXCEPTION '170: a função deveria ser SETOF json (como a v162)';
   END IF;
   IF NOT v_proc.prosecdef THEN
-    RAISE EXCEPTION '168: a função deveria ser SECURITY DEFINER';
+    RAISE EXCEPTION '170: a função deveria ser SECURITY DEFINER';
   END IF;
-  IF has_function_privilege('anon', 'public.fetch_manager_rankings_v168(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text)', 'EXECUTE') THEN
-    RAISE EXCEPTION '168: anon consegue executar a v168';
+  IF has_function_privilege('anon', 'public.fetch_manager_rankings_v170(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION '170: anon consegue executar a v170';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE proname = 'fetch_manager_rankings_v162') <> 1 THEN
-    RAISE EXCEPTION '168: a v162 sumiu — ela é a volta atrás sem deploy';
+    RAISE EXCEPTION '170: a v162 sumiu — ela é a volta atrás sem deploy';
   END IF;
+
+  -- As SETE travas, UMA A UMA. Não basta contar ocorrências: a revisão de 20/09 provou
+  -- por sabotagem que apagar UMA delas (hold_rate) passava por todas as provas.
+  SELECT prosrc INTO v_def FROM pg_proc WHERE proname = 'fetch_manager_rankings_v170';
+  FOREACH v_col IN ARRAY ARRAY['plays', 'thruplays', 'hook_wsum', 'hold_rate_wsum',
+                               'video_watched_p50_wsum', 'video_watched_p75_wsum', 'scroll_stop_wsum'] LOOP
+    IF position(format('case when p.media_type = ''image'' then 0 else p.%s end', v_col) in v_def) = 0 THEN
+      RAISE EXCEPTION '170: a coluna % ficou sem trava de imagem', v_col;
+    END IF;
+  END LOOP;
 END;
 $$;
 

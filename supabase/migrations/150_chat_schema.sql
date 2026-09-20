@@ -150,9 +150,13 @@ SELECT
   -- group_by='ad_name'): sem nome, vira o proprio ad_id. Com o nome cru,
   -- `group by anuncio` juntaria todos os sem nome num balaio so e divergiria da tela.
   coalesce(nullif(d.ad_name, ''), d.ad_id) AS anuncio,
-  -- tipo de midia DESTA variacao (ad_id). O formato do NOME (video > imagem entre as
+  -- Tipo de midia DESTA variacao (ad_id). O formato do NOME (video > imagem entre as
   -- copias, a regra da v145) mora em chat.ads.
-  amt.media_type                           AS tipo_midia,
+  -- `nullif(..., 'unknown')`: public.ads guarda 'unknown' para quem nao foi classificado,
+  -- mas as duas views do chat prometem 'video' | 'image' | NULL, e o dicionario ensina o
+  -- modelo a ler NULL como "formato desconhecido". Sem isto, `tipo_midia is null` deixava
+  -- de achar qualquer linha e `tipo_midia <> 'image'` mudava de significado.
+  nullif(amt.media_type, 'unknown')        AS tipo_midia,
   d.date                                   AS dia,
   d.spend,
   d.impressions,
@@ -161,7 +165,7 @@ SELECT
   d.lpv,
   -- Colunas de VIDEO saem NULL em anuncio de IMAGEM: a Meta as vezes manda plays num
   -- anuncio de imagem (na copia de producao de 08/09, 82 anuncios e 572 linhas-dia).
-  -- A trava e por VARIACAO (ad_id), a mesma da RPC do Manager desde a 168: num nome
+  -- A trava e por VARIACAO (ad_id), a mesma da RPC do Manager desde a 170: num nome
   -- misturado (a peca rodando como video e como estatico) a metrica de video sai so das
   -- variacoes de video, e num grupo misto (campanha) o play espurio sai do denominador
   -- de todo mundo. NULL e "nao se aplica" em toda formula do dicionario.
@@ -190,7 +194,7 @@ JOIN public.ad_performance_daily d
 JOIN public.packs p ON p.id = s.pack_id
 LEFT JOIN public.ad_accounts acc ON acc.user_id = s.owner_id AND acc.id = d.account_id
 -- Tipo de midia da variacao, pelo mesmo lookup que a RPC do Manager usa (passo 4 da
--- v168): indice de cobertura ads_user_ad_status_mt_idx, sem tocar na tabela. A primeira
+-- v170): indice de cobertura ads_user_ad_status_mt_idx, sem tocar na tabela. A primeira
 -- versao resolvia o formato do NOME por linha (LATERAL, 77 mil vezes) e uma pergunta de
 -- hook levou 16,6 s, acima do limite de 10 s do sandbox (medido no lab, 2026-09-14).
 LEFT JOIN public.ads amt ON amt.user_id = d.user_id AND amt.ad_id = d.ad_id

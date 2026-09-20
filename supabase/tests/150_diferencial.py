@@ -1,7 +1,7 @@
 """Diferencial da 150: as views de `chat` dao o MESMO numero que a RPC do Manager.
 
 Para cada cenario (pack proprio maior; pack compartilhado lido pelo convidado):
-  * RPC  : fetch_manager_rankings_v168(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
+  * RPC  : fetch_manager_rankings_v170(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
            inteira, o 1o evento do pack) chamada como o ATOR (request.jwt.claims),
            via superusuario do lab.
   * Views: chat.ad_daily somada por ad_id, lida COMO chat_readonly com um token
@@ -108,12 +108,12 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
     print(f"   conv_key_id={conv_key_id} mql_cut={mql_cut} (resolvidos por chat_open_scope, conferidos)")
 
     claims = json.dumps({"sub": sc["actor"], "role": "authenticated"})
-    # A RPC que a TELA usa hoje: v168 (a v162 com a regra de imagem, migration 168). Ela
+    # A RPC que a TELA usa hoje: v170 (a v162 com a regra de imagem, migration 170). Ela
     # devolve a resposta em PEDACOS (uma linha por campo), entao aqui os pedacos viram
     # linhas dentro do proprio SQL — a mesma conta que `as_row_payload` faz no backend.
     rpc = qj(SUPER, f"""
       with partes as (
-        select v::jsonb p from public.fetch_manager_rankings_v168('{sc['actor']}'::uuid, '{sc['ds']}'::date,
+        select v::jsonb p from public.fetch_manager_rankings_v170('{sc['actor']}'::uuid, '{sc['ds']}'::date,
           '{sc['de']}'::date, '{grain}', array['{sc['pack_id']}']::uuid[], null, null, null, null,
           {('null' if not ev else "'" + ev.replace("'", "''") + "'")}, true, true, 10000, 0, 'spend', null, false, null) v),
       meta as (select p from partes where p ? 'row_count'),
@@ -221,7 +221,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
             mql = sum(int(qty) for sc, qty in hist.items() if float(sc) >= cut)
             checks["mql"] = (mql, v["mql"])
         # Anuncio de IMAGEM: metrica de video nao se aplica. Os dois lados seguem a mesma
-        # regra desde a 168 — a view entrega NULL (nao se aplica em SQL) e a RPC entrega 0
+        # regra desde a 170 — a view entrega NULL (nao se aplica em SQL) e a RPC entrega 0
         # (a resposta da tela nao tem "nulo"; quem mostra "nao se aplica" e a leitura da
         # tela, pelo tipo de midia). A conferencia e das DUAS coisas, nao um pulo.
         if v.get("tipo") == "image":
@@ -233,7 +233,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
                        "video_watched_p50", "video_watched_p75", "scroll_stop"):
                 if num(r.get(rk)):
                     imagens[1] += 1
-                    bad.append((ad, rk, f"imagem com {rk}={r.get(rk)} na RPC (a 168 devia ter zerado)"))
+                    bad.append((ad, rk, f"imagem com {rk}={r.get(rk)} na RPC (a 170 devia ter zerado)"))
             for vk in ("plays", "thruplays", "hook", "hold_rate", "video_watched_p50", "video_watched_p75", "scroll_stop"):
                 checks.pop(vk, None)
         for name, (a, b) in checks.items():

@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 """
-Teste DIFERENCIAL da migration 169 (série e detalhe seguem a regra de imagem).
+Teste DIFERENCIAL da migration 171 (série e detalhe seguem a regra de imagem).
 
-  SÉRIE    fetch_manager_performance_series_v145  ×  ..._v169   (sparkline do Manager)
-  DETALHE  fetch_entity_performance_v158          ×  ..._v169   (modal: totais, série, curva)
+  SÉRIE    fetch_manager_performance_series_v145  ×  ..._v171   (sparkline do Manager)
+  DETALHE  fetch_entity_performance_v158          ×  ..._v171   (modal: totais, série, curva)
 
-Como na 168, igualdade exata não é o critério — a mudança é o objetivo. O contrato:
+Como na 170, igualdade exata não é o critério — a mudança é o objetivo. O contrato:
 
   R1. o conjunto de grupos e o eixo de dias não mudam;
   R2. tudo que não é métrica de vídeo é idêntico, dia a dia;
@@ -15,8 +15,8 @@ Como na 168, igualdade exata não é o critério — a mudança é o objetivo. O
   R5. grupo cujas variações são TODAS imagem: razão de vídeo vem nula e contagem zerada
       — e, no detalhe, sem curva de retenção.
 
-    py backend/scripts/diff_series_v169.py            # laboratório
-    py backend/scripts/diff_series_v169.py --packs 3 --nomes 10
+    py backend/scripts/diff_series_v171.py            # laboratório
+    py backend/scripts/diff_series_v171.py --packs 3 --nomes 10
 """
 from __future__ import annotations
 
@@ -118,6 +118,30 @@ def confere_serie(antes, depois, comp):
 
 def confere_detalhe(a, b, nome, tem_imagem, tem_outro):
     fora = []
+    # Os DIAS do modal (o gráfico do detalhe) — até 20/09 este diferencial só olhava os
+    # totais e a curva: a 171 reescreveu o CTE diário e ninguém conferia o gasto dia a dia.
+    dias_a = {d.get("date"): d for d in (a.get("days") or []) if isinstance(d, dict)}
+    dias_b = {d.get("date"): d for d in (b.get("days") or []) if isinstance(d, dict)}
+    if set(dias_a) != set(dias_b):
+        fora.append(f"R1: {nome}: dias diferem ({len(set(dias_a) ^ set(dias_b))})")
+    for dia in sorted(set(dias_a) & set(dias_b)):
+        x, y = dias_a[dia], dias_b[dia]
+        for campo in set(x) | set(y):
+            if campo in TOTAIS_VIDEO:
+                continue
+            if x.get(campo) != y.get(campo):
+                fora.append(f"R2: {nome} dia {dia}.{campo} mudou fora do vídeo: {x.get(campo)} -> {y.get(campo)}")
+        if not tem_imagem:
+            dif = [c for c in TOTAIS_VIDEO if x.get(c) != y.get(c)]
+            if dif:
+                fora.append(f"R4: {nome} dia {dia} nao tem imagem e mudou: {dif}")
+        elif not tem_outro:
+            sobrou = {c: y.get(c) for c in TOTAIS_VIDEO if num(y.get(c))}
+            if sobrou:
+                fora.append(f"R5: {nome} dia {dia} e so imagem e ainda tem: {sobrou}")
+        if len(fora) > 10:
+            fora.append("... (cortado)")
+            break
     ta, tb = a.get("totals") or {}, b.get("totals") or {}
     for campo in set(ta) | set(tb):
         if campo in TOTAIS_VIDEO:
@@ -170,7 +194,7 @@ def main() -> int:
                 chaves = [g for g, _ in linhas_chave]
                 com_espurio = sum(1 for _, e in linhas_chave if e)
                 a = serie(cur, "fetch_manager_performance_series_v145", user_id, pack, ds, de, grain, chaves)
-                b = serie(cur, "fetch_manager_performance_series_v169", user_id, pack, ds, de, grain, chaves)
+                b = serie(cur, "fetch_manager_performance_series_v171", user_id, pack, ds, de, grain, chaves)
                 difs = confere_serie(a, b, comp)
                 grupos_total += len(a)
                 mexidos += sum(1 for g in a if any(a[g].get(c) != b.get(g, {}).get(c) for c in VIDEO))
@@ -195,7 +219,7 @@ def main() -> int:
             for nome in alvos:
                 tem_imagem, tem_outro = comp.get(nome, (False, True))
                 x = detalhe(cur, "fetch_entity_performance_v158", user_id, pack, ds, de, nome)
-                y = detalhe(cur, "fetch_entity_performance_v169", user_id, pack, ds, de, nome)
+                y = detalhe(cur, "fetch_entity_performance_v171", user_id, pack, ds, de, nome)
                 nomes_total += 1
                 difs = confere_detalhe(x, y, nome, tem_imagem, tem_outro)
                 if difs:

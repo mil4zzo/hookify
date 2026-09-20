@@ -1,7 +1,7 @@
 -- ===========================================================================
--- 169 — A SÉRIE DIA A DIA E O DETALHE SEGUEM A REGRA DA 168
+-- 171 — A SÉRIE DIA A DIA E O DETALHE SEGUEM A REGRA DA 170
 --
--- A 168 tirou métrica de vídeo de anúncio de imagem nas LINHAS do Manager. Faltavam
+-- A 170 tirou métrica de vídeo de anúncio de imagem nas LINHAS do Manager. Faltavam
 -- os dois caminhos que entregam número dia a dia:
 --   - `fetch_manager_performance_series_v145` → o sparkline de cada célula (o backend
 --     chama pelo wrapper `fetch_manager_rankings_series_v2`);
@@ -21,19 +21,24 @@
 -- wsum/plays else null end`. Ou seja, o gráfico fica sem ponto naquele dia em vez de
 -- desenhar zero — que é o certo para "não se aplica".
 --
--- VOLTA ATRÁS: `169_rollback.sql` devolve o wrapper da série para a v145 (uma
+-- DEPENDE DA 170: as duas funções daqui leem `media_type` pelo índice de cobertura que a
+-- 170 recriou (`ads_user_ad_status_mt_idx`). Aplicar esta sem aquela, ou rodar o rollback
+-- da 170 com esta de pé, troca leitura só pelo índice por varredura da tabela — medido:
+-- 5.406 páginas contra ~21 mil.
+--
+-- VOLTA ATRÁS: `171_rollback.sql` devolve o wrapper da série para a v145 (uma
 -- instrução, sem deploy) e, para o detalhe, `ANALYTICS_ENTITY_RPC=
 -- fetch_entity_performance_v158` no backend. As duas funções antigas ficam intactas.
 --
--- PROVA: supabase/tests/169_serie_em_imagem.test.sql (cenário sintético: imagem com
+-- PROVA: supabase/tests/171_serie_em_imagem.test.sql (cenário sintético: imagem com
 -- play espúrio, nome misturado e formato desconhecido) e
--- backend/scripts/diff_series_v169.py (v145/v158 × v169 nos cenários do laboratório:
+-- backend/scripts/diff_series_v171.py (v145/v158 × v171 nos cenários do laboratório:
 -- só métrica de vídeo de anúncio de imagem pode mudar).
 -- ===========================================================================
 
 BEGIN;
 
-CREATE OR REPLACE FUNCTION public.fetch_manager_performance_series_v169(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_group_keys text[] DEFAULT NULL::text[], p_window integer DEFAULT 5)
+CREATE OR REPLACE FUNCTION public.fetch_manager_performance_series_v171(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_group_keys text[] DEFAULT NULL::text[], p_window integer DEFAULT 5)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -139,7 +144,7 @@ begin
       end as group_key,
       d.date,
       d.impressions, d.clicks, d.inline_link_clicks, d.spend, d.lpv,
-      -- (169) anuncio de IMAGEM nao contribui para metrica de video: com plays em 0,
+      -- (171) anuncio de IMAGEM nao contribui para metrica de video: com plays em 0,
       -- o dia sai NULL na serie ("nao se aplica"), nao 0.
       case when a.media_type = 'image' then 0 else d.plays end as plays, case when a.media_type = 'image' then 0 else d.thruplays end as thruplays, d.reach,
       case when a.media_type = 'image' then 0 else d.hook_value end as hook_value, case when a.media_type = 'image' then 0 else d.scroll_stop_value end as scroll_stop_value, case when a.media_type = 'image' then 0 else d.hold_rate end as hold_rate,
@@ -149,7 +154,7 @@ begin
       d.lead_qtys
     from keys k
     join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
-    -- (169) o tipo de midia da variacao, pelo indice de cobertura (168)
+    -- (171) o tipo de midia da variacao, pelo indice de cobertura (170)
     left join public.ads a on a.user_id = d.user_id and a.ad_id = d.ad_id
     where (p_account_ids is null or d.account_id = any(p_account_ids))
       and (p_ad_name_contains is null or p_ad_name_contains = ''
@@ -278,10 +283,10 @@ begin
 end;
 $function$
 ;
-REVOKE ALL ON FUNCTION public.fetch_manager_performance_series_v169(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.fetch_manager_performance_series_v169(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.fetch_manager_performance_series_v171(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fetch_manager_performance_series_v171(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) TO authenticated, service_role;
 
--- O wrapper que o backend chama passa a apontar para a v169. É por aqui que se volta
+-- O wrapper que o backend chama passa a apontar para a v171. É por aqui que se volta
 -- atrás (a v145 continua existindo, intacta).
 CREATE OR REPLACE FUNCTION public.fetch_manager_rankings_series_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_group_keys text[] DEFAULT NULL::text[], p_window integer DEFAULT 5)
  RETURNS jsonb
@@ -290,14 +295,14 @@ CREATE OR REPLACE FUNCTION public.fetch_manager_rankings_series_v2(p_user_id uui
  SET search_path TO 'public'
  SET plan_cache_mode TO 'force_custom_plan'
 AS $function$
-  select public.fetch_manager_performance_series_v169(
+  select public.fetch_manager_performance_series_v171(
     p_user_id, p_date_start, p_date_stop, p_group_by, p_pack_ids, p_account_ids,
     p_campaign_name_contains, p_adset_name_contains, p_ad_name_contains, p_action_type,
     p_group_keys, p_window
   )
 $function$;
 
-CREATE OR REPLACE FUNCTION public.fetch_entity_performance_v169(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_group_by text DEFAULT 'entity'::text, p_include_curve boolean DEFAULT false, p_series_days integer DEFAULT NULL::integer, p_include_custom boolean DEFAULT false)
+CREATE OR REPLACE FUNCTION public.fetch_entity_performance_v171(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_group_by text DEFAULT 'entity'::text, p_include_curve boolean DEFAULT false, p_series_days integer DEFAULT NULL::integer, p_include_custom boolean DEFAULT false)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -458,7 +463,7 @@ begin
     select
       case when v_group_by = 'ad_id' then d.ad_id else p_entity_id end as group_key,
       d.user_id, d.pack_id, d.ad_id, d.date,
-      -- (169) anuncio de IMAGEM nao contribui para metrica de video. Aqui pega tudo:
+      -- (171) anuncio de IMAGEM nao contribui para metrica de video. Aqui pega tudo:
       -- totais, serie e a curva de retencao (que exige plays > 0).
       d.impressions, d.clicks, d.inline_link_clicks, d.spend, d.lpv, case when a.media_type = 'image' then 0 else d.plays end as plays, case when a.media_type = 'image' then 0 else d.thruplays end as thruplays,
       case when a.media_type = 'image' then 0 else d.hook_value end as hook_value, case when a.media_type = 'image' then 0 else d.scroll_stop_value end as scroll_stop_value, case when a.media_type = 'image' then 0 else d.hold_rate end as hold_rate, case when a.media_type = 'image' then 0 else d.video_watched_p50 end as video_watched_p50, case when a.media_type = 'image' then 0 else d.video_watched_p75 end as video_watched_p75,
@@ -852,33 +857,33 @@ begin
 end;
 $function$
 ;
-REVOKE ALL ON FUNCTION public.fetch_entity_performance_v169(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.fetch_entity_performance_v169(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.fetch_entity_performance_v171(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fetch_entity_performance_v171(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) TO authenticated, service_role;
 
-COMMENT ON FUNCTION public.fetch_manager_performance_series_v169(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) IS
-  '169: a série do Manager (v145) com a regra da 168 — variação de imagem não contribui para métrica de vídeo; com plays em 0 o dia sai NULL na série.';
-COMMENT ON FUNCTION public.fetch_entity_performance_v169(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) IS
-  '169: o detalhe de entidade (v158) com a regra da 168 — vale para totais, série e curva de retenção.';
+COMMENT ON FUNCTION public.fetch_manager_performance_series_v171(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer) IS
+  '171: a série do Manager (v145) com a regra da 170 — variação de imagem não contribui para métrica de vídeo; com plays em 0 o dia sai NULL na série.';
+COMMENT ON FUNCTION public.fetch_entity_performance_v171(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean) IS
+  '171: o detalhe de entidade (v158) com a regra da 170 — vale para totais, série e curva de retenção.';
 
 -- Prova no próprio arquivo: as duas novas existem, são SECURITY DEFINER, anon não
--- executa, as antigas continuam de pé (volta atrás) e o wrapper aponta para a v169.
+-- executa, as antigas continuam de pé (volta atrás) e o wrapper aponta para a v171.
 DO $$
 DECLARE v_src text;
 BEGIN
-  IF has_function_privilege('anon', 'public.fetch_manager_performance_series_v169(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.fetch_entity_performance_v169(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean)', 'EXECUTE') THEN
-    RAISE EXCEPTION '169: anon consegue executar';
+  IF has_function_privilege('anon', 'public.fetch_manager_performance_series_v171(uuid, date, date, text, uuid[], text[], text, text, text, text, text[], integer)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.fetch_entity_performance_v171(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION '171: anon consegue executar';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE proname IN ('fetch_manager_performance_series_v145','fetch_entity_performance_v158')) <> 2 THEN
-    RAISE EXCEPTION '169: as funcoes antigas sumiram — elas sao a volta atras';
+    RAISE EXCEPTION '171: as funcoes antigas sumiram — elas sao a volta atras';
   END IF;
   SELECT prosrc INTO v_src FROM pg_proc WHERE proname = 'fetch_manager_rankings_series_v2';
-  IF position('series_v169' in v_src) = 0 THEN
-    RAISE EXCEPTION '169: o wrapper da serie nao aponta para a v169';
+  IF position('series_v171' in v_src) = 0 THEN
+    RAISE EXCEPTION '171: o wrapper da serie nao aponta para a v171';
   END IF;
-  FOR v_src IN SELECT prosrc FROM pg_proc WHERE proname IN ('fetch_manager_performance_series_v169','fetch_entity_performance_v169') LOOP
+  FOR v_src IN SELECT prosrc FROM pg_proc WHERE proname IN ('fetch_manager_performance_series_v171','fetch_entity_performance_v171') LOOP
     IF (length(v_src) - length(replace(v_src, 'media_type = ''image''', ''))) / length('media_type = ''image''') < 7 THEN
-      RAISE EXCEPTION '169: faltou trava em alguma das sete colunas de video';
+      RAISE EXCEPTION '171: faltou trava em alguma das sete colunas de video';
     END IF;
   END LOOP;
 END;
