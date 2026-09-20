@@ -231,8 +231,8 @@ Sabotagens (19/09) — **duas passaram pelo diferencial e só o teste SQL pegou*
 - gasto travado junto → diferencial acusa (dano colateral fora do vídeo);
 - travar só plays/thruplays → diferencial ILESO; o teste pega no nome misturado (hook 0,6
   em vez de 0,5);
-- travar também `unknown` → diferencial ILESO (os 808 anúncios sem formato com play estão
-  fora dos packs dos cenários); o teste pega em C3/C4.
+- travar também `unknown` → diferencial ILESO (nenhum anúncio sem formato tem play: dos
+  1.812, só 2 tiveram entrega); o teste pega em C3/C4.
 
 ## Numeracao de migration
 

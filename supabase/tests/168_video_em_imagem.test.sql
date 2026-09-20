@@ -26,11 +26,10 @@
 --     nome misturado o hook SOBE (0,6 em vez de 0,5) — o play da imagem sai do
 --     denominador e o hook dela fica no numerador. Parece equivalente e não é;
 --     é por isso que as SETE colunas são travadas, não só o denominador (C1).
---   - travar também o formato DESCONHECIDO: apagaria métrica de 808 anúncios sem
---     formato que TÊM play no laboratório (C3/C4).
---   Os dados reais não têm nome misturado com play espúrio, e os anúncios sem formato
---   com play estão fora dos packs dos cenários — por isso o diferencial passa ileso
---   nas duas. É exatamente o buraco que este arquivo existe para tapar.
+--   - travar também o formato DESCONHECIDO: "não sei" não é "é imagem" (C3/C4).
+--   Os dados reais não têm nome misturado com play espúrio e nenhum anúncio sem formato
+--   tem play (dos 1.812, só 2 tiveram entrega) — por isso o diferencial passa ileso nas
+--   duas. É exatamente o buraco que este arquivo existe para tapar.
 --
 -- COMO RODAR (só no laboratório, exige a 168 aplicada)
 --   psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/168_video_em_imagem.test.sql

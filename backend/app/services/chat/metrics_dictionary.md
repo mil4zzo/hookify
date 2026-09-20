@@ -31,6 +31,11 @@ nome que rodou como vídeo e como estático, a métrica de vídeo sai só das va
 vídeo. O formato do NOME (vídeo > imagem entre as cópias) está em `ads.tipo_midia`.
 
 ### `ads` — 1 linha por variação (`ad_id`), o inventário
+**Quem existe sai daqui; quanto rendeu sai de `ad_daily`.** `ad_daily` só tem dia COM
+entrega: um anúncio ativo que não teve entrega no período existe em `ads` e não aparece em
+`ad_daily` — e é assim que a tela também faz (ela lista o anúncio zerado). Então "quantos
+anúncios", "quais anúncios" e "quantas variações" se contam em `ads`; soma e média, em
+`ad_daily`. No laboratório isso chega a 1.758 anúncios de diferença num pack.
 `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
 `status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
 `tipo_midia` ('video' | 'image' | NULL), `copy` (texto principal), `headline`,
@@ -60,7 +65,10 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
   vê na tela.
 - Desça para `ad_id` só quando o usuário pedir as variações, as veiculações, ou um
   conjunto/campanha específico.
-- Ao citar um anúncio com mais de uma variação, diga quantas (`count(distinct ad_id)`).
+- Ao citar um anúncio com mais de uma variação, diga quantas — contando em **`ads`**
+  (`count(distinct ad_id)`), que é o inventário do pack. Não conte em `ad_daily`: lá só
+  aparece quem teve entrega no período, e a tela conta o inventário (uma variação que não
+  rodou naquele dia continua sendo uma variação do anúncio).
 - `anuncio` já vem com a regra do Manager: anúncio sem nome aparece com o próprio `ad_id`.
 
 ## Regras de cálculo (valem para qualquer agrupamento: anúncio, campanha, dia, pack…)

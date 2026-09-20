@@ -1,7 +1,7 @@
 """Diferencial da 150: as views de `chat` dao o MESMO numero que a RPC do Manager.
 
 Para cada cenario (pack proprio maior; pack compartilhado lido pelo convidado):
-  * RPC  : fetch_manager_performance_base_v145(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
+  * RPC  : fetch_manager_rankings_v168(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
            inteira, o 1o evento do pack) chamada como o ATOR (request.jwt.claims),
            via superusuario do lab.
   * Views: chat.ad_daily somada por ad_id, lida COMO chat_readonly com um token
@@ -108,10 +108,22 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
     print(f"   conv_key_id={conv_key_id} mql_cut={mql_cut} (resolvidos por chat_open_scope, conferidos)")
 
     claims = json.dumps({"sub": sc["actor"], "role": "authenticated"})
+    # A RPC que a TELA usa hoje: v168 (a v162 com a regra de imagem, migration 168). Ela
+    # devolve a resposta em PEDACOS (uma linha por campo), entao aqui os pedacos viram
+    # linhas dentro do proprio SQL — a mesma conta que `as_row_payload` faz no backend.
     rpc = qj(SUPER, f"""
-      select public.fetch_manager_performance_base_v145('{sc['actor']}'::uuid, '{sc['ds']}'::date, '{sc['de']}'::date,
-        '{grain}', array['{sc['pack_id']}']::uuid[], null, null, null, null, {('null' if not ev else "'" + ev.replace("'", "''") + "'")},
-        true, true, 10000, 0, 'spend', null, false)""",
+      with partes as (
+        select v::jsonb p from public.fetch_manager_rankings_v168('{sc['actor']}'::uuid, '{sc['ds']}'::date,
+          '{sc['de']}'::date, '{grain}', array['{sc['pack_id']}']::uuid[], null, null, null, null,
+          {('null' if not ev else "'" + ev.replace("'", "''") + "'")}, true, true, 10000, 0, 'spend', null, false, null) v),
+      meta as (select p from partes where p ? 'row_count'),
+      cols as (select p from partes where not p ? 'row_count')
+      select jsonb_build_object(
+        'data', coalesce((select jsonb_agg(z.l order by k)
+                          from generate_series(1, (select (p->>'row_count')::int from meta)) k
+                          cross join lateral (select jsonb_object_agg(c.key, c.value -> (k - 1)) l
+                                              from cols cross join lateral jsonb_each(cols.p) c) z), '[]'::jsonb),
+        'header_aggregates', (select p->'header_aggregates' from meta))""",
       pre=[f"set \"request.jwt.claims\" to '{claims}'"])
     # por nome a chave da RPC e `group_key` (= coalesce(nullif(ad_name,''), ad_id)),
     # a mesma da coluna `anuncio` das views
@@ -129,12 +141,35 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
         from chat.ad_daily group by {view_key}) t""",
       pre=[f"set app.chat_scope_token to '{token}'"]) or []
     view_rows = {r["k"]: r for r in view}
+    # O INVENTARIO do chat e a view `ads` (1 linha por variacao do pack). A tela lista o
+    # mesmo inventario desde a 154/155: anuncio ativo no periodo aparece mesmo sem entrega,
+    # zerado. `ad_daily` so tem dia COM entrega — entao a lista sai de `ads`, os numeros de
+    # `ad_daily`, e quem esta so no inventario tem de vir zerado na RPC.
+    inv_key = "ad_id" if grain == "ad_id" else "anuncio"
+    inv = qj(CHAT, f"select jsonb_object_agg({inv_key}, n) from (select {inv_key}, count(distinct ad_id) n from chat.ads group by 1) t",
+             pre=[f"set app.chat_scope_token to '{token}'"]) or {}
+    inventario = {k: int(v) for k, v in inv.items()}
     q(SUPER, f"select public.chat_close_scope('{token}'::uuid)")
-    print(f"   view: {len(view_rows)} anuncios")
+    print(f"   view: {len(view_rows)} anuncios com entrega; inventario (chat.ads): {len(inventario)}")
 
     bad = []
-    if set(rpc_rows) != set(view_rows):
-        bad.append(("conjunto de anuncios", len(set(rpc_rows) ^ set(view_rows)), "diferem"))
+    # 1. A LISTA: o que a tela mostra tem de ser exatamente o inventario do chat.
+    if set(rpc_rows) != set(inventario):
+        so_tela = sorted(set(rpc_rows) - set(inventario))[:3]
+        so_chat = sorted(set(inventario) - set(rpc_rows))[:3]
+        bad.append(("lista de anuncios", len(set(rpc_rows) ^ set(inventario)),
+                    f"so na tela={so_tela} so no chat={so_chat}"))
+    # 2. Quem a tela mostra e o chat nao tem DIA: tem de estar zerado na tela (foi o
+    #    inventario que completou a leitura). Qualquer numero aqui e divergencia de verdade.
+    sem_dia = 0
+    for ad in set(rpc_rows) - set(view_rows):
+        r = rpc_rows[ad]
+        nao_zero = {k: r.get(k) for k in ("spend", "impressions", "clicks", "plays", "lpv", "reach")
+                    if num(r.get(k))}
+        if nao_zero:
+            bad.append((ad, "so no inventario", f"a tela traz numero: {nao_zero}"))
+        else:
+            sem_dia += 1
 
     imagens = [0, 0]   # anuncios de imagem conferidos; quantos traziam plays espurios na RPC
 
@@ -173,8 +208,11 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
         checks["leads"] = (leads, v["leads"])
         checks["leadscore_soma"] = (soma, v["leadscore_soma"])
         if grain == "ad_name":
-            # quantas variacoes o anuncio tem: a tela mostra, o chat tem de dizer igual
-            checks["variacoes"] = (r.get("ad_count"), v["variacoes"])
+            # Quantas variacoes o anuncio tem: a tela conta o INVENTARIO do pack (desde a
+            # 154/155 ela completa a leitura com anuncio ativo sem entrega no periodo), e o
+            # inventario do chat e a view `ads` — nao `ad_daily`, que so tem dia com
+            # entrega. Medido: por `ads`, 242 de 242 nomes batem; por `ad_daily`, 40 erram.
+            checks["variacoes"] = (r.get("ad_count"), inventario.get(ad))
         if mql_cut is None:
             if v["mql"] is not None:
                 bad.append((ad, "mql", f"corte indefinido mas view={v['mql']}"))
@@ -182,16 +220,20 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
             cut = float(mql_cut)
             mql = sum(int(qty) for sc, qty in hist.items() if float(sc) >= cut)
             checks["mql"] = (mql, v["mql"])
-        # Anuncio de IMAGEM: metrica de video nao se aplica (a Meta manda plays espurios).
-        # A view entrega NULL; a RPC ainda soma o espurio — divergencia INTENCIONAL, que a
-        # tela tambem segue (getMetricNumericValueOrNull). Confere o NULL e pula a comparacao.
+        # Anuncio de IMAGEM: metrica de video nao se aplica. Os dois lados seguem a mesma
+        # regra desde a 168 — a view entrega NULL (nao se aplica em SQL) e a RPC entrega 0
+        # (a resposta da tela nao tem "nulo"; quem mostra "nao se aplica" e a leitura da
+        # tela, pelo tipo de midia). A conferencia e das DUAS coisas, nao um pulo.
         if v.get("tipo") == "image":
             imagens[0] += 1
-            if num(r.get("plays")) > 0:
-                imagens[1] += 1
             for vk in ("plays", "thruplays", "hook_wsum", "hold_wsum", "p50_wsum", "p75_wsum", "scroll_stop_wsum"):
                 if v[vk] is not None:
                     bad.append((ad, vk, f"imagem com {vk}={v[vk]} na view (devia ser NULL)"))
+            for rk in ("plays", "video_total_thruplays", "hook", "hold_rate",
+                       "video_watched_p50", "video_watched_p75", "scroll_stop"):
+                if num(r.get(rk)):
+                    imagens[1] += 1
+                    bad.append((ad, rk, f"imagem com {rk}={r.get(rk)} na RPC (a 168 devia ter zerado)"))
             for vk in ("plays", "thruplays", "hook", "hold_rate", "video_watched_p50", "video_watched_p75", "scroll_stop"):
                 checks.pop(vk, None)
         for name, (a, b) in checks.items():
@@ -231,6 +273,7 @@ def run_scenario(sc, grain: str = "ad_id") -> int:
 
     metrics_checked = 22 + (1 if mql_cut is not None else 0) + (1 if grain == "ad_name" else 0)
     print(f"   imagens: {imagens[0]} conferidas com video NULL; {imagens[1]} traziam plays espurios da Meta")
+    print(f"   so no inventario (ativos sem entrega no periodo): {sem_dia} — conferidos zerados na tela")
     print(f"   {len(rpc_rows)} anuncios x {metrics_checked} metricas + totais: {len(bad)} divergencias")
     for b in bad[:25]:
         print("   DIVERGE", b)

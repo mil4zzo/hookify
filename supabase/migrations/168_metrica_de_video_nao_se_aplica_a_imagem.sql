@@ -31,8 +31,11 @@
 -- sai do denominador e o hook dela fica no numerador. Provado por sabotagem: 0,6 em vez
 -- de 0,5 (supabase/tests/168_video_em_imagem.test.sql, C1).
 --
--- SÓ `image`, nunca `unknown`: no laboratório há 808 anúncios sem formato definido COM
--- play — tratá-los como imagem apagaria métrica de vídeo de verdade.
+-- SÓ `image`, nunca `unknown`: "não sei o formato" não é "é imagem". Tratar `unknown`
+-- como imagem apagaria métrica de vídeo de um anúncio cuja classificação apenas falhou.
+-- (Na cópia de 08/09 isso não apagaria nada hoje: nenhum dos 1.812 sem formato tem play,
+-- e só 2 tiveram entrega. É regra de princípio, não de volume — e o teste sintético é
+-- quem a guarda, porque o dado real não a exercita.)
 --
 -- PROVA: supabase/tests/168_video_em_imagem.test.sql (casos que o dado real não tem)
 -- e backend/scripts/diff_manager_v168.py (v162 × v168 nos mesmos cenários do
