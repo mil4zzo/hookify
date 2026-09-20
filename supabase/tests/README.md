@@ -234,6 +234,33 @@ Sabotagens (19/09) — **duas passaram pelo diferencial e só o teste SQL pegou*
 - travar também `unknown` → diferencial ILESO (nenhum anúncio sem formato tem play: dos
   1.812, só 2 tiveram entrega); o teste pega em C3/C4.
 
+## Migration 169 — série e detalhe seguem a regra de imagem
+
+```bash
+export PATH="/c/Program Files/PostgreSQL/17/bin:$PATH"
+export PGPASSWORD='lab_hookify_2026'; export PGHOST=127.0.0.1; export PGUSER=hookify_lab
+
+psql -d hookify_lab -X -v ON_ERROR_STOP=1 -f supabase/tests/169_serie_em_imagem.test.sql
+py backend/scripts/diff_series_v169.py --packs 8 --nomes 14
+```
+
+A 169 trava as duas funções que entregam número dia a dia: a série do sparkline
+(`fetch_manager_performance_series_v169`, atrás do wrapper `fetch_manager_rankings_series_v2`)
+e o detalhe do modal (`fetch_entity_performance_v169` — totais, série e curva de retenção).
+Nas duas, a trava entra num CTE só, por anúncio-dia. Com `plays` em 0 a série devolve
+**NULL** no dia (a fórmula é `case when plays > 0 ... else null`) e a curva nem sai (ela
+exige `plays > 0`).
+
+Volta atrás: `169_rollback.sql` (o wrapper volta para a v145) e
+`ANALYTICS_ENTITY_RPC=fetch_entity_performance_v158` para o detalhe.
+
+Duas armadilhas que custaram tempo ao escrever os testes:
+- a série só devolve os grupos **pedidos** em `p_group_keys` — sem eles a resposta vem
+  vazia e a asserção falha por "grupo ausente", não por número errado;
+- o corpo gravado das funções vem com CRLF quando a migration foi aplicada de um arquivo
+  convertido pelo Windows: ao gerar uma versão nova a partir de `pg_get_functiondef`,
+  normalize antes, senão nenhum texto casa.
+
 ## Numeracao de migration
 
 O proximo numero e o maior de TODOS os branches, nao so do atual (`CLAUDE.md`, secao

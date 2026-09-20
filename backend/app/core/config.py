@@ -141,6 +141,16 @@ ANALYTICS_MANAGER_COLUMNS_RPC = os.getenv("ANALYTICS_MANAGER_COLUMNS_RPC", "").s
 if ANALYTICS_MANAGER_COLUMNS_RPC not in _MANAGER_COLUMNS_RPCS:
     ANALYTICS_MANAGER_COLUMNS_RPC = "fetch_manager_rankings_v168"
 
+# Qual funcao entrega o detalhe de uma entidade (o modal do anuncio: totais, serie e
+# curva). A 169 e a v158 com a regra "metrica de video nao se aplica a anuncio de imagem"
+# (a mesma da 168, que trata as linhas do Manager). MIGRATION ANTES DO DEPLOY: sem a 169
+# aplicada, a funcao nao existe. `fetch_entity_performance_v158` aqui e a volta atras sem
+# deploy. Nome fora da lista vira a 169 (nao se chama funcao arbitraria por env).
+_ENTITY_RPCS = ("fetch_entity_performance_v158", "fetch_entity_performance_v169")
+ANALYTICS_ENTITY_RPC = os.getenv("ANALYTICS_ENTITY_RPC", "").strip()
+if ANALYTICS_ENTITY_RPC not in _ENTITY_RPCS:
+    ANALYTICS_ENTITY_RPC = "fetch_entity_performance_v169"
+
 # Supabase Auth (Frontend JWT validation and RLS usage)
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")  # NUNCA expor no frontend
