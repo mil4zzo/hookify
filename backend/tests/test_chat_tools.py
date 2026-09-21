@@ -41,7 +41,7 @@ class TestTargets(unittest.TestCase):
 
 class TestByName(unittest.TestCase):
     def test_creatives_by_name_use_bind_param_and_group(self):
-        sbx = _Sandbox(QueryResult([{"anuncio": "ADNV163", "variacoes": 98, "copy": "Compre", "copies_distintas": 1}], None, 5))
+        sbx = _Sandbox(QueryResult([{"anuncio": "ADNV163", "variacoes": 98, "copies": ["Compre"], "copies_distintas": 1}], None, 5))
         with mock.patch.object(sandbox, "run_query", sbx):
             out = run(tools.execute_tool("get_creatives", {"anuncios": ["ADNV163", "Fora do pack"]}, make_scope(), None))
         self.assertTrue(out.ok)
@@ -84,7 +84,7 @@ def run(coro):
 
 class TestGetCreatives(unittest.TestCase):
     def test_sql_in_list_missing_and_frame(self):
-        sbx = _Sandbox(QueryResult([{"ad_id": "1", "anuncio": "A", "copy": "Compre já"}], None, 5))
+        sbx = _Sandbox(QueryResult([{"ad_id": "1", "anuncio": "A", "copies": ["Compre já"]}], None, 5))
         with mock.patch.object(sandbox, "run_query", sbx):
             out = run(tools.execute_tool("get_creatives", {"ad_ids": ["1", "2", "9' --"]}, make_scope(), None))
         self.assertTrue(out.ok)

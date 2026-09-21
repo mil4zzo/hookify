@@ -273,6 +273,15 @@ piorou a exposição a ela**: como o detalhe passou a devolver curva vazia para 
 modal conclui "não veio curva da fonte primária" e cai justamente no fallback não tratado.
 Volta atrás: `ANALYTICS_RETENTION_RPC=fetch_manager_rankings_retention_v2`.
 
+## Migration 174 — copy e headline do chat viram listas
+
+`174_copy_em_lista.test.sql`, 10 checagens, lidas COMO `chat_readonly` com escopo real
+(`chat_open_scope`). Cobre criativo simples, dinâmico, dinâmico ainda não recoletado,
+os dois formatos juntos (a lista vence) e dado malformado — e roda o texto REAL das duas
+consultas da ferramenta `get_creatives`, embrulhado pelo sandbox (gerar o arquivo com o
+comando do cabeçalho do teste). O `SET ROLE` não aplica o `search_path = chat` do login:
+o teste o repete. Sabotado em 21/09: com `body` antes da lista, falha em `V4`.
+
 ## O que a revisão de 20/09 mudou nas provas (e por quê)
 
 Dois revisores independentes leram a 170/171 e o resultado foi **um furo de prova, não de

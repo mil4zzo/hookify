@@ -2,7 +2,7 @@
 API) e execucao (o que o backend faz quando o modelo pede).
 
 | run_query(sql, purpose)           | SQL livre no sandbox; `purpose` vira progresso | 500 linhas / 40 KB / 10 s |
-| get_creatives(anuncios | ad_ids)  | copy, headline, midia, url_hookify             | 20 anuncios               |
+| get_creatives(anuncios | ad_ids)  | copies, headlines, midia, url_hookify          | 20 anuncios               |
 | get_transcripts(anuncios | ad_ids)| transcricao completa, por nome                 | 10 anuncios               |
 
 **Anuncio e o NOME** — a chave da aba Criativos do Manager
@@ -79,10 +79,12 @@ TOOL_DEFINITIONS: list[dict] = [
     {
         "name": "get_creatives",
         "description": (
-            "Copy, headline, tipo de midia, status e link no Hookify de ate 20 anuncios dos packs desta "
-            "conversa. Pelo NOME (padrao) devolve uma linha por anuncio, com quantas variacoes ele tem e "
-            "se o texto muda entre elas; pelo ad_id, uma linha por variacao. Use quando a pergunta for "
-            "sobre o que o anuncio DIZ."
+            "Copies, headlines, tipo de midia, status e link no Hookify de ate 20 anuncios dos packs desta "
+            "conversa. copies/headlines sao LISTAS: criativo dinamico tem varios textos, e todos valem. "
+            "Pelo NOME (padrao) devolve uma linha por anuncio com os textos distintos de todas as "
+            "variacoes (ate 10; o total em *_distintas) e quantas variacoes nao tem texto guardado "
+            "(variacoes_sem_copy); pelo ad_id, uma linha por variacao. Use quando a pergunta for sobre "
+            "o que o anuncio DIZ."
         ),
         "input_schema": {"type": "object", "properties": _TARGET_PROPS},
     },
@@ -235,28 +237,39 @@ async def _run_query(scope: ChatScope, sql: str, purpose: str) -> ToolOutcome:
     )
 
 
-# Por nome: uma linha por anuncio, com as variacoes resumidas. `mode()` escolhe o
-# texto mais frequente entre as variacoes e `*_distintas` diz se ele muda — no
-# laboratorio, so 4 de 4.897 nomes tinham copies diferentes entre irmaos.
+# Por nome: uma linha por anuncio, com as variacoes resumidas. `copies`/`headlines` sao
+# LISTAS (migration 174): criativo dinamico tem N textos. Por nome junta os textos
+# DISTINTOS de todas as variacoes (ate 10, com o total em `*_distintas`) e diz em
+# `variacoes_sem_copy` quantas nao tem texto guardado — sem isso o modelo trataria
+# "nao tenho o texto" como "o anuncio nao tem texto".
 _CREATIVES_BY_NAME = """
-select anuncio,
+with base as (
+  select * from ads where anuncio = any($1::text[])
+),
+c as (select anuncio, array_agg(distinct t order by t) as todas from base, unnest(copies) t group by anuncio),
+h as (select anuncio, array_agg(distinct t order by t) as todas from base, unnest(headlines) t group by anuncio)
+select b.anuncio,
        count(*) as variacoes,
-       count(distinct campaign_id) as campanhas,
-       max(tipo_midia) as tipo_midia,
-       string_agg(distinct status, ', ' order by status) as status,
-       string_agg(distinct moeda, ', ' order by moeda) as moeda,
-       mode() within group (order by copy) filter (where copy is not null) as copy,
-       count(distinct copy) as copies_distintas,
-       mode() within group (order by headline) filter (where headline is not null) as headline,
-       count(distinct headline) as headlines_distintas,
-       bool_or(tem_transcricao) as tem_transcricao,
-       max(url_hookify) as url_hookify
-from ads where anuncio = any($1::text[])
-group by anuncio order by anuncio
+       count(distinct b.campaign_id) as campanhas,
+       max(b.tipo_midia) as tipo_midia,
+       string_agg(distinct b.status, ', ' order by b.status) as status,
+       string_agg(distinct b.moeda, ', ' order by b.moeda) as moeda,
+       (c.todas)[1:10] as copies,
+       coalesce(cardinality(c.todas), 0) as copies_distintas,
+       (h.todas)[1:10] as headlines,
+       coalesce(cardinality(h.todas), 0) as headlines_distintas,
+       count(*) filter (where b.copies is null) as variacoes_sem_copy,
+       bool_or(b.tem_transcricao) as tem_transcricao,
+       max(b.url_hookify) as url_hookify
+from base b
+left join c on c.anuncio = b.anuncio
+left join h on h.anuncio = b.anuncio
+group by b.anuncio, c.todas, h.todas
+order by b.anuncio
 """
 
 _CREATIVES_BY_ID = """
-select ad_id, anuncio, campanha, conjunto, tipo_midia, status, moeda, copy, headline,
+select ad_id, anuncio, campanha, conjunto, tipo_midia, status, moeda, copies, headlines,
        tem_transcricao, url_hookify
 from ads where ad_id = any($1::text[]) order by ad_id
 """
