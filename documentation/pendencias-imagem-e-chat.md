@@ -27,10 +27,12 @@ Aplicadas em produção em 20/09, nesta ordem, com deploy do backend em seguida
 `ANALYTICS_RETENTION_RPC=fetch_manager_rankings_retention_v2` (curva). A série volta por
 SQL (`171_rollback.sql`). Os três avisam no log se o valor não estiver na lista.
 
-**⚠️ Falta:** regenerar `supabase/schema.sql` e `schema_map.md` (fluxo do CLAUDE.md).
-Não foi feito porque **outra sessão está com os dois arquivos modificados** — combinar
-antes. O mesmo vale para `documentation/decisoes-tecnicas.md`, que é o espelho humano
-das memórias e precisa receber as decisões de 20/09.
+**✅ Schema regenerado** (`9808892` pela outra sessão; `18377c5` completou com a 173).
+
+**⚠️ Incidente causado por este deploy:** o `main` já tinha código da etapa 2 do período
+chamando as migrations 166/167, que não estavam em produção. O deploy de 20/09 conferiu
+só a 170-172 e derrubou toda atualização de pack até a outra sessão aplicar as duas, à
+00h40 de 21/09. Lição registrada em `parallel_worktrees_migration_numbers_and_history`.
 
 ---
 
@@ -86,9 +88,12 @@ Falta:
 1. **Senha do `chat_readonly`**, fora do git. O papel nasceu **sem senha** (não
    autentica), então nada quebra enquanto isso não for feito:
    ```bash
-   psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD" -c "alter role chat_readonly password :'pw'"
+   echo "alter role chat_readonly password :'pw';" | psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD"
    ```
-   e a string em `CHAT_DATABASE_URL` no `.env` do servidor. **Nunca** a URL do
+   ⚠️ Por **stdin**, não por `-c`: com `-c` o psql não substitui `:'pw'` e dá erro de
+   sintaxe (testado em 21/09 — o cabeçalho da 150 traz a forma errada). A URL do chat
+   pelo pooler usa o usuário `chat_readonly.<ref do projeto>`, porta 5432 (modo sessão);
+   essa string vai em `CHAT_DATABASE_URL` no `.env` do servidor. **Nunca** a URL do
    `postgres`/service-role.
 2. **Acabamento visual do drawer**: usa tokens que o main aposentou (`text-text`,
    `bg-secondary`, `rounded` sem sufixo, barra de opacidade em cor do tema). O
@@ -100,24 +105,19 @@ Falta:
 5. **Limites conhecidos da v1**: o critério de validação só entende condições de
    **métrica** — com tag/status/pack/conta/nome/data/coluna de planilha, o chat usa o corte
    padrão (`impressions >= 1000`) e diz isso na resposta.
-6. **Rotacionar a chave da Anthropic** (foi impressa no terminal em 14/09).
+6. ✅ Chave da Anthropic rotacionada em 21/09.
 
 ---
 
 ## 5. Resíduos conhecidos
 
-- ✅ `POST /analytics/dashboard` agora aplica a regra de imagem (commit `0d31776`).
-  **Mas a rota não tem consumidor nenhum** — só aparece no rate limiter, num script de
-  teste de contrato e no README dele. Candidata a ser apagada: ela pagina `ad_metrics`
-  inteiro do período.
+- ✅ `POST /analytics/dashboard` **apagada** (commit local no `main`, sobe no próximo
+  deploy). O front parou de chamá-la em dez/2025; ela paginava `ad_metrics` inteiro.
 - ✅ Banco `hookify_lab_b` (1,3 GB, cópia de 08/09) apagado do laboratório.
 - Os caminhos de volta atrás (v161/v162, `base_v145`, entity v158, retention v2) seguem sem
   a trava **por definição** — é o que os torna rollback. O `config.py` diz isso.
 - "Não se aplica" tem três representações: `0` nas linhas, `NULL` na série e no chat.
   Deliberado (a resposta da tela não tem nulo nesses campos), mas assimétrico.
-- O `postgres` virou membro permanente de `chat_readonly` (efeito da auditoria: o vínculo
-  fica com `grantor = supabase_admin` e o `postgres` não consegue revogá-lo). Inofensivo —
-  a direção que importa é a inversa, e `chat_readonly` continua membro de ninguém.
 
 ---
 
