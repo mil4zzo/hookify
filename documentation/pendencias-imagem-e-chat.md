@@ -1,60 +1,61 @@
 # Pendências — regra de imagem (170/171/172) e Chat Analista
 
-Estado em 2026-09-20. Escrito para sobreviver à troca de sessão: cada item diz o que
-falta, onde mexer e como provar.
+Estado em 2026-09-20, **depois da subida**. Escrito para sobreviver à troca de sessão:
+cada item diz o que falta, onde mexer e como provar.
 
 ---
 
-## 1. Subir a regra de imagem (já no `main`, commit `ae2f9df`)
+## 1. Regra de imagem — ✅ EM PRODUÇÃO
 
-**O que ela faz, resumido:** o app para de contar métrica de vídeo fantasma de anúncio de
-imagem — nas linhas e médias do Manager (170), no sparkline e no modal (171) e na curva de
-retenção (172). Mais o classificador de mídia, que passou a exigir plays **proporcionais**
-às impressões quando há entrega suficiente.
+**O que ela faz:** o app parou de contar métrica de vídeo fantasma de anúncio de imagem —
+nas linhas e médias do Manager (170), no sparkline e no modal (171) e na curva de retenção
+(172). Mais o classificador de mídia, que passou a exigir plays **proporcionais** às
+impressões quando há entrega suficiente.
 
-**Ordem obrigatória em produção:**
+Aplicadas em produção em 20/09, nesta ordem, com deploy do backend em seguida
+(commit `ae2f9df`). Conferido com dado real no pack "Wealth - Perpétuo":
 
-1. `170_metrica_de_video_nao_se_aplica_a_imagem.sql` — ⚠️ os dois comandos de índice ficam
-   **fora da transação** e são `CONCURRENTLY`. Se o runner envolver o arquivo num `BEGIN`,
-   rode esse trecho por `psql` direto. Se o `CREATE` falhar no meio, sobra índice inválido:
-   `DROP INDEX CONCURRENTLY ads_user_ad_status_mt_idx` e repita.
-2. `171_serie_e_detalhe_seguem_a_regra_de_imagem.sql` (depende do índice da 170).
-3. `172_curva_de_retencao_segue_a_regra_de_imagem.sql`.
-4. **Só então** o deploy do backend — os padrões já apontam para as funções novas, e sem a
-   migration elas não existem.
-5. Regenerar `supabase/schema.sql` e `schema_map.md` (fluxo do CLAUDE.md). ⚠️ outra sessão
-   estava com esses dois arquivos modificados em 20/09: combinar antes.
+- 202 linhas de imagem, **6 tinham play fantasma** → zeradas; 144 linhas de vídeo,
+  **zero mudanças**. Um anúncio com 466 mil impressões mostrava hook de 23% inexistente.
+- A curva: a v2 desenhava 22 pontos de retenção para um anúncio de **imagem**; a 172
+  devolve `[]`.
+- A série devolve `hook: null` para imagem — o "não se aplica".
+- O backend em produção responde `v170` / `v171` / `v172` nos três botões de rollback.
 
 **Volta atrás sem deploy:** `ANALYTICS_MANAGER_COLUMNS_RPC=fetch_manager_rankings_v162`
 (linhas), `ANALYTICS_ENTITY_RPC=fetch_entity_performance_v158` (modal),
 `ANALYTICS_RETENTION_RPC=fetch_manager_rankings_retention_v2` (curva). A série volta por
 SQL (`171_rollback.sql`). Os três avisam no log se o valor não estiver na lista.
 
-**O que muda na tela:** anúncio de imagem passa a mostrar "não se aplica" onde mostrava
-hook/retenção; rankings por hook mudam de ordem (é o objetivo); variação pode aparecer
-como "formato desconhecido" onde aparecia "vídeo" (o rótulo agora é dela, não do nome).
+**⚠️ Falta:** regenerar `supabase/schema.sql` e `schema_map.md` (fluxo do CLAUDE.md).
+Não foi feito porque **outra sessão está com os dois arquivos modificados** — combinar
+antes. O mesmo vale para `documentation/decisoes-tecnicas.md`, que é o espelho humano
+das memórias e precisa receber as decisões de 20/09.
 
 ---
 
-## 2. Copy e headline dos criativos dinâmicos — ACHADO, falta decidir e implementar
+## 2. Copy e headline do criativo dinâmico — ✅ RESOLVIDO (falta a recoleta)
 
-**Medido em 20/09:** 46.084 anúncios sem `body`; **43.605 deles têm `asset_feed_spec`
-gravado com apenas `videos` e `images`**. O motivo é nosso, não da Meta: o enriquecedor
-pede o spec inteiro e **remonta um subconjunto à mão** em
-[`ads_enricher.py:757-780`](../backend/app/services/ads_enricher.py#L757-L780).
+Commit `0d31776`, em produção. O texto já chegava na mesma resposta da Meta
+(`adcreatives{asset_feed_spec}`) e era descartado pelo spec enxuto do `merge_details`.
+Agora `bodies`/`titles`/`descriptions` são guardados **como lista**, na forma da Meta —
+eleger "a" copy de um anúncio que tem três inventaria informação.
 
-**Leitura real na Meta (anúncio `120252065366680782`, 20/09)** devolveu no mesmo request:
-`bodies` (3 textos), `titles` (2), `descriptions`, `call_to_action_types`, `link_urls`.
-Ou seja: **o dado já chega e é descartado — não precisa de chamada nova.**
+Provado de ponta a ponta com o anúncio real `120252065366680782`: 3 copies e 2 headlines
+preservadas; o `creative` passou de ~1.374 para 1.932 bytes (~40 MB sobre 530 MB).
 
-**O que falta decidir (produto):** criativo dinâmico tem N copies e N headlines. Guardar a
-lista (e a tela/chat dizerem "3 variações de copy") ou eleger uma? Eleger pela que teve
-mais entrega exige dado por combinação, que a Meta nem sempre dá.
+**⚠️ A recoleta é preguiçosa.** No refresh, anúncio já gravado reusa o criativo do banco;
+por isso existe o gatilho `_sem_copy_conhecida`, no mesmo formato do de
+`video_owner_page_id`. **Cada pack só ganha a copy no seu próximo refresh** — e até lá
+copy ausente não prova que o anúncio não tem texto. Vale medir depois de alguns refreshes:
 
-**O que falta fazer (técnico):** manter `bodies`/`titles`/`descriptions` no spec enxuto,
-decidir onde gravar (coluna nova em `ads` ou tabela própria), e um refresh para preencher o
-histórico. Afeta a aba Criativos, o modal e a ferramenta de copy do chat (hoje o chat avisa
-que a copy não existe para 72% do inventário).
+```sql
+select count(*) filter (where creative->'asset_feed_spec' ? 'bodies') as com_copy_dinamica
+  from public.ads;   -- era 0 em 20/09
+```
+
+Falta decidir **como a tela mostra "3 variações de copy"** — hoje nenhuma tela lê
+`creative.body` (a aba "Copy" do modal mostra a transcrição). Quem precisa é o chat.
 
 ---
 
@@ -63,8 +64,7 @@ que a copy não existe para 72% do inventário).
 O formato é gravado **por variação** (`ads.media_type`), e o dado mostra que ele é
 propriedade do **criativo**: 0 de 2.283 nomes misturam vídeo e imagem. Um quarto degrau
 ("se uma irmã do mesmo nome tem `video_id` determinístico, adote") é semanticamente certo,
-mas hoje corrigiria **2 anúncios** — as 1.812 variações `unknown` são, quase todas, nomes
-sem nenhuma irmã classificada.
+mas hoje corrigiria **2 anúncios**.
 
 ---
 
@@ -74,45 +74,50 @@ Pronto e provado no lab: sandbox por token, ferramentas, laço do agente com fre
 drawer, critério de validação, dicionário, diferenciais contra a tela (zero divergências) e
 respostas reais do modelo.
 
+**✅ `149` e `150` aplicadas em produção em 20/09.** A 149 foi ensaiada antes numa
+transação revertida: os seis pares que perdem EXECUTE são exatamente os previstos, e as
+funções novas da 170/171/172 não criaram nenhum par novo. Provado depois, em produção,
+assumindo o papel: `chat_readonly` **não lê tabela de `public` e não executa a RPC do
+Manager** — que era o furo. O schema `chat` tem as 4 views, o `sweep` está no pg_cron e
+`authenticated` não enxerga o schema.
+
 Falta:
 
-1. **Aplicar `149` e depois `150` em produção** (janela do idealizador). Nada do chat
-   funciona fora do lab sem isso.
-   - `149`: tira o "qualquer papel executa qualquer função em `public`" (buraco entre
-     clientes). Testado contra as funções que o main criou depois dela: nenhuma RPC do app
-     perde acesso (só `purge_pack_action_log`, que a 114 já revogava de propósito).
-   - `150`: cria o sandbox (papel `chat_readonly`, schema `chat` com 4 views, escopo por
-     token, RPCs do backend, tabelas de conversa com RLS).
-2. **Senha do `chat_readonly`**, fora do git: gerar, aplicar com
-   `alter role chat_readonly password '<senha>'` por psql e pôr a string em
-   `CHAT_DATABASE_URL` no `.env` do servidor. **Nunca** a URL do `postgres`/service-role.
-3. **Acabamento visual do drawer**: usa tokens que o main aposentou (`text-text`,
+1. **Senha do `chat_readonly`**, fora do git. O papel nasceu **sem senha** (não
+   autentica), então nada quebra enquanto isso não for feito:
+   ```bash
+   psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD" -c "alter role chat_readonly password :'pw'"
+   ```
+   e a string em `CHAT_DATABASE_URL` no `.env` do servidor. **Nunca** a URL do
+   `postgres`/service-role.
+2. **Acabamento visual do drawer**: usa tokens que o main aposentou (`text-text`,
    `bg-secondary`, `rounded` sem sufixo, barra de opacidade em cor do tema). O
-   `npm run check:design-system` reprova hoje — é o que impede commitar sem `--no-verify`.
-4. **Nunca testado contra o Supabase real**: `SupabaseChatStore` (PostgREST) e a RLS na
-   prática dependem da 149/150 em produção.
-5. **Passo 7 do plano**: duas semanas de uso real com medição (custo por mensagem, taxa de
-   cache, mensagens `partial`/`failed` e por quê, perguntas sem resposta). É ele que
-   destrava as decisões de produto: custo por tier, ZDR, devolver cota em falha nossa.
-6. **Limites conhecidos da v1**: o critério de validação só entende condições de
-   **métrica** — se o critério salvo usar tag/status/pack/conta/nome/data/coluna de
-   planilha, o chat usa o corte padrão (`impressions >= 1000`) e diz isso na resposta.
-7. **Rotacionar a chave da Anthropic** (foi impressa no terminal em 14/09). Hoje o chat
-   está configurado para OpenAI `gpt-5.6-terra`.
+   `npm run check:design-system` reprova hoje. *(O idealizador vai resolver em outro chat.)*
+3. **Nunca testado contra o Supabase real**: `SupabaseChatStore` (PostgREST) e a RLS na
+   prática — agora é possível, com a 149/150 aplicadas.
+4. **Passo 7 do plano**: duas semanas de uso real com medição (custo por mensagem, taxa de
+   cache, mensagens `partial`/`failed` e por quê, perguntas sem resposta).
+5. **Limites conhecidos da v1**: o critério de validação só entende condições de
+   **métrica** — com tag/status/pack/conta/nome/data/coluna de planilha, o chat usa o corte
+   padrão (`impressions >= 1000`) e diz isso na resposta.
+6. **Rotacionar a chave da Anthropic** (foi impressa no terminal em 14/09).
 
 ---
 
-## 5. Resíduos conhecidos (pequenos, documentados)
+## 5. Resíduos conhecidos
 
-- `POST /analytics/dashboard` soma `video_total_plays` lendo `ad_metrics` direto, sem a
-  regra de imagem (achado da revisão de 20/09; não corrigido).
+- ✅ `POST /analytics/dashboard` agora aplica a regra de imagem (commit `0d31776`).
+  **Mas a rota não tem consumidor nenhum** — só aparece no rate limiter, num script de
+  teste de contrato e no README dele. Candidata a ser apagada: ela pagina `ad_metrics`
+  inteiro do período.
+- ✅ Banco `hookify_lab_b` (1,3 GB, cópia de 08/09) apagado do laboratório.
 - Os caminhos de volta atrás (v161/v162, `base_v145`, entity v158, retention v2) seguem sem
   a trava **por definição** — é o que os torna rollback. O `config.py` diz isso.
-- Leitores crus do /insights e /plano (G.O.L.D., oportunidades, plano) só importam nesse
-  estado de rollback: com o servidor travando, eles recebem número limpo.
 - "Não se aplica" tem três representações: `0` nas linhas, `NULL` na série e no chat.
   Deliberado (a resposta da tela não tem nulo nesses campos), mas assimétrico.
-- Banco `hookify_lab_b` sobrou no laboratório, de uma cópia antiga: pode ser apagado.
+- O `postgres` virou membro permanente de `chat_readonly` (efeito da auditoria: o vínculo
+  fica com `grantor = supabase_admin` e o `postgres` não consegue revogá-lo). Inofensivo —
+  a direção que importa é a inversa, e `chat_readonly` continua membro de ninguém.
 
 ---
 
@@ -129,6 +134,7 @@ PSQL="C:/Program Files/PostgreSQL/17/bin/psql.exe" py backend/scripts/diff_manag
 py backend/scripts/diff_series_v171.py --packs 8 --nomes 14
 python supabase/tests/150_diferencial.py            # chat x tela
 python supabase/tests/150_criterio_diferencial.py   # critério x avaliador da tela
+cd backend && py -m pytest tests/ -q                # 930 testes
 ```
 
 O laboratório está com a cópia de produção de 19/09, com donos e ACLs (é o que permite
