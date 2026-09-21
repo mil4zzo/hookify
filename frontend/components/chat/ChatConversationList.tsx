@@ -40,7 +40,7 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
         {loading && !conversations ? (
           <StateSkeleton variant="widget" rows={4} density="compact" />
         ) : !conversations || conversations.length === 0 ? (
-          <StatePanel kind="empty" message="Nenhuma conversa ainda." framed={false} />
+          <StatePanel kind="empty" message="Nenhuma conversa ainda." />
         ) : (
           <ul className="space-y-1">
             {conversations.map((c) => {
@@ -50,14 +50,14 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
                   <button
                     type="button"
                     onClick={() => onSelect(c.id)}
-                    className={cn("flex h-auto w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent", active && "bg-accent")}
+                    className={cn("focus-inset flex h-auto w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors", active ? "state-pressed text-white" : "text-foreground hover:bg-accent")}
                     aria-current={active ? "true" : undefined}
                   >
                     <span className="flex w-full items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm text-text">{c.title ?? "Nova conversa"}</span>
-                      {busyConversationId === c.id && <span className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-brand" aria-label="respondendo" />}
+                      <span className="min-w-0 flex-1 truncate text-sm">{c.title ?? "Nova conversa"}</span>
+                      {busyConversationId === c.id && <span className={cn("h-2 w-2 flex-shrink-0 animate-pulse rounded-full", active ? "bg-white" : "bg-primary")} aria-label="respondendo" />}
                     </span>
-                    <span className="flex w-full items-center gap-2 text-2xs text-muted-foreground">
+                    <span className={cn("flex w-full items-center gap-2 text-2xs", active ? "text-white/80" : "text-muted-foreground")}>
                       <span className="truncate">
                         {c.pack_ids.length} {c.pack_ids.length === 1 ? "pack" : "packs"} · {formatPeriodShort(c.focus_date_start, c.focus_date_stop)}
                       </span>

@@ -21,7 +21,7 @@ const SheetOverlay = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Ov
 ));
 SheetOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
-const sheetVariants = cva("fixed z-modal flex flex-col gap-0 bg-surface shadow-elevation-overlay outline-none transition ease-in-out data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:duration-300", {
+const sheetVariants = cva("fixed z-modal flex flex-col gap-0 bg-card shadow-elevation-overlay outline-none transition ease-in-out data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:duration-300", {
   variants: {
     side: {
       right: "inset-y-0 right-0 h-full w-full border-l border-border data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-[480px]",
@@ -45,7 +45,7 @@ const SheetContent = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Co
 SheetContent.displayName = DialogPrimitive.Content.displayName;
 
 const SheetTitle = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Title>, React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>>(({ className, ...props }, ref) => (
-  <DialogPrimitive.Title ref={ref} className={cn("text-base font-semibold leading-none tracking-tight text-text", className)} {...props} />
+  <DialogPrimitive.Title ref={ref} className={cn("text-base font-semibold leading-none tracking-tight text-foreground", className)} {...props} />
 ));
 SheetTitle.displayName = DialogPrimitive.Title.displayName;
 

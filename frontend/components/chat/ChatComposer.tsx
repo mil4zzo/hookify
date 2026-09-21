@@ -48,8 +48,8 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
   const rows = Math.min(5, Math.max(1, text.split("\n").length));
 
   return (
-    <div className="border-t border-border bg-surface p-3">
-      <div className="flex items-end gap-2">
+    <div className="border-t border-border bg-card p-3">
+      <div className="flex items-end gap-3">
         <Textarea
           ref={ref}
           value={text}
@@ -64,7 +64,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
           <IconSend className="h-4 w-4" />
         </Button>
       </div>
-      <div className="mt-1 flex justify-between text-2xs text-muted-foreground">
+      <div className="mt-1 flex justify-between text-xs text-muted-foreground">
         <span>Enter envia · Shift+Enter quebra linha</span>
         {text.length > MAX_CHARS * 0.8 && (
           <span>

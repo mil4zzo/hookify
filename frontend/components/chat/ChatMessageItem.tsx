@@ -22,15 +22,15 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-secondary px-3 py-2 text-sm text-text">{message.content}</div>
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-surface-2 px-3 py-2 text-sm text-foreground">{message.content}</div>
       </div>
     );
   }
 
   if (message.role === "system") {
     return (
-      <div className="flex items-center justify-center gap-1.5 text-2xs uppercase tracking-wide text-muted-foreground">
-        <IconInfoCircle className="h-3 w-3" />
+      <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+        <IconInfoCircle className="h-3.5 w-3.5 flex-shrink-0" />
         {message.content}
       </div>
     );
@@ -42,7 +42,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
   return (
     <div className="space-y-2">
       {pending && (
-        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+        <div className="rounded-lg border border-border bg-card px-3 py-2">
           <ChatProgress message={message} />
           {onCancel && (
             <div className="mt-2 flex justify-end">
@@ -69,7 +69,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
         </InlineNotice>
       )}
       {!pending && message.content && (
-        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+        <div className="rounded-lg border border-border bg-card px-3 py-2">
           <ChatMarkdown content={message.content} />
           <div className="mt-2">
             <ChatProgress message={message} />
@@ -77,7 +77,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
         </div>
       )}
       {!pending && !message.content && message.progress.length > 0 && (
-        <div className="rounded-lg border border-border bg-surface px-3 py-2">
+        <div className="rounded-lg border border-border bg-card px-3 py-2">
           <ChatProgress message={message} />
         </div>
       )}

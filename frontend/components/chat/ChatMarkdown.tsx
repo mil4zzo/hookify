@@ -25,7 +25,7 @@ function SafeLink({ href, children }: { href?: string; children?: ReactNode }) {
     return <span className="text-muted-foreground">{children}</span>;
   }
   return (
-    <Link href={href as Route} className="font-medium text-brand underline underline-offset-2 hover:opacity-80">
+    <Link href={href as Route} className="font-medium text-primary underline underline-offset-2 hover:opacity-80">
       {children}
     </Link>
   );
@@ -34,14 +34,14 @@ function SafeLink({ href, children }: { href?: string; children?: ReactNode }) {
 const components: Components = {
   a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
   p: ({ children }) => <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>,
-  h1: ({ children }) => <h3 className="mb-2 mt-3 text-base font-semibold text-text first:mt-0">{children}</h3>,
-  h2: ({ children }) => <h3 className="mb-2 mt-3 text-base font-semibold text-text first:mt-0">{children}</h3>,
-  h3: ({ children }) => <h4 className="mb-1.5 mt-3 text-sm font-semibold text-text first:mt-0">{children}</h4>,
-  h4: ({ children }) => <h4 className="mb-1.5 mt-2 text-sm font-semibold text-text first:mt-0">{children}</h4>,
+  h1: ({ children }) => <h3 className="mb-2 mt-3 text-base font-semibold text-foreground first:mt-0">{children}</h3>,
+  h2: ({ children }) => <h3 className="mb-2 mt-3 text-base font-semibold text-foreground first:mt-0">{children}</h3>,
+  h3: ({ children }) => <h4 className="mb-1.5 mt-3 text-sm font-semibold text-foreground first:mt-0">{children}</h4>,
+  h4: ({ children }) => <h4 className="mb-1.5 mt-2 text-sm font-semibold text-foreground first:mt-0">{children}</h4>,
   ul: ({ children }) => <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>,
   ol: ({ children }) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-  strong: ({ children }) => <strong className="font-semibold text-text">{children}</strong>,
+  strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
   blockquote: ({ children }) => <blockquote className="my-2 border-l-2 border-border pl-3 text-muted-foreground">{children}</blockquote>,
   hr: () => <hr className="my-3 border-border" />,
   code: ({ className, children }) => {
@@ -49,23 +49,23 @@ const components: Components = {
     return isBlock ? (
       <code className="block whitespace-pre text-xs">{children}</code>
     ) : (
-      <code className="rounded bg-secondary px-1 py-0.5 text-xs">{children}</code>
+      <code className="rounded-sm bg-surface-2 px-1 py-0.5 text-xs">{children}</code>
     );
   },
-  pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-border bg-secondary p-3 text-xs">{children}</pre>,
+  pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-border bg-background p-3 text-xs">{children}</pre>,
   table: ({ children }) => (
-    <div className="my-2 overflow-x-auto rounded-md border border-border">
+    <div className="my-2 overflow-x-auto rounded-md border border-border bg-background">
       <table className="w-full border-collapse text-xs">{children}</table>
     </div>
   ),
-  thead: ({ children }) => <thead className="bg-secondary text-text">{children}</thead>,
+  thead: ({ children }) => <thead className="text-foreground">{children}</thead>,
   th: ({ children }) => <th className="border-b border-border px-2 py-1.5 text-left font-semibold">{children}</th>,
   td: ({ children }) => <td className="border-b border-border px-2 py-1.5 align-top last:border-b-0">{children}</td>,
 };
 
 export const ChatMarkdown = memo(function ChatMarkdown({ content, className }: { content: string; className?: string }) {
   return (
-    <div className={cn("text-sm text-foreground/90", className)}>
+    <div className={cn("text-sm text-foreground", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} allowedElements={ALLOWED_ELEMENTS} unwrapDisallowed skipHtml components={components}>
         {content}
       </ReactMarkdown>

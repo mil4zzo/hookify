@@ -182,22 +182,22 @@ export function ChatDrawer() {
   // ── Corpo ─────────────────────────────────────────────────────────────────
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-        {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." framed={false} />}
+      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-background p-3">
+        {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
-        {enabled && conversationId && messages.isError && <StatePanel kind="error" message="Não consegui carregar esta conversa." framed={false} action={<Button type="button" variant="outline" size="sm" onClick={() => messages.refetch()}>Tentar de novo</Button>} />}
+        {enabled && conversationId && messages.isError && <StatePanel kind="error" message="Não consegui carregar esta conversa." action={<Button type="button" variant="outline" size="sm" onClick={() => messages.refetch()}>Tentar de novo</Button>} />}
         {enabled && !conversationId && (
           <div className="space-y-3 pt-2">
-            <p className="text-sm text-text">Pergunte sobre os dados dos packs selecionados no topo.</p>
+            <p className="text-sm text-foreground">Pergunte sobre os dados dos packs selecionados no topo.</p>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
-                <span className="text-text">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
+                <span className="text-foreground">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
               </li>
               <li>
-                <span className="text-text">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
+                <span className="text-foreground">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
               </li>
               <li>
-                <span className="text-text">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
+                <span className="text-foreground">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
               </li>
             </ul>
           </div>
@@ -224,7 +224,7 @@ export function ChatDrawer() {
             tone={lastError.code === "chat_quota" ? "warning" : "destructive"}
             action={
               lastError.code === "chat_busy" && lastError.conversation_id ? (
-                <div className="flex gap-1">
+                <div className="flex gap-3">
                   <Button type="button" variant="outline" size="sm" onClick={() => selectConversation(lastError.conversation_id as string)}>
                     Ir para lá
                   </Button>
@@ -251,7 +251,7 @@ export function ChatDrawer() {
           </InlineNotice>
         )}
         {enabled && quota && quota.used >= QUOTA_WARN_AT && quota.used < quota.quota && (
-          <p className="text-center text-2xs text-muted-foreground">
+          <p className="text-center text-xs text-muted-foreground">
             {quota.used} de {quota.quota} perguntas de hoje usadas.
           </p>
         )}
@@ -268,9 +268,9 @@ export function ChatDrawer() {
           {setupSummary}
         </SheetDescription>
       </div>
-      <div className="flex flex-shrink-0 items-center gap-1">
+      <div className="flex flex-shrink-0 items-center gap-3">
         {!fullscreen && (
-          <Button type="button" variant="ghost" size="icon" onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
+          <Button type="button" variant="ghost" size="icon" className={cn(view === "list" && "state-pressed text-white hover:bg-primary hover:text-white")} onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
             <IconList className="h-4 w-4" />
           </Button>
         )}
@@ -291,7 +291,7 @@ export function ChatDrawer() {
       <SheetContent side={fullscreen ? "full" : "right"} className={cn("hidden md:flex", fullscreen && "sm:max-w-none")} onOpenAutoFocus={(e) => e.preventDefault()}>
         {fullscreen ? (
           <div className="flex min-h-0 flex-1">
-            <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border bg-secondary/30 md:flex">{list}</aside>
+            <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border md:flex">{list}</aside>
             <div className="flex min-h-0 flex-1 flex-col">
               {header}
               {body}

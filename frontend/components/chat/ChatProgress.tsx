@@ -31,7 +31,7 @@ function ProgressLine({ entry }: { entry: ChatMessage["progress"][number] }) {
     <li className="flex items-start gap-2 text-xs">
       {failed ? <IconAlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" /> : <IconCheck className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-success" />}
       <span className="min-w-0 flex-1">
-        <span className={cn("text-text", failed && "text-warning")}>{entry.purpose}</span>
+        <span className={cn("text-foreground", failed && "text-warning")}>{entry.purpose}</span>
         <span className="text-muted-foreground">
           {" · "}
           {failed ? `falhou (${entry.error})` : [formatRows(entry.rows), formatQueryMs(entry.ms)].filter(Boolean).join(" · ")}
@@ -75,12 +75,12 @@ export function ChatProgress({ message }: { message: ChatMessage }) {
 
   return (
     <div className="space-y-1">
-      <button type="button" onClick={() => setExpanded((v) => !v)} className="flex h-auto items-center gap-1 text-2xs uppercase tracking-wide text-muted-foreground hover:text-text" aria-expanded={expanded}>
+      <button type="button" onClick={() => setExpanded((v) => !v)} className="focus-inset flex h-auto items-center gap-1 rounded-sm text-2xs uppercase tracking-wide text-muted-foreground hover:text-foreground" aria-expanded={expanded}>
         {expanded ? <IconChevronDown className="h-3 w-3" /> : <IconChevronRight className="h-3 w-3" />}
         {summarizeProgress(message)}
       </button>
       {expanded && (
-        <div className="space-y-2 rounded-md border border-border bg-secondary/40 p-2">
+        <div className="space-y-2 rounded-md border border-border bg-background p-2">
           <ul className="space-y-1">
             {message.progress.map((p) => (
               <ProgressLine key={p.step} entry={p} />
@@ -88,10 +88,10 @@ export function ChatProgress({ message }: { message: ChatMessage }) {
           </ul>
           {queries.length > 0 && (
             <details className="text-xs">
-              <summary className="cursor-pointer text-muted-foreground hover:text-text">ver consultas ({queries.length})</summary>
+              <summary className="focus-inset cursor-pointer rounded-sm text-muted-foreground hover:text-foreground">ver consultas ({queries.length})</summary>
               <div className="mt-1 space-y-2">
                 {queries.map((q, i) => (
-                  <pre key={i} className="overflow-x-auto rounded-md border border-border bg-surface p-2 text-2xs">
+                  <pre key={i} className="overflow-x-auto rounded-md border border-border p-2 text-2xs">
                     {String(q.input.sql)}
                   </pre>
                 ))}
