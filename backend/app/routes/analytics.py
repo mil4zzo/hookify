@@ -238,12 +238,6 @@ class RankingsRetentionRequest(BaseModel):
         return _validate_iso_date(v)
 
 
-class DashboardRequest(BaseModel):
-    date_start: str
-    date_stop: str
-    adaccount_ids: Optional[List[str]] = None
-
-
 class DeletePackRequest(BaseModel):
     ad_ids: Optional[List[str]] = Field(default=None, description="Fallback opcional para packs antigos sem ad_ids salvos (geralmente nÃ£o necessÃ¡rio)")
 
@@ -279,7 +273,6 @@ class UpdatePackJudgmentRequest(BaseModel):
 _to_date = EP.to_date
 _axis_5_days = EP.axis_5_days
 _axis_date_range = EP.axis_date_range
-_safe_div = EP.safe_div
 
 
 def _resolve_mql_leadscore_min(user_id: str, pack_ids: Optional[List[str]] = None) -> Optional[float]:
@@ -1805,75 +1798,6 @@ def get_ad_name_history(
         pack_ids=pack_ids, group_by="entity", include_curve=False, series_days=None,
     )
     return {"data": EP.history_rows(EP.single_group(payload), axis, payload["mql_leadscore_min"])}
-
-@router.post("/dashboard")
-def get_dashboard(req: DashboardRequest, user=Depends(get_current_user)):
-    sb = get_supabase_for_user(user["token"])
-    
-    # Usar paginaÃ§Ã£o para contornar limite de 1000 linhas do Supabase
-    def metrics_filters(q):
-        q = q.gte("date", req.date_start).lte("date", req.date_stop)
-        if req.adaccount_ids:
-            q = q.in_("account_id", req.adaccount_ids)
-        return q
-    
-    rows = _fetch_all_paginated(
-        sb,
-        "ad_metrics",
-        "ad_id,date,clicks,impressions,inline_link_clicks,reach,video_total_plays,video_total_thruplays,spend,cpm,ctr,frequency,website_ctr,conversions,actions",
-        metrics_filters
-    )
-
-    totals = {
-        "spend": 0.0,
-        "impressions": 0,
-        "reach": 0,
-        "clicks": 0,
-        "inline_link_clicks": 0,
-        "video_total_plays": 0,
-        "video_total_thruplays": 0,
-        "lpv": 0,
-    }
-
-    # 145: com a linha por pack, um anuncio-dia em dois packs sao duas linhas. Este
-    # total e do silo inteiro (sem pack), entao dedup por (ad_id, date) — a semantica
-    # de sempre: uma linha por anuncio-dia.
-    seen_ad_days: set = set()
-    for r in rows:
-        ad_day = (r.get("ad_id"), r.get("date"))
-        if ad_day in seen_ad_days:
-            continue
-        seen_ad_days.add(ad_day)
-        totals["spend"] += float(r.get("spend") or 0)
-        totals["impressions"] += int(r.get("impressions") or 0)
-        totals["reach"] += int(r.get("reach") or 0)
-        totals["clicks"] += int(r.get("clicks") or 0)
-        totals["inline_link_clicks"] += int(r.get("inline_link_clicks") or 0)
-        totals["video_total_plays"] += int(r.get("video_total_plays") or 0)
-        totals["video_total_thruplays"] += int(r.get("video_total_thruplays") or 0)
-        try:
-            for a in (r.get("actions") or []):
-                if str(a.get("action_type")) == "landing_page_view":
-                    totals["lpv"] += int(a.get("value") or 0)
-        except Exception:
-            pass
-
-    ctr = _safe_div(totals["clicks"], totals["impressions"])
-    cpm = (_safe_div(totals["spend"], totals["impressions"]) * 1000.0)
-    frequency = _safe_div(totals["impressions"], totals["reach"]) if totals["reach"] else 0
-    website_ctr = _safe_div(totals["inline_link_clicks"], totals["impressions"]) if totals["impressions"] else 0
-    connect_rate = _safe_div(totals["lpv"], totals["inline_link_clicks"]) if totals["inline_link_clicks"] else 0
-
-    return {
-        "totals": {
-            **totals,
-            "ctr": ctr,
-            "cpm": cpm,
-            "frequency": frequency,
-            "website_ctr": website_ctr,
-            "connect_rate": connect_rate,
-        }
-    }
 
 
 @router.get("/packs")

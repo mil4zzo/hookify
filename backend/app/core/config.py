@@ -175,6 +175,7 @@ _RETENTION_RPCS = ("fetch_manager_rankings_retention_v2", "fetch_manager_ranking
 ANALYTICS_RETENTION_RPC = _rpc_escolhida(
     "ANALYTICS_RETENTION_RPC", _RETENTION_RPCS, "fetch_manager_rankings_retention_v172")
 
+
 # Supabase Auth (Frontend JWT validation and RLS usage)
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")  # NUNCA expor no frontend

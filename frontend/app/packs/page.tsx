@@ -1,14 +1,12 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { StandardCard } from "@/components/common/StandardCard";
 import { PackCard } from "@/components/packs/PackCard";
 import { PackJudgmentDialog } from "@/components/packs/PackJudgmentDialog";
 import { PackDateRangeDialog } from "@/components/packs/PackDateRangeDialog";
 import { TranscriptionStatusDialog } from "@/components/packs/TranscriptionStatusDialog";
 import { Input } from "@/components/ui/input";
-import { SearchInputWithClear } from "@/components/common/SearchInputWithClear";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AppDialog } from "@/components/common/AppDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -21,7 +19,7 @@ import { useClientAuth, useClientPacks } from "@/lib/hooks/useClientSession";
 import { useOnboardingGate } from "@/lib/hooks/useOnboardingGate";
 import { showSuccess, showError } from "@/lib/utils/toast";
 import { api } from "@/lib/api/endpoints";
-import { IconFilter, IconPlus, IconTrash, IconChartBar, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconArrowsSort, IconRefresh, IconChevronUp, IconChevronDown } from "@tabler/icons-react";
+import { IconFilter, IconPlus, IconTrash, IconChartBar, IconSearch, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconRefresh, IconChevronLeft, IconPencil, IconFolderPlus, IconSortAscending, IconSortDescending } from "@tabler/icons-react";
 
 import { FilterRule, ClearEnrichmentResult } from "@/lib/api/schemas";
 import { AdsPack } from "@/lib/types";
@@ -29,8 +27,6 @@ import { useFormatCurrency } from "@/lib/utils/currency";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageActions } from "@/components/common/PageActions";
 import { StatePanel, InlineNotice } from "@/components/common/States";
-// design-system-exception: direct-skeleton-import - skeleton replica o card de pack (efeito leque) com formato real, fora do escopo dos variants de StateSkeleton
-import { Skeleton } from "@/components/ui/skeleton";
 import { PageBodyStack } from "@/components/common/layout";
 import { getTodayLocal, formatDateLocal } from "@/lib/utils/dateFilters";
 import { lookbackDaysForPack, refreshUntil, sinceLastRefreshStart } from "@/lib/utils/refreshWindow";
@@ -41,13 +37,22 @@ import { usePackCreation } from "@/lib/hooks/usePackCreation";
 import { MetaIcon, GoogleSheetsIcon } from "@/components/icons";
 import { logger } from "@/lib/utils/logger";
 import { usePackSortStore } from "@/lib/store/packSort";
-import { PACK_SORT_OPTIONS, filterPacksBySearch, sortPacks, type PackSortKey } from "@/lib/utils/packSort";
+import { PACK_SORT_OPTIONS, filterPacksBySearch, sortPacks, type PackSortKey, type PackSortDirection } from "@/lib/utils/packSort";
 import { useMultiSelect } from "@/lib/hooks/useMultiSelect";
 import { useBulkPackDelete } from "@/lib/hooks/useBulkPackDelete";
 import { BulkActionsBar, type BulkAction } from "@/components/common/BulkActionsBar";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils/cn";
 import { isPackRefreshingOnServer } from "@/lib/utils/packRefreshState";
+import { useFolders } from "@/lib/hooks/useFolders";
+import { ALL_PACKS_VIEW, PackFolderTree, TreeRowMenuTrigger, type FolderView } from "@/components/packs/PackFolderTree";
+import { FolderActionsMenu } from "@/components/packs/FolderActionsMenu";
+import { PackActionsMenu } from "@/components/packs/PackActionsMenu";
+import { FolderCard } from "@/components/packs/FolderCard";
+import { PacksActionsSkeleton, PacksLibrarySkeleton } from "@/components/packs/PacksLibrarySkeleton";
+import { FolderNameDialog } from "@/components/packs/FolderNameDialog";
+import type { PackFolder } from "@/lib/types";
 
 const STORAGE_KEY_DATE_RANGE = "hookify-packs-date-range";
 const STORAGE_KEY_REFRESH_TOGGLES = "hookify:refresh-toggles";
@@ -58,43 +63,20 @@ const DEFAULT_REFRESH_TOGGLES: RefreshToggles = {
   transcription: false,
 };
 
-function PacksGridSkeleton() {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-6">
-      {Array.from({ length: 4 }).map((_, i) => (
-        <div key={i} className="relative inline-block w-full">
-          <div className="absolute inset-x-0 top-4 bottom-0 rounded-md bg-card border border-border origin-bottom -rotate-[1.5deg] opacity-60 pointer-events-none" />
-          <div className="absolute inset-x-0 top-4 bottom-0 rounded-md bg-card border border-border origin-bottom rotate-[1.5deg] opacity-60 pointer-events-none" />
-          <div className="relative z-10 rounded-md border border-border bg-card overflow-hidden">
-            <div className="p-6 flex flex-col gap-6">
-              <div className="flex flex-col items-center gap-3">
-                <Skeleton className="h-7 w-32" />
-                <Skeleton className="h-4 w-20" />
-              </div>
-              <div className="flex flex-col items-center gap-2">
-                <Skeleton className="h-8 w-28" />
-                <Skeleton className="h-4 w-16" />
-              </div>
-              <div className="grid grid-cols-4 gap-2">
-                <Skeleton className="h-10 rounded-md" />
-                <Skeleton className="h-10 rounded-md" />
-                <Skeleton className="h-10 rounded-md" />
-                <Skeleton className="h-10 rounded-md" />
-              </div>
-              <Skeleton className="h-6 w-24 self-center" />
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
+// Mesmas props de layout da página real, para o esqueleto ocupar o mesmo lugar.
 function PacksPageSkeleton() {
   return (
-    <PageContainer variant="standard" title="Biblioteca" description="Gerencie seus Packs de anúncios.">
-      <PageBodyStack>
-        <PacksGridSkeleton />
+    <PageContainer
+      variant="standard"
+      title="Biblioteca"
+      description="Gerencie seus Packs de anúncios."
+      contentScroll
+      className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+      contentClassName="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+      actions={<PacksActionsSkeleton />}
+    >
+      <PageBodyStack className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+        <PacksLibrarySkeleton />
       </PageBodyStack>
     </PageContainer>
   );
@@ -187,8 +169,15 @@ export default function PacksPage() {
   const [transcriptionDialogPack, setTranscriptionDialogPack] = useState<{ id: string; name: string } | null>(null);
   const { isPackUpdating } = useUpdatingPacksStore();
   const { refreshPack, isRefreshing, startTranscriptionOnly } = usePackRefresh();
+  // Pasta aberta quando a criação começou: o pack nasce solto no servidor, então é
+  // movido para ela ao terminar. Ref (não estado) porque o job termina depois, e a
+  // vista pode ter mudado no meio — vale a pasta de onde o usuário pediu.
+  const creationFolderRef = useRef<string | null>(null);
   const { startCreation, isCreating } = usePackCreation({
-    onComplete: () => {
+    onComplete: ({ packId }) => {
+      const folderId = creationFolderRef.current;
+      creationFolderRef.current = null;
+      if (folderId) void movePacks([packId], folderId);
       setFormData((prev) => ({
         ...prev,
         name: getNextPackName(),
@@ -279,19 +268,83 @@ export default function PacksPage() {
   const packSortKey = usePackSortStore((state) => state.sortKey);
   const packSortDirection = usePackSortStore((state) => state.direction);
   const setPackSortKey = usePackSortStore((state) => state.setSortKey);
-  const togglePackSortDirection = usePackSortStore((state) => state.toggleDirection);
+  const setPackSortDirection = usePackSortStore((state) => state.setDirection);
 
-  // Ordena antes de filtrar para sobrar a lista ordenada COMPLETA: a seleção pode conter
-  // packs que a busca escondeu, e eles precisam de uma ordem definida na hora de agir.
+  // Lista ordenada COMPLETA (sem busca e sem recorte de pasta): a seleção pode conter
+  // packs que a busca escondeu ou que estão em outra pasta, e eles precisam de uma
+  // ordem definida na hora de agir. O recorte da tela vive em `packsInView`.
+  const sortLabel = PACK_SORT_OPTIONS.find((option) => option.value === packSortKey)?.label ?? "";
+
   const sortedPacks = useMemo(() => sortPacks(packs, packSortKey, { accountNameById: adAccountNameById, direction: packSortDirection }), [packs, packSortKey, packSortDirection, adAccountNameById]);
-  const visiblePacks = useMemo(() => filterPacksBySearch(sortedPacks, packSearch, { accountNameById: adAccountNameById }), [sortedPacks, packSearch, adAccountNameById]);
 
   const isSearching = packSearch.trim().length > 0;
   // Com 0 ou 1 pack a barra é só ruído — nada a buscar, ordenar ou selecionar.
   const showPacksToolbar = !isLoadingPacks && packs.length > 1;
 
+  // ── Pastas (migration 168) ────────────────────────────────────────────────
+  // O agrupamento é derivado no cliente sobre os packs que a página já carregou.
+  const { buckets, loosePacks, folderIdByPack, isLoading: isLoadingFolders, createFolder, renameFolder, deleteFolder, moveFolder, movePacks, undoMove } = useFolders(packs);
+  // A Biblioteca só é desenhada com packs E pastas na mão: sem esperar as pastas, a
+  // grade mostrava todos os packs soltos por um instante e eles "pulavam" para dentro.
+  const isLoadingLibrary = isLoadingPacks || isLoadingFolders;
+  const [folderView, setFolderView] = useState<FolderView>(null);
+  const [draggingPackIds, setDraggingPackIds] = useState<string[]>([]);
+  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null>(null);
+  const [folderDialog, setFolderDialog] = useState<{ mode: "create" | "rename"; folder?: PackFolder; packIds: string[] } | null>(null);
+  const [folderToDelete, setFolderToDelete] = useState<PackFolder | null>(null);
+
+  const currentBucket = useMemo(() => buckets.find((b) => b.folder.id === folderView) ?? null, [buckets, folderView]);
+
+  // Pasta apagada em outra aba deixaria a tela vazia e sem saída — volta para a raiz.
+  useEffect(() => {
+    if (folderView === ALL_PACKS_VIEW ? buckets.length === 0 : folderView && !buckets.some((b) => b.folder.id === folderView)) setFolderView(null);
+  }, [folderView, buckets]);
+
+  // A busca procura na Biblioteca INTEIRA, qualquer que seja a vista: quem digita
+  // "EI.27" quer os EI.27 das três pastas, não só os da pasta aberta. Por isso,
+  // buscando, a grade é a de "Todos os packs"; limpar a busca devolve a vista de antes.
+  const gridView: FolderView = isSearching ? ALL_PACKS_VIEW : folderView;
+  const isAllView = gridView === ALL_PACKS_VIEW;
+  // Pasta onde um pack criado agora vai parar (a aberta; buscando, nenhuma).
+  const creationFolder = gridView && !isAllView ? currentBucket?.folder ?? null : null;
+
+  // O universo da tela: na raiz, os packs SOLTOS (os em pasta estão colapsados nela);
+  // dentro de uma pasta, só os dela; em "Todos", todos. A busca filtra por cima.
+  const packsInView = useMemo(() => {
+    if (gridView === ALL_PACKS_VIEW) return filterPacksBySearch(sortedPacks, packSearch, { accountNameById: adAccountNameById });
+    const base = gridView ? currentBucket?.packs ?? [] : loosePacks;
+    const ordered = sortPacks(base, packSortKey, { accountNameById: adAccountNameById, direction: packSortDirection });
+    return filterPacksBySearch(ordered, packSearch, { accountNameById: adAccountNameById });
+  }, [gridView, sortedPacks, currentBucket, loosePacks, packSortKey, packSortDirection, adAccountNameById, packSearch]);
+
+  /**
+   * Árvore filtrada pela busca: a pasta fica se ELA ou algum pack dela casa, e os
+   * packs listados dentro dela são só os que casam. Sem isso, procurar por um pack
+   * arquivado mostrava a pasta com a contagem cheia e nenhuma pista de onde ele está.
+   */
+  const treeBuckets = useMemo(() => {
+    const term = packSearch.trim();
+    if (!term) return buckets;
+    const lowered = term.toLocaleLowerCase("pt-BR");
+    return buckets
+      .map((bucket) => ({ ...bucket, packs: filterPacksBySearch(bucket.packs, term, { accountNameById: adAccountNameById }) }))
+      .filter((bucket) => bucket.packs.length > 0 || bucket.folder.name.toLocaleLowerCase("pt-BR").includes(lowered));
+  }, [buckets, packSearch, adAccountNameById]);
+
+  const treeLoosePacks = useMemo(
+    () => filterPacksBySearch(loosePacks, packSearch, { accountNameById: adAccountNameById }),
+    [loosePacks, packSearch, adAccountNameById],
+  );
+
+  // Os tiles seguem a MESMA regra de quais pastas aparecem, mas com a contagem
+  // cheia: o tile é o resumo da pasta, não a lista de resultados.
+  const visibleFolders = useMemo(() => {
+    const ids = new Set(treeBuckets.map((bucket) => bucket.folder.id));
+    return buckets.filter((bucket) => ids.has(bucket.folder.id));
+  }, [buckets, treeBuckets]);
+
   // Selecionável = o que está visível (a busca define o universo do "selecionar todos").
-  const visiblePackIds = useMemo(() => visiblePacks.map((p) => p.id), [visiblePacks]);
+  const visiblePackIds = useMemo(() => packsInView.map((p) => p.id), [packsInView]);
   const {
     selectedKeys: selectedPackKeys,
     selectedCount: selectedPackCount,
@@ -347,6 +400,83 @@ export default function PacksPage() {
     } else {
       showError({ message: `Falha ao desconectar a planilha de: ${failed.join(", ")}.` });
     }
+  };
+
+  /** Arrastar um pack que está selecionado leva a seleção inteira. */
+  const handlePackDragStart = (packId: string) => (event: React.DragEvent<HTMLDivElement>) => {
+    const ids = selectedPackKeys.has(packId) && selectedPackCount > 1 ? Array.from(selectedPackKeys) : [packId];
+    setDraggingPackIds(ids);
+    event.dataTransfer.effectAllowed = "move";
+    try {
+      event.dataTransfer.setData("text/plain", ids.join(","));
+    } catch {
+      // Firefox exige setData para iniciar o arrasto; se falhar, o estado local basta.
+    }
+  };
+
+  const handlePackDragEnd = () => {
+    setDraggingPackIds([]);
+    setDropTargetFolderId(null);
+  };
+
+  /** Solta os packs arrastados. `folderId` nulo tira da pasta. */
+  const handleDropPacks = async (folderId: string | null) => {
+    const ids = draggingPackIds;
+    setDraggingPackIds([]);
+    setDropTargetFolderId(null);
+    if (!ids.length) return;
+    // Soltar onde já estava não é movimento — não vale toast nem escrita.
+    if (ids.every((id) => (folderIdByPack[id] ?? null) === folderId)) return;
+
+    const result = await movePacks(ids, folderId);
+    if (!result) return;
+    clearPackSelection();
+
+    const targetName = folderId ? buckets.find((b) => b.folder.id === folderId)?.folder.name : null;
+    const label = targetName
+      ? `${ids.length} ${ids.length === 1 ? "pack movido" : "packs movidos"} para “${targetName}”`
+      : `${ids.length} ${ids.length === 1 ? "pack retirado" : "packs retirados"} da pasta`;
+
+    // Arrasto erra em silêncio — solta na pasta vizinha e ninguém percebe. O
+    // "Desfazer" é o que torna o gesto seguro o bastante para existir.
+    showSuccess(
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {label}
+        <button type="button" onClick={() => undoMove(result.packIds, result.before)} className="focus-inset rounded-sm font-semibold underline underline-offset-2">
+          Desfazer
+        </button>
+      </span>,
+    );
+  };
+
+  /** Clique num pack da árvore: abre a pasta dele (ou a raiz) e rola até o card. */
+  const handleSelectPackFromTree = (packId: string) => {
+    const target = folderIdByPack[packId] ?? null;
+    // Em "Todos" o card já está na grade: não há para onde ir.
+    if (folderView !== ALL_PACKS_VIEW && target !== folderView) {
+      setFolderView(target);
+      clearPackSelection();
+    }
+    setPackSearch("");
+    // Depois do render: o card pode não existir ainda quando a vista muda.
+    requestAnimationFrame(() => {
+      document.getElementById(`pack-card-${packId}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  };
+
+  const handleRefreshFolder = (folder: PackFolder) => {
+    const ids = buckets.find((b) => b.folder.id === folder.id)?.packs.map((p) => p.id) ?? [];
+    if (!ids.length) return;
+    setPacksToRefresh(ids);
+    setRefreshType("since_last_refresh");
+  };
+
+  const handleConfirmDeleteFolder = async () => {
+    const folder = folderToDelete;
+    setFolderToDelete(null);
+    if (!folder) return;
+    if (folderView === folder.id) setFolderView(null);
+    await deleteFolder(folder.id);
   };
 
   const handleBulkDeletePacks = async () => {
@@ -523,6 +653,7 @@ export default function PacksPage() {
     }
 
     try {
+      creationFolderRef.current = creationFolder?.id ?? null;
       const result = await startCreation({
         adaccount_id: formData.adaccount_id,
         date_start: formData.date_start,
@@ -538,8 +669,11 @@ export default function PacksPage() {
       if (result) {
         // Job iniciado — fechar modal, o progresso segue no toast
         setIsDialogOpen(false);
+      } else {
+        creationFolderRef.current = null;
       }
     } catch (error) {
+      creationFolderRef.current = null;
       logger.error("packs/page: erro ao iniciar criação do pack", error);
       showError(error as any);
     }
@@ -792,8 +926,51 @@ export default function PacksPage() {
         variant="standard"
         title="Biblioteca"
         description="Gerencie seus Packs de anúncios."
+        // A partir de `lg` quem rola é a grade de packs, não a página: cabeçalho,
+        // ações e explorer ficam sempre visíveis. Abaixo disso a página rola normal.
+        contentScroll
+        className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+        contentClassName="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
         actions={
-          <PageActions className="sm:flex-nowrap">
+          <PageActions>
+            {showPacksToolbar && (
+              // Um controle só. Antes eram dois — um seletor de campo e um botão de
+              // direção — e ninguém lia os dois como a mesma decisão. Aqui todo estado
+              // é EXPLÍCITO no menu: nada de "clique de novo no campo ativo para
+              // inverter", que é o truque do Finder e que ninguém descobre sozinho.
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="icon" aria-label={`Ordenar packs: ${sortLabel}, ${packSortDirection === "asc" ? "crescente" : "decrescente"}`} title={`Ordenar: ${sortLabel}`}>
+                    {packSortDirection === "asc" ? <IconSortAscending className="h-4 w-4" /> : <IconSortDescending className="h-4 w-4" />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuLabel>Ordenar por</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup value={packSortKey} onValueChange={(value) => setPackSortKey(value as PackSortKey)}>
+                    {PACK_SORT_OPTIONS.map((option) => (
+                      <DropdownMenuRadioItem key={option.value} value={option.value}>
+                        {option.label}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuRadioGroup value={packSortDirection} onValueChange={(value) => setPackSortDirection(value as PackSortDirection)}>
+                    <DropdownMenuRadioItem value="asc">
+                      <IconSortAscending className="h-4 w-4" />
+                      Crescente
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="desc">
+                      <IconSortDescending className="h-4 w-4" />
+                      Decrescente
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            <Button variant="outline" className="flex items-center gap-2" onClick={() => setFolderDialog({ mode: "create", packIds: selectedPackIds })}>
+              <IconFolderPlus className="w-4 h-4" />
+              Nova pasta
+            </Button>
             <Button className="flex items-center gap-2" onClick={() => setIsDialogOpen(true)}>
               <IconPlus className="w-4 h-4" />
               Novo Pack
@@ -801,97 +978,255 @@ export default function PacksPage() {
           </PageActions>
         }
       >
-        <PageBodyStack>
-          {/* Busca + ordenação */}
-          {showPacksToolbar && (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <SearchInputWithClear value={packSearch} onChange={setPackSearch} placeholder="Buscar por nome ou conta..." wrapperClassName="w-full sm:w-80" aria-label="Buscar packs" />
-              <div className="flex items-center gap-3">
-                {isSearching && (
-                  <span className="text-sm text-muted-foreground whitespace-nowrap">
-                    {visiblePacks.length} de {packs.length}
-                  </span>
-                )}
-                <Select value={packSortKey} onValueChange={(value) => setPackSortKey(value as PackSortKey)}>
-                  <SelectTrigger className="w-full sm:w-[210px]" aria-label="Ordenar packs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <IconArrowsSort className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                      <SelectValue />
-                    </div>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {PACK_SORT_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={togglePackSortDirection}
-                  aria-label={packSortDirection === "asc" ? "Ordem crescente. Clique para inverter para decrescente." : "Ordem decrescente. Clique para inverter para crescente."}
-                  title={packSortDirection === "asc" ? "Crescente" : "Decrescente"}
+        <PageBodyStack className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+          {/* Explorer (busca + árvore) acoplado ao conteúdo: empilha no celular,
+              vira coluna ao lado da grade a partir de `lg`. */}
+          {isLoadingLibrary ? (
+            <PacksLibrarySkeleton />
+          ) : (
+          <div className="flex flex-col items-stretch gap-6 lg:min-h-0 lg:flex-1 lg:flex-row xl:gap-8">
+            <PackFolderTree
+              buckets={treeBuckets}
+              loosePacks={treeLoosePacks}
+              view={gridView}
+              search={packSearch}
+              onSearchChange={setPackSearch}
+              matchCount={packsInView.length}
+              totalInView={packs.length}
+              allCount={packs.length}
+              showAllRow={buckets.length > 0}
+              onNavigate={(next) => {
+                setFolderView(next);
+                // Buscando, a grade é a de "Todos": escolher um lugar na árvore é sair
+                // da busca para ele, senão o clique não mudaria nada na tela.
+                setPackSearch("");
+                clearPackSelection();
+              }}
+              onSelectPack={handleSelectPackFromTree}
+              // O MESMO menu do card, num `⋯` ao lado do nome. Passado como render
+              // prop para a árvore não precisar conhecer nenhum handler de pack.
+              renderPackMenu={(pack) => (
+                <PackActionsMenu
+                  pack={pack}
+                  align="start"
+                  side="right"
+                  isUpdating={isPackUpdating(pack.id) || isPackRefreshingOnServer(pack)}
+                  onRefresh={handleRefreshPack}
+                  onRemove={handleRemovePack}
+                  onEditDateRange={setDateRangePack}
+                  onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })}
+                  onEditJudgment={setJudgmentPack}
+                  onEditSheetIntegration={handleEditSheetIntegration}
+                  onDeleteSheetIntegration={handleDeleteSheetIntegration}
                 >
-                  {packSortDirection === "asc" ? <IconChevronUp className="h-4 w-4" /> : <IconChevronDown className="h-4 w-4" />}
+                  <TreeRowMenuTrigger label="Ações do pack" />
+                </PackActionsMenu>
+              )}
+              // Mesmo menu do tile de pasta. "Atualizar todos" age sobre TODOS os
+              // packs dela — é a ação em massa que existe hoje a nível de pasta.
+              renderFolderMenu={(folder, packCount) => (
+                <FolderActionsMenu
+                  folder={folder}
+                  packCount={packCount}
+                  align="start"
+                  side="right"
+                  onOpen={(id) => { setFolderView(id); clearPackSelection(); }}
+                  onRename={(f) => setFolderDialog({ mode: "rename", folder: f, packIds: [] })}
+                  onDelete={setFolderToDelete}
+                  onRefreshAll={handleRefreshFolder}
+                >
+                  <TreeRowMenuTrigger label={`Ações da pasta ${folder.name}`} />
+                </FolderActionsMenu>
+              )}
+              onDropPacks={handleDropPacks}
+              isDragging={draggingPackIds.length > 0}
+              onMoveFolder={moveFolder}
+              onPackDragStart={handlePackDragStart}
+              onPackDragEnd={handlePackDragEnd}
+              isPackDragging={(packId) => draggingPackIds.includes(packId)}
+              // A MESMA seleção dos cards: duas superfícies, um estado só. A árvore
+              // é a única com ordem linear, então é onde o shift+clique por intervalo
+              // funciona sem ambiguidade — numa grade de 4 colunas "o que está entre
+              // estes dois" não tem resposta.
+              isPackSelected={isPackSelected}
+              onTogglePack={togglePack}
+              onPackCheckboxClick={handlePackCheckboxClick}
+              hasSelection={selectedPackCount > 0}
+              // A busca mora dentro do explorer, então ele NÃO pode sumir no celular —
+              // some a única busca da tela junto. Abaixo de `lg` ele empilha acima da
+              // grade com altura limitada; a partir daí vira coluna fixa ao lado.
+              //
+              // `lg:top-8` é o mesmo respiro de 32px que o componente usa para calcular
+              // o teto de altura — os dois têm de bater, senão o espaço de cima e o de
+              // baixo saem diferentes quando o painel gruda.
+              // O `lg:max-h-*` é só o primeiro quadro, antes de o componente medir:
+              // sem ele o painel nasceria com a altura inteira da lista e encolheria
+              // à vista. A medida real substitui logo em seguida.
+              // Sem caixa em volta, o painel também encosta na borda e o respiro do
+              // fim vem de dentro da própria árvore — mesmo padrão da grade ao lado.
+              className="max-h-72 w-full shrink-0 self-start lg:max-h-none lg:w-56 lg:self-stretch xl:w-64"
+            />
+
+            {/* O container que rola. `-mx-1 px-1` dá folga para o anel de foco dos
+                cards não ser cortado pela borda da área de rolagem, e o `lg:pb-8`
+                mora AQUI DENTRO: assim o respiro só aparece ao chegar no fim, em vez
+                de virar uma faixa fixa que corta os cards no meio. */}
+            <div className="-mx-1 flex min-w-0 flex-1 flex-col space-y-stack px-1 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pb-8">
+          {/* Cabeçalho da pasta aberta */}
+          {!isSearching && folderView && currentBucket && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-border border-l-[3px] border-l-primary bg-primary-10 px-4 py-3">
+              <Button variant="ghost" size="sm" onClick={() => { setFolderView(null); clearPackSelection(); }}>
+                <IconChevronLeft className="h-4 w-4" />
+                Biblioteca
+              </Button>
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-sm font-semibold text-foreground">{currentBucket.folder.name}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {currentBucket.packs.length} {currentBucket.packs.length === 1 ? "pack" : "packs"} · {formatCurrency(currentBucket.totalSpend)}
+                </span>
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-3">
+                <Button variant="outline" size="sm" onClick={() => handleRefreshFolder(currentBucket.folder)} disabled={currentBucket.packs.length === 0}>
+                  <IconRefresh className="h-4 w-4" />
+                  Atualizar todos
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setFolderDialog({ mode: "rename", folder: currentBucket.folder, packIds: [] })}>
+                  <IconPencil className="h-4 w-4" />
+                  Renomear
+                </Button>
+                <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToDelete(currentBucket.folder)}>
+                  <IconTrash className="h-4 w-4" />
+                  Desfazer pasta
                 </Button>
               </div>
             </div>
           )}
 
-          {/* Packs Grid */}
-          {isLoadingPacks ? (
-            <PacksGridSkeleton />
-          ) : packs.length === 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-6">
-              <div className="relative inline-block w-full">
-                <div className="absolute inset-x-0 top-4 bottom-0 rounded-md bg-card border border-border origin-bottom -rotate-[1.5deg] opacity-60 pointer-events-none" />
-                <div className="absolute inset-x-0 top-4 bottom-0 rounded-md bg-card border border-border origin-bottom rotate-[1.5deg] opacity-60 pointer-events-none" />
-                <StandardCard variant="default" padding="none" className="relative flex flex-col z-10 w-full overflow-hidden">
-                  <div className="p-6 flex flex-col items-center justify-center gap-4 h-full relative z-10 min-h-[220px]">
-                    <IconChartBar className="w-8 h-8 text-muted-foreground" />
-                    <div className="flex flex-col items-center gap-1 text-center">
-                      <span className="text-xl font-semibold">Nenhum Pack Carregado</span>
-                      <span className="text-sm text-muted-foreground">Carregue seu primeiro pack de anúncios para começar a análise</span>
-                    </div>
-                    <Button onClick={() => setIsDialogOpen(true)}>
-                      <IconPlus className="w-4 h-4 mr-2" />
-                      Carregar Primeiro Pack
-                    </Button>
-                  </div>
-                </StandardCard>
+          {/* Pastas — na raiz e nos resultados da busca; dentro de uma pasta a lista
+              já é o conteúdo dela, e "Todos os packs" é a lista corrida, sem pastas. */}
+          {(gridView === null || isSearching) && visibleFolders.length > 0 && (
+            <section className="flex flex-col gap-4">
+              {/* Título de seção, como num gerenciador de arquivos: sem divisor e sem
+                  contagem — o número de pastas está à vista logo abaixo. */}
+              <h2 className="text-lg font-semibold text-foreground">Pastas</h2>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+                {visibleFolders.map(({ folder, packs: inside, totalSpend, hasSheet, hasShared }) => (
+                  <FolderCard
+                    key={folder.id}
+                    folder={folder}
+                    packCount={inside.length}
+                    totalSpend={totalSpend}
+                    hasSheet={hasSheet}
+                    hasShared={hasShared}
+                    isCurrent={false}
+                    isDropTarget={dropTargetFolderId === folder.id}
+                    formatCurrency={formatCurrency}
+                    onOpen={(id) => { setFolderView(id); clearPackSelection(); }}
+                    onRename={(f) => setFolderDialog({ mode: "rename", folder: f, packIds: [] })}
+                    onDelete={setFolderToDelete}
+                    onRefreshAll={handleRefreshFolder}
+                    onDropPacks={handleDropPacks}
+                    onDragStateChange={setDropTargetFolderId}
+                  />
+                ))}
               </div>
-            </div>
-          ) : visiblePacks.length === 0 ? (
-            <StatePanel kind="empty" title="Nenhum pack encontrado" message={`Nenhum pack corresponde a "${packSearch.trim()}".`} action={<Button variant="outline" onClick={() => setPackSearch("")}>Limpar busca</Button>} />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-8">
-              {visiblePacks.map((pack) => (
-                <div key={pack.id} className="group/select relative">
-                  {showPacksToolbar && (
-                    // O card inteiro é um DropdownMenuTrigger — parar a propagação aqui evita
-                    // que marcar o checkbox abra o menu do pack.
+            </section>
+          )}
+
+          {/* Packs */}
+          {packs.length === 0 ? (
+            <StatePanel
+              kind="empty"
+              frame="dashed"
+              density="spacious"
+              icon={IconChartBar}
+              title="Nenhum pack carregado"
+              message="Um pack reúne os anúncios de uma conta num período. Carregue o primeiro para começar a análise."
+              action={
+                <Button onClick={() => setIsDialogOpen(true)}>
+                  <IconPlus className="w-4 h-4" />
+                  Novo pack
+                </Button>
+              }
+            />
+          ) : packsInView.length === 0 && (gridView === null || (isSearching && visibleFolders.length > 0)) ? null : (
+            // Na raiz, sem pack solto para mostrar, a seção inteira some: com tudo em
+            // pastas ela seria só um título sobre um vazio. Continua existindo quando
+            // uma busca não achou NADA (nem pasta), para dizer isso; se achou só pastas,
+            // os tiles já são a resposta. Para desarquivar
+            // arrastando, o alvo é "Sem pasta" na árvore, que reaparece durante o arrasto.
+            <section
+              className="flex flex-col gap-4"
+              onDragOver={(e) => { if (draggingPackIds.length && gridView === null) { e.preventDefault(); setDropTargetFolderId("__loose__"); } }}
+              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTargetFolderId(null); }}
+              onDrop={(e) => { if (gridView === null) { e.preventDefault(); handleDropPacks(null); } }}
+            >
+              {isAllView && !isSearching ? (
+                <h2 className="text-lg font-semibold text-foreground">Todos os packs</h2>
+              ) : (
+                (gridView === null || isSearching) && visibleFolders.length > 0 && packsInView.length > 0 && (
+                  <h2 className="text-lg font-semibold text-foreground">Packs</h2>
+                )
+              )}
+
+              {packsInView.length === 0 ? (
+                isSearching ? (
+                  <StatePanel kind="empty" frame="dashed" icon={IconSearch} title="Nenhum pack encontrado" message={`Nenhum pack corresponde a "${packSearch.trim()}".`} action={<Button variant="outline" onClick={() => setPackSearch("")}>Limpar busca</Button>} />
+                ) : (
+                  // Só alcançável dentro de uma pasta: na raiz a seção inteira some. A área
+                  // não recebe arrasto (daqui não há pack para arrastar) — por isso é
+                  // estado vazio, e o "mover" acontece soltando na pasta, na árvore.
+                  <StatePanel
+                    kind="empty"
+                    frame="dashed"
+                    title="Esta pasta está vazia"
+                    message="Crie ou mova packs para cá."
+                    action={
+                      <Button variant="outline" onClick={() => setIsDialogOpen(true)}>
+                        <IconPlus className="w-4 h-4" />
+                        Novo pack
+                      </Button>
+                    }
+                  />
+                )
+              ) : (
+                <div className={cn("grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-10 gap-y-8", dropTargetFolderId === "__loose__" && gridView === null && "rounded-lg ring-1 ring-inset ring-primary")}>
+                  {packsInView.map((pack) => (
                     <div
-                      className={cn("absolute left-3 top-3 z-20 transition-opacity", isPackSelected(pack.id) || selectedPackCount > 0 ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover/select:opacity-100")}
-                      onClick={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
+                      key={pack.id}
+                      id={`pack-card-${pack.id}`}
+                      className={cn("group/select relative transition-opacity", draggingPackIds.includes(pack.id) && "opacity-40")}
+                      draggable
+                      onDragStart={handlePackDragStart(pack.id)}
+                      onDragEnd={handlePackDragEnd}
                     >
-                      <Checkbox
-                        checked={isPackSelected(pack.id)}
-                        onCheckedChange={(v) => togglePack(pack.id, !!v)}
-                        onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
-                        onClick={(e) => handlePackCheckboxClick(e, pack.id)}
-                        aria-label={`Selecionar ${pack.name}`}
-                      />
+                      {showPacksToolbar && (
+                        // O card inteiro é um DropdownMenuTrigger — parar a propagação aqui evita
+                        // que marcar o checkbox abra o menu do pack.
+                        <div
+                          className={cn("absolute left-3 top-3 z-20 transition-opacity", isPackSelected(pack.id) || selectedPackCount > 0 ? "opacity-100" : "opacity-0 has-[:focus-visible]:opacity-100 group-hover/select:opacity-100")}
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                        >
+                          <Checkbox
+                            checked={isPackSelected(pack.id)}
+                            onCheckedChange={(v) => togglePack(pack.id, !!v)}
+                            onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+                            onClick={(e) => handlePackCheckboxClick(e, pack.id)}
+                            aria-label={`Selecionar ${pack.name}`}
+                          />
+                        </div>
+                      )}
+                    <PackCard pack={pack} adAccountName={adAccountNameById.get(pack.adaccount_id)} formatCurrency={formatCurrency} formatDate={formatDate} onRefresh={handleRefreshPack} onRemove={handleRemovePack} onToggleAutoRefresh={handleToggleAutoRefresh} onSetSheetIntegration={setSheetIntegrationPack} onEditSheetIntegration={handleEditSheetIntegration} onDeleteSheetIntegration={handleDeleteSheetIntegration} onEditJudgment={setJudgmentPack} onEditDateRange={setDateRangePack} onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })} isSelected={isPackSelected(pack.id)} isUpdating={isPackUpdating(pack.id) || isPackRefreshingOnServer(pack)} updatingByName={isPackRefreshingOnServer(pack) ? pack.refresh_actor_name : null} isTogglingAutoRefresh={isTogglingAutoRefresh} packToDisableAutoRefresh={packToDisableAutoRefresh} />
                     </div>
-                  )}
-                <PackCard pack={pack} adAccountName={adAccountNameById.get(pack.adaccount_id)} formatCurrency={formatCurrency} formatDate={formatDate} onRefresh={handleRefreshPack} onRemove={handleRemovePack} onToggleAutoRefresh={handleToggleAutoRefresh} onSetSheetIntegration={setSheetIntegrationPack} onEditSheetIntegration={handleEditSheetIntegration} onDeleteSheetIntegration={handleDeleteSheetIntegration} onEditJudgment={setJudgmentPack} onEditDateRange={setDateRangePack} onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })} isSelected={isPackSelected(pack.id)} isUpdating={isPackUpdating(pack.id) || isPackRefreshingOnServer(pack)} updatingByName={isPackRefreshingOnServer(pack) ? pack.refresh_actor_name : null} isTogglingAutoRefresh={isTogglingAutoRefresh} packToDisableAutoRefresh={packToDisableAutoRefresh} />
+                  ))}
                 </div>
-              ))}
+              )}
+            </section>
+          )}
             </div>
+          </div>
           )}
         </PageBodyStack>
 
@@ -909,11 +1244,43 @@ export default function PacksPage() {
         />
       </PageContainer>
 
+      <FolderNameDialog
+        isOpen={!!folderDialog}
+        mode={folderDialog?.mode ?? "create"}
+        initialName={folderDialog?.folder?.name ?? ""}
+        packCount={folderDialog?.packIds.length ?? 0}
+        existingNames={buckets.map((b) => b.folder.name)}
+        onClose={() => setFolderDialog(null)}
+        onConfirm={async (name) => {
+          if (!folderDialog) return;
+          if (folderDialog.mode === "rename" && folderDialog.folder) {
+            await renameFolder(folderDialog.folder.id, name);
+          } else {
+            await createFolder(name, folderDialog.packIds);
+            clearPackSelection();
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={!!folderToDelete}
+        onClose={() => setFolderToDelete(null)}
+        title={`Desfazer a pasta "${folderToDelete?.name ?? ""}"?`}
+        message="Os packs NÃO são apagados — eles voltam para a Biblioteca como packs soltos. Só o agrupamento desaparece."
+        confirmText="Desfazer pasta"
+        variant="destructive"
+        confirmIcon={<IconTrash className="h-5 w-5" />}
+        onConfirm={handleConfirmDeleteFolder}
+      />
+
       {/* Load Pack Modal */}
       <AppDialog isOpen={isDialogOpen} onClose={() => setIsDialogOpen(false)} title="Carregar Pack de Anúncios" size="2xl" padding="md" closeOnOverlayClick closeOnEscape showCloseButton>
         <div className="space-y-1.5 mb-6">
           <h2 className="text-lg font-semibold leading-none tracking-tight">Carregar Pack de Anúncios</h2>
-          <p className="text-sm text-muted-foreground">Configure os parâmetros para carregar um novo pack de anúncios</p>
+          <p className="text-sm text-muted-foreground">
+            Configure os parâmetros para carregar um novo pack de anúncios
+            {creationFolder && <> · ele vai para a pasta <span className="font-medium text-foreground">{creationFolder.name}</span></>}
+          </p>
         </div>
 
         <div className="space-y-6">
