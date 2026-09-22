@@ -5412,3 +5412,11 @@ nível.
 camadas, a camada de trás tem o **topo reto**. O recorte de aba é ela aparecendo *acima*
 da frente, que é alta de um lado e desce em degrau. Desenhar a aba na camada de trás — o
 caminho intuitivo — produz uma caixa, não uma pasta.
+
+## 2026-09-22 — `ads.pack_ids` guarda pack apagado
+
+`ads.pack_ids` não tem FK para `packs` (mesma escolha da 145): quando um pack é apagado,
+o id dele fica no array. Em 22/09, 3.235 anúncios tinham mais de um id ali e **nenhum**
+estava em dois packs existentes. Logo `cardinality(pack_ids) > 1` não mede "anúncio em
+vários packs" — cruze com `public.packs` antes de concluir. A leitura ingênua levou a um
+número errado ("4,4% do inventário em mais de um pack") durante a migration 175.
