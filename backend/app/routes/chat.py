@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 MAX_PACKS_PER_CONVERSATION = 5
+# Titulo escrito a mao: um pouco mais folgado que o do modelo (60), que e curto de
+# proposito. A lista corta o que nao couber.
+MAX_TITLE_CHARS = 80
 MAX_MESSAGE_CHARS = 4000
 CONVERSATION_LIST_LIMIT = 50
 
@@ -87,6 +90,10 @@ class ConversationCreate(BaseModel):
 
 class ConversationPatch(BaseModel):
     action_type: Optional[str] = Field(default=None, max_length=200)
+    # Renomear na mao. Campo AUSENTE nao e campo NULO: quem troca o evento nao manda
+    # titulo e quem renomeia nao manda evento — por isso a rota olha `model_fields_set`
+    # e nao o valor. Sem isso, renomear apagaria o evento da conversa.
+    title: Optional[str] = Field(default=None, max_length=MAX_TITLE_CHARS)
 
 
 class MessageCreate(BaseModel):
@@ -286,17 +293,28 @@ def patch_conversation(conversation_id: str, body: ConversationPatch, user: Dict
     linha de sistema no historico para o modelo e o usuario verem a virada."""
     store = get_store()
     conv = _own_conversation(store, user["user_id"], conversation_id)
-    new_key = (body.action_type or "").strip() or None
-    if new_key == (conv.get("action_type") or None):
-        return {"conversation": _public_conversation(conv)}
-    store.update_conversation(conversation_id, {"action_type": new_key})
-    label = new_key.split(":", 1)[-1] if new_key else None
-    store.insert_message({
-        "conversation_id": conversation_id, "user_id": user["user_id"], "role": "system",
-        "content": f"Evento de conversao agora: {label}" if label else "Sem evento de conversao selecionado",
-        "status": "complete", "action_type": new_key,
-    })
-    conv = {**conv, "action_type": new_key}
+    enviados = body.model_fields_set
+
+    if "title" in enviados:
+        novo_titulo = (body.title or "").strip()
+        if not novo_titulo:
+            raise _error(422, "chat_bad_title", "O titulo nao pode ficar vazio.")
+        if novo_titulo != (conv.get("title") or ""):
+            store.update_conversation(conversation_id, {"title": novo_titulo})
+            conv = {**conv, "title": novo_titulo}
+
+    if "action_type" in enviados:
+        new_key = (body.action_type or "").strip() or None
+        if new_key != (conv.get("action_type") or None):
+            store.update_conversation(conversation_id, {"action_type": new_key})
+            label = new_key.split(":", 1)[-1] if new_key else None
+            store.insert_message({
+                "conversation_id": conversation_id, "user_id": user["user_id"], "role": "system",
+                "content": f"Evento de conversao agora: {label}" if label else "Sem evento de conversao selecionado",
+                "status": "complete", "action_type": new_key,
+            })
+            conv = {**conv, "action_type": new_key}
+
     return {"conversation": _public_conversation(conv)}
 
 

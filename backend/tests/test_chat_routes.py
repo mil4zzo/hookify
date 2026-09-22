@@ -172,6 +172,35 @@ class TestConversations(unittest.TestCase):
             env.client.patch(f"/chat/conversations/{cid}", json={"action_type": "conversion:Lead"})
             self.assertEqual(len([m for m in env.store.messages.values() if m["role"] == "system"]), 1)
 
+    def test_rename_keeps_the_event_and_writes_no_system_line(self):
+        """Campo AUSENTE nao e campo nulo: renomear manda so `title`, e action_type=None
+        no modelo nao pode ser lido como 'tirar o evento'."""
+        with _Env() as env:
+            cid = _conv(env)
+            env.client.patch(f"/chat/conversations/{cid}", json={"action_type": "conversion:Lead"})
+            r = env.client.patch(f"/chat/conversations/{cid}", json={"title": "  Hooks da pre-matricula  "})
+            self.assertEqual(r.status_code, 200)
+            body = r.json()["conversation"]
+            self.assertEqual(body["title"], "Hooks da pre-matricula")   # sem espacos nas pontas
+            self.assertEqual(body["action_type"], "conversion:Lead")    # o evento ficou
+            self.assertEqual(len([m for m in env.store.messages.values() if m["role"] == "system"]), 1)
+
+    def test_rename_rejects_empty_and_too_long(self):
+        with _Env() as env:
+            cid = _conv(env)
+            r = env.client.patch(f"/chat/conversations/{cid}", json={"title": "   "})
+            self.assertEqual(r.status_code, 422)
+            self.assertEqual(r.json()["detail"]["code"], "chat_bad_title")
+            longo = env.client.patch(f"/chat/conversations/{cid}", json={"title": "x" * (chat_routes.MAX_TITLE_CHARS + 1)})
+            self.assertEqual(longo.status_code, 422)
+
+    def test_event_change_does_not_wipe_a_manual_title(self):
+        with _Env() as env:
+            cid = _conv(env)
+            env.client.patch(f"/chat/conversations/{cid}", json={"title": "Meu titulo"})
+            r = env.client.patch(f"/chat/conversations/{cid}", json={"action_type": "conversion:Purchase"})
+            self.assertEqual(r.json()["conversation"]["title"], "Meu titulo")
+
 
 class TestSendMessage(unittest.TestCase):
     def test_202_then_polling_reaches_complete(self):

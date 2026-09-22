@@ -836,7 +836,8 @@ export const api = {
       apiClient.post('/chat/conversations', body),
     getConversation: (conversationId: string, options?: { signal?: AbortSignal }): Promise<{ conversation: ChatConversation }> =>
       apiClient.get(`/chat/conversations/${conversationId}`, { signal: options?.signal }),
-    patchConversation: (conversationId: string, body: { action_type: string | null }): Promise<{ conversation: ChatConversation }> =>
+    // Campo ausente != campo nulo no backend: mandar SO o que muda (evento ou título).
+    patchConversation: (conversationId: string, body: { action_type: string | null } | { title: string }): Promise<{ conversation: ChatConversation }> =>
       apiClient.patch(`/chat/conversations/${conversationId}`, body),
     listMessages: (conversationId: string, options?: { signal?: AbortSignal }): Promise<ChatMessagesResponse> =>
       apiClient.get(`/chat/conversations/${conversationId}/messages`, { signal: options?.signal }),

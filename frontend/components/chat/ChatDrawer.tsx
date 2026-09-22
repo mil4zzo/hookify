@@ -246,7 +246,11 @@ export function ChatDrawer() {
   // ── Corpo ─────────────────────────────────────────────────────────────────
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto bg-background p-3">
+      {/* `scrollbar-gutter: stable both-edges`: sem isto a barra de rolagem come ~15 px
+          SO da direita, e a coluna centralizada daqui fica meia barra a esquerda da
+          coluna do campo, que nao rola. Reservando a calha dos dois lados, os dois
+          centros voltam a coincidir. */}
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto bg-background p-3 [scrollbar-gutter:stable_both-edges]">
         <div className="mx-auto w-full max-w-3xl space-y-3">
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}

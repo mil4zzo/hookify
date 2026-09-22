@@ -75,13 +75,25 @@ export interface SetupSummaryInput {
   historyStart?: string | null
 }
 
-/** "3 packs · Compra · 1–30 nov · histórico desde 12 ago" */
+/**
+ * "3 packs · Compra · 1–30 nov · histórico desde 12 ago"
+ *
+ * A última parte é o início do dado que existe (o `date_start` mais antigo dos packs),
+ * e ela diz coisas OPOSTAS conforme caia antes ou depois do período em foco:
+ * - antes: dá para pedir mais passado do que o período mostra → "histórico desde";
+ * - depois: o período promete mais do que o pack tem → "dados só desde", porque ali é
+ *   limite, não convite. Foi o caso de 22/09: foco de 22 ago a 21 set num pack que
+ *   começa em 17 set, e a resposta veio sobre 17–21 set sem que a frase avisasse.
+ */
 export function formatSetupSummary(input: SetupSummaryInput): string {
   const n = input.packNames.length
   const packs = n === 0 ? 'nenhum pack' : n === 1 ? input.packNames[0] : `${n} packs`
   const parts = [packs, formatActionTypeLabel(input.actionType), formatPeriodShort(input.focusStart, input.focusStop)]
   const hist = parseIsoDate(input.historyStart)
-  if (hist) parts.push(`histórico desde ${hist.d} ${MONTHS_PT[hist.m - 1]}`)
+  if (hist) {
+    const limita = !!input.focusStart && !!input.historyStart && input.historyStart > input.focusStart
+    parts.push(`${limita ? 'dados só desde' : 'histórico desde'} ${hist.d} ${MONTHS_PT[hist.m - 1]}`)
+  }
   return parts.join(' · ')
 }
 

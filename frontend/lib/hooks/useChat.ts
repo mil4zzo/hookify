@@ -151,6 +151,35 @@ export function useChangeChatEvent() {
   })
 }
 
+/**
+ * Renomear a conversa na mão. O novo nome aparece na hora (lista e cabeçalho) e,
+ * se o servidor recusar, volta ao que era — renomear é barato e o erro é raro.
+ */
+export function useRenameChatConversation() {
+  const qc = useQueryClient()
+  return useMutation<{ conversation: ChatConversation }, unknown, { conversationId: string; title: string }>({
+    mutationFn: ({ conversationId, title }) => api.chat.patchConversation(conversationId, { title }),
+    onMutate: async ({ conversationId, title }) => {
+      const lista = qc.getQueryData<{ conversations: ChatConversation[] }>(chatKeys.conversations)
+      const mensagens = qc.getQueryData<ChatMessagesResponse>(chatKeys.messages(conversationId))
+      if (lista) {
+        qc.setQueryData(chatKeys.conversations, {
+          conversations: lista.conversations.map((c) => (c.id === conversationId ? { ...c, title } : c)),
+        })
+      }
+      if (mensagens?.conversation) {
+        qc.setQueryData(chatKeys.messages(conversationId), { ...mensagens, conversation: { ...mensagens.conversation, title } })
+      }
+      return { lista, mensagens }
+    },
+    onError: (_err, { conversationId }, ctx) => {
+      const anterior = ctx as { lista?: unknown; mensagens?: unknown } | undefined
+      if (anterior?.lista) qc.setQueryData(chatKeys.conversations, anterior.lista)
+      if (anterior?.mensagens) qc.setQueryData(chatKeys.messages(conversationId), anterior.mensagens)
+    },
+  })
+}
+
 /** A mensagem `pending` (se houver) do histórico carregado. */
 export function pendingMessageOf(data: ChatMessagesResponse | undefined): ChatMessage | null {
   if (!data) return null

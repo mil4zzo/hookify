@@ -2,10 +2,13 @@
 
 import Image from "next/image";
 import { useMemo, useState } from "react";
-import { IconLayoutSidebarLeftCollapse, IconPlus, IconSearch } from "@tabler/icons-react";
+import { IconDots, IconLayoutSidebarLeftCollapse, IconPencil, IconPlus, IconSearch } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { SearchInputWithClear } from "@/components/common/SearchInputWithClear";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { useRenameChatConversation } from "@/lib/hooks/useChat";
 import { ChatAccountRow } from "./ChatAccountRow";
 import { StatePanel, StateSkeleton } from "@/components/common/States";
 import type { ChatConversation } from "@/lib/api/schemas";
@@ -21,6 +24,9 @@ interface ChatConversationListProps {
   /** Só na tela cheia, onde a lista é uma coluna fixa (no drawer ela É o corpo). */
   onCollapse?: () => void;
 }
+
+/** Mesmo teto do backend (MAX_TITLE_CHARS): o campo corta antes de a rota recusar. */
+const MAX_TITLE_CHARS = 80;
 
 /** Faixas do ChatGPT/Claude: a data sai da linha e vira cabeçalho do grupo. */
 const GROUPS = [
@@ -54,6 +60,15 @@ function groupOf(c: ChatConversation): string {
 export function ChatConversationList({ conversations, loading, activeId, busyConversationId, onSelect, onCollapse }: ChatConversationListProps) {
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
+  const [renomeando, setRenomeando] = useState<string | null>(null);
+  const [rascunho, setRascunho] = useState("");
+  const rename = useRenameChatConversation();
+
+  const salvarNome = (id: string) => {
+    const novo = rascunho.trim();
+    setRenomeando(null);
+    if (novo) rename.mutate({ conversationId: id, title: novo.slice(0, MAX_TITLE_CHARS) });
+  };
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -134,22 +149,70 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
                   const active = c.id === activeId;
                   const titulo = c.title ?? "Nova conversa";
                   return (
-                    <li key={c.id}>
-                      <button
-                        type="button"
-                        onClick={() => onSelect(c.id)}
-                        title={`${titulo}\n${c.pack_ids.length} ${c.pack_ids.length === 1 ? "pack" : "packs"} · ${formatPeriodShort(c.focus_date_start, c.focus_date_stop)}`}
-                        className={cn(
-                          "focus-inset flex h-auto w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-sm transition-colors",
-                          active ? "border-primary-30 bg-primary-10 text-foreground" : "border-transparent text-foreground hover:bg-accent"
-                        )}
-                        aria-current={active ? "true" : undefined}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{titulo}</span>
-                        {busyConversationId === c.id && (
-                          <span className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-primary" aria-label="respondendo" />
-                        )}
-                      </button>
+                    <li key={c.id} className="group/linha relative">
+                      {renomeando === c.id ? (
+                        <Input
+                          size="sm"
+                          autoFocus
+                          value={rascunho}
+                          maxLength={MAX_TITLE_CHARS}
+                          onChange={(e) => setRascunho(e.target.value)}
+                          onBlur={() => salvarNome(c.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") salvarNome(c.id);
+                            if (e.key === "Escape") setRenomeando(null);
+                          }}
+                          aria-label="Novo nome da conversa"
+                          className="text-sm"
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onSelect(c.id)}
+                            onDoubleClick={() => {
+                              setRascunho(titulo);
+                              setRenomeando(c.id);
+                            }}
+                            title={`${titulo}\n${c.pack_ids.length} ${c.pack_ids.length === 1 ? "pack" : "packs"} · ${formatPeriodShort(c.focus_date_start, c.focus_date_stop)}`}
+                            className={cn(
+                              "focus-inset flex h-auto w-full items-center gap-2 rounded-md border py-1.5 pl-2 pr-8 text-left text-sm transition-colors",
+                              active ? "border-primary-30 bg-primary-10 text-foreground" : "border-transparent text-foreground hover:bg-accent"
+                            )}
+                            aria-current={active ? "true" : undefined}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{titulo}</span>
+                            {busyConversationId === c.id && (
+                              <span className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-primary" aria-label="respondendo" />
+                            )}
+                          </button>
+                          {/* Aparece no hover/foco, como nos chats de referência: visível
+                              sempre, viraria ruído em toda linha da lista. */}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                className="focus-inset absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/linha:opacity-100 data-[state=open]:opacity-100"
+                                aria-label={`Opções de ${titulo}`}
+                              >
+                                <IconDots className="h-4 w-4" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-40">
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setRascunho(titulo);
+                                  setRenomeando(c.id);
+                                }}
+                                className="flex items-center gap-2"
+                              >
+                                <IconPencil className="h-4 w-4" />
+                                Renomear
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </>
+                      )}
                     </li>
                   );
                 })}
