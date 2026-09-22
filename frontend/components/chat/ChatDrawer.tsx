@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconInfoCircle, IconList, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
+import { IconInfoCircle, IconLayoutSidebarLeftExpand, IconList, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -41,6 +41,8 @@ export function ChatDrawer() {
   const chosenModel = useChatDrawerStore((s) => s.model);
   const setModel = useChatDrawerStore((s) => s.setModel);
   const showList = useChatDrawerStore((s) => s.showList);
+  const listCollapsed = useChatDrawerStore((s) => s.listCollapsed);
+  const toggleListCollapsed = useChatDrawerStore((s) => s.toggleListCollapsed);
 
   const qc = useQueryClient();
   const { packs } = useClientPacks();
@@ -326,10 +328,16 @@ export function ChatDrawer() {
             </ul>
           </PopoverContent>
         </Popover>
-        {!fullscreen && (
+        {!fullscreen ? (
           <Button type="button" variant="ghost" size="icon" className={cn(view === "list" && "state-pressed text-white hover:bg-primary hover:text-white")} onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
             <IconList className="h-4 w-4" />
           </Button>
+        ) : (
+          listCollapsed && (
+            <Button type="button" variant="ghost" size="icon" onClick={toggleListCollapsed} aria-label="Mostrar as conversas">
+              <IconLayoutSidebarLeftExpand className="h-4 w-4" />
+            </Button>
+          )
         )}
         <Button type="button" variant="ghost" size="icon" onClick={toggleFullscreen} aria-label={fullscreen ? "Reduzir" : "Expandir"}>
           {fullscreen ? <IconMinimize className="h-4 w-4" /> : <IconMaximize className="h-4 w-4" />}
@@ -341,14 +349,23 @@ export function ChatDrawer() {
     </div>
   );
 
-  const list = <ChatConversationList conversations={conversations.data?.conversations} loading={conversations.isLoading} activeId={conversationId} busyConversationId={busy?.conversation_id ?? null} onSelect={(id) => selectConversation(id)} />;
+  const list = (
+    <ChatConversationList
+      conversations={conversations.data?.conversations}
+      loading={conversations.isLoading}
+      activeId={conversationId}
+      busyConversationId={busy?.conversation_id ?? null}
+      onSelect={(id) => selectConversation(id)}
+      onCollapse={fullscreen ? toggleListCollapsed : undefined}
+    />
+  );
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetContent side={fullscreen ? "full" : "right"} className={cn("hidden md:flex", fullscreen && "sm:max-w-none")} onOpenAutoFocus={(e) => e.preventDefault()}>
         {fullscreen ? (
           <div className="flex min-h-0 flex-1">
-            <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border md:flex">{list}</aside>
+            {!listCollapsed && <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border md:flex">{list}</aside>}
             <div className="flex min-h-0 flex-1 flex-col">
               {header}
               {body}

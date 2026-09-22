@@ -14,6 +14,9 @@ interface ChatDrawerState {
   conversationId: string | null
   /** No modo drawer, a lista de conversas ocupa o corpo até uma ser escolhida. */
   view: 'chat' | 'list'
+  /** Só na tela cheia: a coluna de conversas recolhida, como nos chats de referência.
+   * Volta pelo mesmo botão de lista do cabeçalho. */
+  listCollapsed: boolean
   /** Modelo escolhido no seletor; null = o padrão do backend. Vale para a sessão (não
    * persiste, pela mesma razão do resto do drawer). */
   model: string | null
@@ -27,6 +30,7 @@ interface ChatDrawerActions {
   selectConversation: (conversationId: string | null) => void
   showList: () => void
   showChat: () => void
+  toggleListCollapsed: () => void
   setModel: (model: string | null) => void
 }
 
@@ -37,6 +41,7 @@ export const useChatDrawerStore = create<ChatDrawerStore>()((set) => ({
   fullscreen: false,
   conversationId: null,
   view: 'chat',
+  listCollapsed: false,
   model: null,
   openDrawer: (conversationId) =>
     set((s) => ({ open: true, view: 'chat', conversationId: conversationId === undefined ? s.conversationId : conversationId })),
@@ -46,5 +51,6 @@ export const useChatDrawerStore = create<ChatDrawerStore>()((set) => ({
   selectConversation: (conversationId) => set({ conversationId, view: 'chat' }),
   showList: () => set({ view: 'list' }),
   showChat: () => set({ view: 'chat' }),
+  toggleListCollapsed: () => set((s) => ({ listCollapsed: !s.listCollapsed })),
   setModel: (model) => set({ model }),
 }))
