@@ -75,6 +75,11 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # Anthropic (ela recusa toda chamada ate la).
 # CHAT_MODELS=gpt-5.6-terra,gpt-5.6-luna
 # CHAT_DEFAULT_MODEL=gpt-5.6-terra
+# Quem escreve o TITULO da conversa (uma vez por conversa, depois da primeira
+# resposta): o mais barato do catalogo, nunca o que respondeu. Nao precisa estar em
+# CHAT_MODELS. Vazio = titulo tirado da primeira linha da resposta, sem custo.
+# CHAT_TITLE_MODEL=gpt-5.6-luna
+# CHAT_TITLE_TIMEOUT_S=20
 # Esforco de raciocinio do gpt-5.6 (none|low|medium|high|xhigh|max); vazio = padrao
 # da API ('medium' no terra).
 # CHAT_OPENAI_REASONING_EFFORT=

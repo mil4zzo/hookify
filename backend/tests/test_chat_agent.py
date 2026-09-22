@@ -13,7 +13,15 @@ from _chat_fakes import ACTOR, CONV, MSG, PACK, TOKEN, FakeLLM, FakeStore, make_
 
 from app.core import config
 from app.services.chat import agent_loop, sandbox, scope as scope_mod
-from app.services.chat.agent_loop import MessageJob, extract_title, history_messages, rows_before_current, run_message
+from app.services.chat.agent_loop import (
+    MessageJob,
+    clean_title,
+    extract_title,
+    history_messages,
+    rows_before_current,
+    run_message,
+    title_for,
+)
 from app.services.chat import llm_client
 from app.services.chat.llm_client import LLMError, LLMUsage
 from app.services.chat.sandbox import QueryResult
@@ -29,7 +37,8 @@ def job(**kw) -> MessageJob:
 class _Harness:
     """open/close_scope e sandbox.run_query trocados; tudo o resto e real."""
 
-    def __init__(self, *, scope=None, query_result=None):
+    def __init__(self, *, scope=None, query_result=None, title_model=""):
+        self.title_model = title_model
         self.scope = scope or make_scope()
         self.closed: list = []
         self.queries: list[str] = []
@@ -40,6 +49,10 @@ class _Harness:
             mock.patch.object(scope_mod, "open_scope", lambda sb, a, p, e, ttl: self.scope),
             mock.patch.object(scope_mod, "close_scope", lambda sb, tok: self.closed.append(tok)),
             mock.patch.object(sandbox, "run_query", self._rq),
+            # titulo pelo modelo DESLIGADO por padrao: ligado, `title_for` construiria o
+            # cliente de verdade e a suite gastaria chamada na OpenAI (a chave esta no
+            # .env). Quem testa esse caminho liga e troca o cliente (TestTitleByModel).
+            mock.patch.object(config, "CHAT_TITLE_MODEL", self.title_model),
         ]
         for p in self._p:
             p.start()
@@ -370,6 +383,68 @@ class TestTitle(unittest.TestCase):
     def test_falls_back_to_question(self):
         self.assertEqual(extract_title("ok", "Qual o gasto de julho?"), "Qual o gasto de julho?")
         self.assertEqual(extract_title("", ""), "Conversa")
+
+
+ANSWER = "No período disponível 17–21/09/2026 do pack EI.31, os 3 maiores Hooks foram:"
+
+
+class TestTitleByModel(unittest.TestCase):
+    """O titulo vem de um modelo barato; a primeira linha da resposta e o piso."""
+
+    def _run(self, llm, *, model="gpt-5.6-luna"):
+        with mock.patch.object(config, "CHAT_TITLE_MODEL", model),              mock.patch.object(agent_loop, "build_llm_client", lambda m: llm):
+            return asyncio.run(title_for("qual o top 3 hooks do pack?", ANSWER))
+
+    def test_model_title_wins_and_carries_its_own_price(self):
+        llm = FakeLLM([reply_text('"Top 3 hooks — EI.31"', LLMUsage(900, 12))])
+        title, usage = self._run(llm)
+        self.assertEqual(title, "Top 3 hooks — EI.31")      # aspas fora
+        # o modelo do TITULO decide o preco: com o global (Terra, US$2/12) daria ~10x
+        self.assertEqual(usage.model, "gpt-5.6-luna")
+        self.assertAlmostEqual(usage.cost_usd(), 900 * 0.2e-6 + 12 * 1.2e-6, places=6)
+        # so a pergunta + o COMECO da resposta vao no prompt (entrada curta)
+        sent = llm.calls[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("qual o top 3 hooks do pack?", sent)
+        self.assertIn("No período disponível", sent)
+        self.assertEqual(llm.calls[0]["tools"], [])
+
+    def test_api_failure_falls_back_to_answer_and_costs_nothing(self):
+        llm = FakeLLM([], raise_exc=LLMError("500"))
+        title, usage = self._run(llm)
+        self.assertEqual(title, extract_title(ANSWER, "q"))
+        self.assertIsNone(usage)
+
+    def test_empty_answer_from_model_falls_back(self):
+        title, _ = self._run(FakeLLM([reply_text("   ")]))
+        self.assertEqual(title, extract_title(ANSWER, "q"))
+
+    def test_disabled_never_calls_the_api(self):
+        llm = FakeLLM([reply_text("nao deveria ser chamado")])
+        title, usage = self._run(llm, model="")
+        self.assertEqual(title, extract_title(ANSWER, "q"))
+        self.assertIsNone(usage)
+        self.assertEqual(llm.calls, [])
+
+    def test_loop_grava_titulo_do_modelo_e_o_custo_dele_separado(self):
+        """No loop inteiro: titulo do modelo barato na conversa, e o custo dele num
+        campo PROPRIO do usage — somar no total misturaria preco de modelos diferentes."""
+        answer = FakeLLM([reply_text("Resposta.", LLMUsage(1000, 50))])
+        titler = FakeLLM([reply_text("Top 3 hooks do EI.31", LLMUsage(800, 10))])
+        store = FakeStore()
+        with _Harness(title_model="gpt-5.6-luna"),              mock.patch.object(agent_loop, "build_llm_client", lambda m: titler):
+            run(job(needs_title=True), answer, store)
+        self.assertEqual(store.conversation["title"], "Top 3 hooks do EI.31")
+        u = store.messages[MSG]["usage"]
+        self.assertEqual(u["model"], llm_client.active_model_name())   # o da RESPOSTA
+        self.assertEqual(u["input_tokens"], 1000)                      # sem os 800 do titulo
+        self.assertEqual(u["title"]["model"], "gpt-5.6-luna")
+        self.assertAlmostEqual(u["title"]["cost_usd"], 800 * 0.2e-6 + 10 * 1.2e-6, places=6)
+
+    def test_clean_title_cuts_and_strips(self):
+        self.assertEqual(clean_title("## **Top hooks**\noutra linha"), "Top hooks")
+        self.assertEqual(clean_title("Titulo com ponto final."), "Titulo com ponto final")
+        self.assertLessEqual(len(clean_title("palavra " * 30)), 60)
+        self.assertEqual(clean_title(""), "")
 
 
 if __name__ == "__main__":

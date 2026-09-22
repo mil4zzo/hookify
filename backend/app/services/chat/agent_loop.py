@@ -38,7 +38,14 @@ from typing import Any, Optional
 
 from app.core import config
 from app.services.chat import brakes, criteria as criteria_mod, scope as scope_mod, tools
-from app.services.chat.llm_client import LLMClient, LLMError, LLMReply, LLMUsage, active_model_name
+from app.services.chat.llm_client import (
+    LLMClient,
+    LLMError,
+    LLMReply,
+    LLMUsage,
+    active_model_name,
+    build_llm_client,
+)
 from app.services.chat.prompt import build_system
 from app.services.chat.store import ChatStore, now_iso
 
@@ -196,6 +203,72 @@ def extract_title(answer: str, question: str) -> str:
             return _cut_title(t)
     q = re.sub(r"\s+", " ", question or "").strip()
     return _cut_title(q) or "Conversa"
+
+
+# --- titulo escrito por um modelo barato -----------------------------------
+# A primeira linha da resposta costuma ser uma frase de abertura ("No período
+# disponível 17–21/09/2026 do pack EI.31 - Pré-Matrícula, os 3 maiores Hooks
+# foram:"), que vira um titulo ruim na lista. Um modelo barato escreve um de
+# verdade. Roda UMA vez por conversa, DEPOIS de a resposta estar gravada — se
+# falhar ou demorar, fica o titulo tirado da resposta e ninguem espera por ele.
+TITLE_SYSTEM = (
+    "Voce escreve o titulo de uma conversa sobre analise de anuncios, em portugues do "
+    "Brasil. Responda APENAS com o titulo, nada mais.\n"
+    "- Ate 6 palavras e 60 caracteres.\n"
+    "- Diz o ASSUNTO (o que foi perguntado e sobre qual recorte), nunca a resposta nem "
+    "os numeros dela.\n"
+    "- Sem aspas, sem markdown, sem ponto final, sem 'Analise de' nem 'Conversa sobre'."
+)
+TITLE_MAX_TOKENS = 64
+TITLE_ANSWER_CHARS = 600   # so o comeco da resposta: o assunto ja esta ali
+
+
+def build_title_client() -> Optional[LLMClient]:
+    """Cliente do modelo de titulo, ou None quando desligado (titulo sai da resposta)."""
+    if not config.CHAT_TITLE_MODEL:
+        return None
+    return build_llm_client(config.CHAT_TITLE_MODEL)
+
+
+def clean_title(raw: str) -> str:
+    """Primeira linha util da resposta do modelo, sem aspas/markdown/ponto final."""
+    for line in (raw or "").splitlines():
+        t = re.sub(r"[`*_#>]+", "", line).strip().strip('"“”\'')
+        t = re.sub(r"\s+", " ", t).strip(" .:-–—")
+        if t:
+            return _cut_title(t)
+    return ""
+
+
+async def title_for(question: str, answer: str) -> tuple[str, Optional[LLMUsage]]:
+    """(titulo, uso da chamada). NUNCA levanta: o titulo do modelo e um luxo, o
+    tirado da resposta e o piso."""
+    fallback = extract_title(answer, question)
+    try:
+        client = build_title_client()
+    except Exception:  # noqa: BLE001 — SDK ausente, chave faltando, nome invalido
+        logger.exception("[chat] cliente do titulo nao subiu; fica o titulo da resposta")
+        return fallback, None
+    if client is None:
+        return fallback, None
+    prompt = f"Pergunta:\n{question.strip()}\n\nResposta (comeco):\n{(answer or '').strip()[:TITLE_ANSWER_CHARS]}"
+    try:
+        reply = await asyncio.wait_for(
+            client.complete(
+                system=[{"type": "text", "text": TITLE_SYSTEM}],
+                tools=[],
+                messages=[{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+                max_tokens=TITLE_MAX_TOKENS,
+            ),
+            timeout=config.CHAT_TITLE_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001 — inclui timeout e LLMError
+        logger.warning("[chat] titulo pelo modelo falhou; fica o titulo da resposta", exc_info=True)
+        return fallback, None
+    # Sem isto o custo sairia pela tabela de precos GLOBAL (a do modelo que responde,
+    # 10x a do Luna): quem carimba o modelo no uso e quem chamou, nunca o parser.
+    reply.usage.model = config.CHAT_TITLE_MODEL
+    return (clean_title(reply.text) or fallback), reply.usage
 
 
 # ---------------------------------------------------------------------------
@@ -375,10 +448,20 @@ async def _cleanup(job: MessageJob, state: RunState, *, store: ChatStore, sb: An
         except Exception:  # noqa: BLE001 — um passo do cleanup nao impede os outros
             logger.exception("[chat] cleanup %s falhou para %s", label, job.message_id)
     if job.needs_title and state.status in ("complete", "partial") and state.content:
+        # Depois de gravar o desfecho, nunca antes: a resposta ja esta na tela enquanto
+        # o titulo e escrito. O custo desta chamada entra separado no `usage` (modelo
+        # diferente => preco diferente), com uma escrita a mais so na 1a mensagem.
+        title, t_usage = await title_for(job.user_text, state.content)
         try:
-            await asyncio.to_thread(store.set_title, job.conversation_id, extract_title(state.content, job.user_text))
+            await asyncio.to_thread(store.set_title, job.conversation_id, title)
         except Exception:  # noqa: BLE001
             logger.exception("[chat] set_title falhou para %s", job.conversation_id)
+        if t_usage is not None:
+            usage = {**fields["usage"], "title": {**t_usage.as_dict(), "model": config.CHAT_TITLE_MODEL}}
+            try:
+                await asyncio.to_thread(store.update_message, job.message_id, {"usage": usage})
+            except Exception:  # noqa: BLE001 — o custo do titulo nao vale derrubar nada
+                logger.exception("[chat] usage do titulo nao gravado para %s", job.message_id)
     logger.info(
         "[chat] mensagem %s -> %s (%s) voltas=%s chamadas=%s in=%s out=%s cache_r=%s custo=%.4f",
         job.message_id, state.status, state.failure_reason or "-", state.turns, state.calls,

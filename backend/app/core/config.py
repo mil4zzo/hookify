@@ -401,3 +401,15 @@ CHAT_DEFAULT_MODEL: str = (os.getenv("CHAT_DEFAULT_MODEL") or "").strip() or _de
 if CHAT_DEFAULT_MODEL not in CHAT_MODELS:
     CHAT_DEFAULT_MODEL = CHAT_MODELS[0]
 
+# Quem escreve o TITULO da conversa (uma vez por conversa, depois da primeira resposta):
+# o modelo mais barato do catalogo, nunca o que respondeu. Vazio, ou nome fora do
+# catalogo, volta para o titulo tirado da primeira linha da resposta (custo zero).
+# Nao precisa estar em CHAT_MODELS: titulo nao e escolha do usuario.
+CHAT_TITLE_MODEL: str = (os.getenv("CHAT_TITLE_MODEL") or "gpt-5.6-luna").strip()
+if CHAT_TITLE_MODEL and CHAT_TITLE_MODEL not in CHAT_MODEL_CATALOG:
+    _log.warning("[config] CHAT_TITLE_MODEL=%r nao esta no catalogo; titulo sai da resposta",
+                 CHAT_TITLE_MODEL)
+    CHAT_TITLE_MODEL = ""
+# O titulo e enfeite: se demorar, fica o da resposta. Teto curto de proposito.
+CHAT_TITLE_TIMEOUT_S = _env_int("CHAT_TITLE_TIMEOUT_S", 20, 3, 60)
+
