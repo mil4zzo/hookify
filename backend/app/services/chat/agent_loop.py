@@ -170,13 +170,30 @@ def _mark_last_tool_result(messages: list[dict]) -> None:
             return
 
 
+TITLE_MAX_CHARS = 60
+
+
+def _cut_title(text: str) -> str:
+    """Corta no ultimo espaco antes do teto, com reticencias — nunca no meio da palavra
+    ("...do pack EI.31 - Pre-Matr", visto em 22/09). Palavra unica maior que o teto
+    (sem espaco na segunda metade) ainda corta seco: nao ha fronteira melhor."""
+    t = text.strip()
+    if len(t) <= TITLE_MAX_CHARS:
+        return t
+    head = t[: TITLE_MAX_CHARS - 1]
+    space = head.rfind(" ")
+    if space >= TITLE_MAX_CHARS // 2:
+        head = head[:space]
+    return head.rstrip(" ,;:-–—") + "…"
+
+
 def extract_title(answer: str, question: str) -> str:
     for line in (answer or "").splitlines():
         t = re.sub(r"[`*_#>|]+", "", line).strip(" -:\t")
         if len(t) >= 8 and not t.startswith("|"):
-            return t[:60].rstrip()
+            return _cut_title(t)
     q = re.sub(r"\s+", " ", question or "").strip()
-    return q[:60].rstrip() or "Conversa"
+    return _cut_title(q) or "Conversa"
 
 
 # ---------------------------------------------------------------------------

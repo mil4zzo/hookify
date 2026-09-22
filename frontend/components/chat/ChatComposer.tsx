@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { IconSend } from "@tabler/icons-react";
+import { IconArrowUp } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -49,7 +49,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
 
   return (
     <div className="border-t border-border bg-card p-3">
-      <div className="flex items-end gap-3">
+      <div className="mx-auto flex w-full max-w-3xl items-end gap-3">
         <Textarea
           ref={ref}
           value={text}
@@ -61,10 +61,10 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
           aria-label="Pergunta para o analista"
         />
         <Button type="button" size="icon" onClick={submit} disabled={disabled || sending || !text.trim()} aria-label="Enviar">
-          <IconSend className="h-4 w-4" />
+          <IconArrowUp className="h-4 w-4" />
         </Button>
       </div>
-      <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+      <div className="mx-auto mt-1 flex w-full max-w-3xl justify-between text-xs text-muted-foreground">
         <span>Enter envia · Shift+Enter quebra linha</span>
         {text.length > MAX_CHARS * 0.8 && (
           <span>

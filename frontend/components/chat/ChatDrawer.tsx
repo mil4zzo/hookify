@@ -11,7 +11,7 @@ import { useClientPacks } from "@/lib/hooks/useClientSession";
 import { useChatDrawerStore } from "@/lib/store/chatDrawer";
 import { chatKeys, pendingMessageOf, useCancelChatMessage, useChangeChatEvent, useChatConversations, useChatMessages, useChatStatus, useSendChatMessage } from "@/lib/hooks/useChat";
 import { formatPeriodShort, formatSetupSummary, parseChatError, samePackSet } from "@/lib/chat/format";
-import type { ChatConversation, ChatErrorDetail } from "@/lib/api/schemas";
+import type { ChatConversation, ChatErrorDetail, ChatMessage } from "@/lib/api/schemas";
 import { cn } from "@/lib/utils/cn";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChatComposer } from "./ChatComposer";
@@ -108,6 +108,34 @@ export function ChatDrawer() {
   const [prefill, setPrefill] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  // Envio otimista: a pergunta aparece na hora, com o "Lendo sua pergunta…" rodando,
+  // em vez de sumir até o POST voltar (numa conversa nova são duas idas ao servidor:
+  // criar a conversa e enviar). Some quando a resposta do POST entra no cache — ou,
+  // em erro, a pergunta volta para o campo (prefill) e o aviso explica.
+  const [optimistic, setOptimistic] = useState<{ text: string; at: string } | null>(null);
+  const optimisticMessages = useMemo<ChatMessage[]>(
+    () =>
+      optimistic
+        ? [
+            { id: "optimistic-user", role: "user", content: optimistic.text, status: "complete", progress: [], tool_calls: [], created_at: optimistic.at },
+            { id: "optimistic-assistant", role: "assistant", content: null, status: "pending", progress: [], tool_calls: [], created_at: optimistic.at },
+          ]
+        : [],
+    [optimistic]
+  );
+
+  // Resposta terminou: o título da conversa é gravado nesse momento, e a lista lateral
+  // (e o ponto do ícone no topbar) só saberiam no próximo refetch.
+  const pendingId = pending?.id ?? null;
+  const prevPendingId = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevPendingId.current && !pendingId) {
+      qc.invalidateQueries({ queryKey: chatKeys.conversations });
+      qc.invalidateQueries({ queryKey: chatKeys.status });
+    }
+    prevPendingId.current = pendingId;
+  }, [pendingId, qc]);
+
   const canSend = enabled && livePackIds.length > 0 && livePackIds.length <= maxPacks && (conversation ? conversation.status === "active" : true) && !pending && !busy && (!quota || quota.used < quota.quota);
 
   const disabledReason = !enabled
@@ -131,6 +159,7 @@ export function ChatDrawer() {
         setLastError({ code: "network", detail: "Defina um período no topo antes de perguntar." });
         return;
       }
+      setOptimistic({ text, at: new Date().toISOString() });
       send.mutate(
         {
           conversationId: conversation?.id ?? null,
@@ -152,6 +181,7 @@ export function ChatDrawer() {
             setPrefill(text);
             qc.invalidateQueries({ queryKey: chatKeys.status });
           },
+          onSettled: () => setOptimistic(null),
         }
       );
     },
@@ -178,18 +208,19 @@ export function ChatDrawer() {
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [msgCount, progressCount, conversationId, view]);
+  }, [msgCount, progressCount, conversationId, view, optimistic]);
 
   const busyConversationTitle = busy?.conversation_id ? conversations.data?.conversations.find((c) => c.id === busy.conversation_id)?.title ?? "outra conversa" : null;
 
   // ── Corpo ─────────────────────────────────────────────────────────────────
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-background p-3">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto bg-background p-3">
+        <div className="mx-auto w-full max-w-3xl space-y-3">
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
         {enabled && conversationId && messages.isError && <StatePanel kind="error" message="Não consegui carregar esta conversa." action={<Button type="button" variant="outline" size="sm" onClick={() => messages.refetch()}>Tentar de novo</Button>} />}
-        {enabled && !conversationId && (
+        {enabled && !conversationId && !optimistic && (
           <div className="space-y-3 pt-2">
             <p className="text-sm text-foreground">Pergunte sobre os dados dos packs selecionados no topo.</p>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
@@ -221,6 +252,9 @@ export function ChatDrawer() {
         )}
         {messages.data?.messages.map((m) => (
           <ChatMessageItem key={m.id} message={m} onRetry={onRetry} onCancel={m.status === "pending" ? onCancel : undefined} cancelling={cancel.isPending} />
+        ))}
+        {optimisticMessages.map((m) => (
+          <ChatMessageItem key={m.id} message={m} />
         ))}
         {lastError && (
           <InlineNotice
@@ -258,6 +292,7 @@ export function ChatDrawer() {
             {quota.used} de {quota.quota} perguntas de hoje usadas.
           </p>
         )}
+        </div>
       </div>
       <ChatComposer disabled={!canSend} disabledReason={disabledReason} sending={send.isPending} onSend={onSend} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} />
     </div>

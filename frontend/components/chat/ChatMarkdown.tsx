@@ -55,12 +55,15 @@ const components: Components = {
   pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-border bg-background p-3 text-xs">{children}</pre>,
   table: ({ children }) => (
     <div className="my-2 overflow-x-auto rounded-md border border-border bg-background">
-      <table className="w-full border-collapse text-xs">{children}</table>
+      <table className="w-full border-collapse text-xs tabular-nums">{children}</table>
     </div>
   ),
   thead: ({ children }) => <thead className="text-foreground">{children}</thead>,
-  th: ({ children }) => <th className="border-b border-border px-2 py-1.5 text-left font-semibold">{children}</th>,
-  td: ({ children }) => <td className="border-b border-border px-2 py-1.5 align-top last:border-b-0">{children}</td>,
+  // A borda some na ULTIMA LINHA (tbody), nao na ultima celula: `last:` no td tirava o
+  // filete da coluna da direita em todas as linhas.
+  tbody: ({ children }) => <tbody className="[&>tr:last-child>td]:border-b-0">{children}</tbody>,
+  th: ({ children, style }) => <th style={style} className="border-b border-border px-2 py-1.5 text-left font-semibold">{children}</th>,
+  td: ({ children, style }) => <td style={style} className="border-b border-border px-2 py-1.5 align-top">{children}</td>,
 };
 
 export const ChatMarkdown = memo(function ChatMarkdown({ content, className }: { content: string; className?: string }) {

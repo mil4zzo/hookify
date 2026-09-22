@@ -42,7 +42,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
   return (
     <div className="space-y-2">
       {pending && (
-        <div className="rounded-lg border border-border bg-card px-3 py-2">
+        <div>
           <ChatProgress message={message} />
           {onCancel && (
             <div className="mt-2 flex justify-end">
@@ -69,18 +69,14 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
         </InlineNotice>
       )}
       {!pending && message.content && (
-        <div className="rounded-lg border border-border bg-card px-3 py-2">
+        <div>
           <ChatMarkdown content={message.content} />
           <div className="mt-2">
             <ChatProgress message={message} />
           </div>
         </div>
       )}
-      {!pending && !message.content && message.progress.length > 0 && (
-        <div className="rounded-lg border border-border bg-card px-3 py-2">
-          <ChatProgress message={message} />
-        </div>
-      )}
+      {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} />}
     </div>
   );
 }

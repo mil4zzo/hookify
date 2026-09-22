@@ -362,6 +362,11 @@ class TestTitle(unittest.TestCase):
         self.assertEqual(extract_title("## **CPR de agosto**: subiu 12%\n\nmais", "q"), "CPR de agosto: subiu 12%")
         self.assertEqual(len(extract_title("x" * 200, "q")), 60)
 
+    def test_cuts_at_word_boundary(self):
+        # o titulo real de 22/09, cortado seco em 60 caracteres, terminava em "Pré-Matr"
+        t = extract_title("No período disponível 17–21/09/2026 do pack EI.31 - Pré-Matrícula, os 3 maiores", "q")
+        self.assertEqual(t, "No período disponível 17–21/09/2026 do pack EI.31…")
+
     def test_falls_back_to_question(self):
         self.assertEqual(extract_title("ok", "Qual o gasto de julho?"), "Qual o gasto de julho?")
         self.assertEqual(extract_title("", ""), "Conversa")
