@@ -48,8 +48,6 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # Chat Analista (documentation/chat-analista-design.md, seção 6.8). Desligado por
 # padrão: toda rota do chat responde 503 até CHAT_ENABLED=true.
 # CHAT_ENABLED=false
-# ANTHROPIC_API_KEY=sk-ant-...
-# CHAT_MODEL=claude-opus-5
 # Conexão DIRETA do sandbox de SQL como o papel de login chat_readonly (migration
 # 150), pelo pooler do Supabase em transaction mode (usuário chat_readonly.<ref>,
 # porta 6543). NUNCA a URL do postgres/service role: o sandbox só é seguro porque
@@ -57,6 +55,21 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # é definida FORA do git: psql "$DB_URL" -v pw="$CHAT_DB_PASSWORD"
 #   -c "alter role chat_readonly password :'pw'".
 # CHAT_DATABASE_URL=postgresql://chat_readonly.<ref>:SENHA@aws-0-<regiao>.pooler.supabase.com:6543/postgres
+#
+# Provedor do modelo — as DUAS chaves ficam sempre no .env (ativas ou não): trocar
+# de provedor é mudar CHAT_PROVIDER + restart do backend, nunca redeploy.
+#   openai      (PADRÃO desde 21/09) Responses API, gpt-5.6-terra, ferramentas COM
+#               raciocínio.
+#   anthropic   Messages API (claude-opus-5).
+#   openai-chat Chat Completions: só para modelo SEM raciocínio.
+# CHAT_PROVIDER=openai
+# CHAT_OPENAI_MODEL=gpt-5.6-terra
+# OPENAI_API_KEY=sk-...
+# CHAT_MODEL=claude-opus-5
+# ANTHROPIC_API_KEY=sk-ant-...
+# Esforco de raciocinio do gpt-5.6 (none|low|medium|high|xhigh|max); vazio = padrao
+# da API ('medium' no terra).
+# CHAT_OPENAI_REASONING_EFFORT=
 # Tetos (todos opcionais; os padrões são os da fase interna):
 # CHAT_SANDBOX_MAX_ROWS=500            CHAT_SANDBOX_MAX_BYTES=40000
 # CHAT_SANDBOX_STATEMENT_TIMEOUT_S=10  CHAT_SANDBOX_CLIENT_TIMEOUT_S=12
@@ -64,9 +77,7 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # CHAT_DAILY_MESSAGE_QUOTA=40          CHAT_MAX_OUTPUT_TOKENS=4000
 # CHAT_MAX_INPUT_TOKENS_PER_MESSAGE=400000
 # CHAT_MAX_TURNS=15                    CHAT_MAX_SECONDS=180
-# Chave da Anthropic (a SDK le esta variavel sozinha). Sem ela, toda mensagem
-# falha com failure_reason=api — o kill switch continua sendo CHAT_ENABLED.
-# ANTHROPIC_API_KEY=sk-ant-...
+# CHAT_OPENAI_MAX_OUTPUT_TOKENS=16000
 # Preco assumido so para o custo ESTIMADO gravado em chat_messages.usage
 # (US$/milhao de tokens; escrita de cache 1,25x e leitura 0,1x da entrada).
 # CHAT_PRICE_INPUT_USD_PER_MTOK=5      CHAT_PRICE_OUTPUT_USD_PER_MTOK=25
@@ -75,11 +86,6 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # CHAT_HISTORY_MAX_CHARS=120000        CHAT_CREATIVES_MAX_ADS=20
 # CHAT_TRANSCRIPTS_MAX_ADS=10          CHAT_TRANSCRIPT_MAX_CHARS=8000
 # CHAT_QUOTA_TIMEZONE=America/Sao_Paulo
-# Provedor: anthropic (padrao) | openai (Responses API: ferramentas COM raciocinio)
-# | openai-chat (Chat Completions: so modelo sem raciocinio).
-# CHAT_PROVIDER=openai
-# CHAT_OPENAI_MODEL=gpt-5.6-terra
-# OPENAI_API_KEY=sk-...
 # CHAT_OPENAI_REASONING_EFFORT=medium   # none|low|medium|high|xhigh|max
 # CHAT_OPENAI_MAX_OUTPUT_TOKENS=16000   # o raciocinio conta dentro deste teto
 # Precos do gpt-5.6-terra: CHAT_PRICE_INPUT_USD_PER_MTOK=2  CHAT_PRICE_OUTPUT_USD_PER_MTOK=12

@@ -301,7 +301,11 @@ CHAT_MODEL = os.getenv("CHAT_MODEL", "claude-opus-5")
 #   'openai'      Responses API: ferramentas COM raciocinio (familia gpt-5.6).
 #   'openai-chat' Chat Completions: so para modelo sem raciocinio — a familia gpt-5.6
 #                 recusa ferramentas+raciocinio nesse endpoint.
-CHAT_PROVIDER = (os.getenv("CHAT_PROVIDER") or "anthropic").strip().lower()
+# Padrao 'openai' (gpt-5.6-terra) desde 21/09 — a familia Claude fica disponivel via
+# CHAT_PROVIDER=anthropic sem mudar codigo, so trocando a variavel de ambiente. As
+# DUAS chaves (ANTHROPIC_API_KEY e OPENAI_API_KEY) ficam sempre no .env, ativas ou
+# nao: e o que torna a troca de 1 variavel + restart, e nao um redeploy.
+CHAT_PROVIDER = (os.getenv("CHAT_PROVIDER") or "openai").strip().lower()
 CHAT_OPENAI_MODEL = os.getenv("CHAT_OPENAI_MODEL", "gpt-5.6-terra")
 CHAT_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 # Esforco de raciocinio (familia gpt-5.6: none|low|medium|high|xhigh|max). Vazio =
