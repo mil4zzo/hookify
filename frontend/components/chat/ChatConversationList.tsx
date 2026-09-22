@@ -5,6 +5,7 @@ import { IconLayoutSidebarLeftCollapse, IconPlus, IconSearch } from "@tabler/ico
 
 import { Button } from "@/components/ui/button";
 import { SearchInputWithClear } from "@/components/common/SearchInputWithClear";
+import { ChatAccountRow } from "./ChatAccountRow";
 import { StatePanel, StateSkeleton } from "@/components/common/States";
 import type { ChatConversation } from "@/lib/api/schemas";
 import { formatPeriodShort } from "@/lib/chat/format";
@@ -154,6 +155,8 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
           ))
         )}
       </div>
+
+      <ChatAccountRow />
     </div>
   );
 }

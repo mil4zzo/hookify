@@ -29,7 +29,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuT
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoRefreshPacks } from "@/lib/hooks/useAutoRefreshPacks";
 import { AutoRefreshConfirmModal } from "@/components/common/AutoRefreshConfirmModal";
-import { formatToTitleCase } from "@/lib/utils/formatName";
+import { formatToTitleCase, getUserInitials } from "@/lib/utils/formatName";
 import ServerStatusBanner from "./ServerStatusBanner";
 import { ValidationCriteriaEditor } from "@/components/rules/ValidationCriteriaEditor";
 import { useValidationCriteria } from "@/lib/hooks/useValidationCriteria";
@@ -304,37 +304,6 @@ export default function Topbar() {
     } finally {
       setIsDeletingAccount(false);
     }
-  };
-
-  // Função para extrair iniciais do nome do usuário
-  const getUserInitials = (user: any): string | null => {
-    const name = user?.user_metadata?.name || user?.user_metadata?.full_name;
-
-    if (!name || name.trim().length === 0) {
-      return null;
-    }
-
-    const nameParts = name
-      .trim()
-      .split(/\s+/)
-      .filter((part: string) => part.length > 0);
-
-    if (nameParts.length >= 2) {
-      // Tem nome e sobrenome: primeira letra do nome + primeira letra do último sobrenome
-      const firstName = nameParts[0];
-      const lastName = nameParts[nameParts.length - 1];
-      return (firstName[0] + lastName[0]).toUpperCase();
-    } else if (nameParts.length === 1) {
-      // Tem apenas nome: duas primeiras letras do nome
-      const firstName = nameParts[0];
-      if (firstName.length >= 2) {
-        return firstName.substring(0, 2).toUpperCase();
-      } else {
-        return firstName[0].toUpperCase();
-      }
-    }
-
-    return null;
   };
 
   // Função para renderizar o menu dropdown do perfil com Radix

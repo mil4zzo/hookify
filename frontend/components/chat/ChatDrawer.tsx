@@ -297,7 +297,15 @@ export function ChatDrawer() {
   );
 
   const header = (
-    <div className="flex items-start gap-2 border-b border-border px-3 py-2">
+    <div className="flex items-start gap-2 px-3 py-2">
+      {/* Recolhida a lista, o botao de traze-la de volta fica ONDE ela estava — a
+          esquerda do titulo. Do outro lado da tela, junto de fechar e reduzir, o
+          mesmo botao ficava longe do que ele controla. */}
+      {fullscreen && listCollapsed && (
+        <Button type="button" variant="ghost" size="icon" className="flex-shrink-0" onClick={toggleListCollapsed} aria-label="Mostrar as conversas">
+          <IconLayoutSidebarLeftExpand className="h-4 w-4" />
+        </Button>
+      )}
       <div className="min-w-0 flex-1">
         <SheetTitle className="truncate">{conversation?.title ?? (conversation ? "Conversa" : "Nova conversa")}</SheetTitle>
         <SheetDescription className="mt-1 truncate" title={setupSummary}>
@@ -328,16 +336,10 @@ export function ChatDrawer() {
             </ul>
           </PopoverContent>
         </Popover>
-        {!fullscreen ? (
+        {!fullscreen && (
           <Button type="button" variant="ghost" size="icon" className={cn(view === "list" && "state-pressed text-white hover:bg-primary hover:text-white")} onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
             <IconList className="h-4 w-4" />
           </Button>
-        ) : (
-          listCollapsed && (
-            <Button type="button" variant="ghost" size="icon" onClick={toggleListCollapsed} aria-label="Mostrar as conversas">
-              <IconLayoutSidebarLeftExpand className="h-4 w-4" />
-            </Button>
-          )
         )}
         <Button type="button" variant="ghost" size="icon" onClick={toggleFullscreen} aria-label={fullscreen ? "Reduzir" : "Expandir"}>
           {fullscreen ? <IconMinimize className="h-4 w-4" /> : <IconMaximize className="h-4 w-4" />}
@@ -365,17 +367,22 @@ export function ChatDrawer() {
       <SheetContent side={fullscreen ? "full" : "right"} className={cn("hidden md:flex", fullscreen && "sm:max-w-none")} onOpenAutoFocus={(e) => e.preventDefault()}>
         {fullscreen ? (
           <div className="flex min-h-0 flex-1">
-            {!listCollapsed && <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border md:flex">{list}</aside>}
-            <div className="flex min-h-0 flex-1 flex-col">
+            {/* A lista e o UNICO plano no nivel do painel; a coluna do chat desce para
+                o fundo das mensagens. `bg-card` explicito para nao depender de herdar
+                do Sheet. */}
+            {!listCollapsed && <aside className="hidden w-72 flex-shrink-0 flex-col border-r border-border bg-card md:flex">{list}</aside>}
+            <div className="flex min-h-0 flex-1 flex-col bg-background">
               {header}
               {body}
             </div>
           </div>
         ) : (
-          <>
+          // Mesmo nivel do modo tela cheia: o cabecalho acompanha o fundo das
+          // mensagens, e so o painel (a barra do campo) fica um nivel acima.
+          <div className="flex min-h-0 flex-1 flex-col bg-background">
             {header}
             {view === "list" ? list : body}
-          </>
+          </div>
         )}
       </SheetContent>
     </Sheet>
