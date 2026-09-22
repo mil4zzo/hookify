@@ -1,11 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Backend local com o Chat Analista ligado no LABORATORIO — para testar a tela.
+"""Backend local com o Chat Analista ligado no LABORATORIO — atalho gratis para testar a tela.
 
 Sobe o app inteiro em http://localhost:8000 com uma unica diferenca em relacao
 ao `python app/main.py` normal: as rotas do chat falam com o `hookify_lab` em vez
-do Supabase de producao (que ainda nao tem as migrations 149/150). Todo o resto
-do app — login, packs do topbar, Manager — continua indo para producao, entao a
-tela funciona igual.
+do Supabase de producao. Todo o resto do app — login, packs do topbar, Manager —
+continua indo para producao, entao a tela funciona igual.
+
+ATUALIZADO em 21/09: as migrations 149/150 JA ESTAO em producao. Este script
+continua util como smoke test gratis (sem gastar consulta no chat_readonly de
+producao), mas NAO exercita o SupabaseChatStore (PostgREST) nem a RLS de
+verdade — para isso, rode `python app/main.py` normal com CHAT_DATABASE_URL
+apontando para o pooler de producao (ver backend/.env).
 
 Como os ids do laboratorio SAO os de producao (o lab e um restore), o pack que
 voce seleciona no topbar e encontrado no lab, desde que ele exista no restore.

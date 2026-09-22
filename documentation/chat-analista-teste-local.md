@@ -1,9 +1,24 @@
-# Chat Analista — testar na sua máquina, sem tocar em produção
+# Chat Analista — testar na sua máquina
 
-As migrations **149** e **150** ainda não estão em produção, então as tabelas e as
-funções do chat só existem no laboratório (`hookify_lab`). Este roteiro liga o chat
-contra o laboratório: os números são reais (o lab é um restore de produção), e o banco
-de produção não é tocado em momento algum.
+> **Atualizado em 21/09: as migrations 149 e 150 já estão em produção**, aplicadas e
+> provadas com o papel `chat_readonly` de verdade (ver
+> `documentation/pendencias-imagem-e-chat.md`). O roteiro abaixo (ligar contra o
+> laboratório) foi escrito ANTES disso e continua valendo como smoke test **grátis**
+> (não gasta consulta no `chat_readonly` de produção) — mas ele testa dublês do
+> `SupabaseChatStore` e da RLS, não o caminho real.
+>
+> **Para testar o caminho real** (PostgREST + RLS de produção, o que falta validar
+> antes do deploy): pule os passos A/B/C abaixo e rode o backend normal
+> (`python app/main.py` ou o `uvicorn` de sempre) com `CHAT_ENABLED=true` e
+> `CHAT_DATABASE_URL` apontando para o pooler de produção — as duas linhas já estão
+> prontas em `backend/.env`, só falta a senha do `chat_readonly`. O resto deste
+> documento (seção "O que este arranjo NÃO cobre") explica a diferença.
+
+As migrations **149** e **150** estavam pendentes quando este roteiro foi escrito, então
+as tabelas e as funções do chat só existiam no laboratório (`hookify_lab`). Este roteiro
+liga o chat contra o laboratório: os números são reais (o lab é um restore de
+produção), e o banco de produção não é tocado em momento algum — é a opção para testar
+de graça, sem gastar consulta real.
 
 O que fala com o quê enquanto você testa:
 

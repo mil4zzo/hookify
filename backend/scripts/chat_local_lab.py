@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """Laboratorio como banco do Chat Analista — para testar LOCAL sem tocar producao.
 
-As migrations 149/150 ainda nao estao em producao, entao as tabelas e RPCs do
-chat so existem no `hookify_lab`. Este modulo devolve dois dubles que falam SQL
-direto com o lab e substituem, SO NA MAQUINA DE DESENVOLVIMENTO:
+ATUALIZADO em 21/09: as migrations 149/150 JA ESTAO em producao. Este modulo
+continua existindo como atalho GRATIS (sem gastar consulta no chat_readonly de
+producao) — mas os dois dubles abaixo sao, de proposito, o que NAO substitui o
+teste real (ver nota no fim do docstring). Este modulo devolve dois dubles que
+falam SQL direto com o lab e substituem, SO NA MAQUINA DE DESENVOLVIMENTO:
 
   * `LabChatStore`  -> o `SupabaseChatStore` (conversas, mensagens, lease)
   * `LabSb`         -> o cliente `service_role` que `scope.py` e `tools.py`
@@ -22,7 +24,8 @@ STRING), porque as rotas serializam esses dicts direto para JSON.
 
 O que este arranjo NAO cobre: o proprio `SupabaseChatStore` (as chamadas
 PostgREST) e a RLS — os dois so podem ser exercitados contra o Supabase de
-verdade, depois da 149/150 aplicadas.
+verdade. Com 149/150 em producao, isso ja e possivel: rode `python app/main.py`
+normal com CHAT_DATABASE_URL apontando para o pooler de producao.
 """
 from __future__ import annotations
 
