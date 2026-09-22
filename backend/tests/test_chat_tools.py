@@ -209,6 +209,20 @@ class TestLLMClient(unittest.TestCase):
             u = llm_client.LLMUsage(1_000_000, 1_000_000, 1_000_000, 1_000_000)
             self.assertAlmostEqual(u.cost_usd(), 5 + 25 + 6.25 + 0.5)
 
+    def test_cost_uses_price_of_the_model_that_answered(self):
+        """Luna custa 1/10 do Terra: o custo gravado nao pode sair do preco global."""
+        with mock.patch.multiple(config, CHAT_PRICE_INPUT_USD_PER_MTOK=5.0, CHAT_PRICE_OUTPUT_USD_PER_MTOK=25.0,
+                                 CHAT_PRICE_CACHE_WRITE_MULT=1.25, CHAT_PRICE_CACHE_READ_MULT=0.1):
+            luna = llm_client.LLMUsage(1_000_000, 1_000_000, model="gpt-5.6-luna")
+            terra = llm_client.LLMUsage(1_000_000, 1_000_000, model="gpt-5.6-terra")
+            fora = llm_client.LLMUsage(1_000_000, 1_000_000, model="modelo-antigo")
+            self.assertAlmostEqual(luna.cost_usd(), 0.20 + 1.20)
+            self.assertAlmostEqual(terra.cost_usd(), 2.0 + 12.0)
+            self.assertAlmostEqual(fora.cost_usd(), 5.0 + 25.0)   # fora do catalogo: preco global
+            # somar chamadas nao perde o modelo (o loop soma o uso de cada volta)
+            luna.add(llm_client.LLMUsage(1_000_000, 0))
+            self.assertAlmostEqual(luna.cost_usd(), 0.40 + 1.20)
+
     def test_sdk_error_becomes_llm_error(self):
         try:
             import anthropic
@@ -424,6 +438,15 @@ class TestOpenAIAdapter(unittest.TestCase):
         with mock.patch.object(config, "CHAT_PROVIDER", "gemini"):
             with self.assertRaises(llm_client.LLMError):
                 llm_client.build_llm_client()
+
+    def test_factory_builds_the_chosen_model(self):
+        with mock.patch.object(config, "CHAT_PROVIDER", "openai"), mock.patch.object(config, "CHAT_OPENAI_API_KEY", "k"),                 mock.patch.object(config, "CHAT_ANTHROPIC_API_KEY", "k"):
+            c = llm_client.build_llm_client("gpt-5.6-luna")
+            self.assertIsInstance(c, llm_client.OpenAIResponsesLLMClient)
+            self.assertEqual(c.model, "gpt-5.6-luna")
+            c = llm_client.build_llm_client("claude-opus-5")
+            self.assertIsInstance(c, llm_client.AnthropicLLMClient)
+            self.assertEqual(c.model, "claude-opus-5")
 
 
 if __name__ == "__main__":

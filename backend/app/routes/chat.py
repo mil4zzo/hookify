@@ -53,8 +53,8 @@ def get_store() -> ChatStore:
     return SupabaseChatStore(get_supabase_service())
 
 
-def get_llm() -> LLMClient:
-    return build_llm_client()
+def get_llm(model: Optional[str] = None) -> LLMClient:
+    return build_llm_client(model)
 
 
 def require_chat_enabled() -> None:
@@ -91,6 +91,9 @@ class ConversationPatch(BaseModel):
 
 class MessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    # Modelo escolhido no seletor do drawer; None = CHAT_DEFAULT_MODEL. So entra o que
+    # esta em CHAT_MODELS (a lista vem em /chat/status).
+    model: Optional[str] = Field(default=None, max_length=100)
 
 
 # ---------------------------------------------------------------------------
@@ -203,13 +206,22 @@ def _busy_payload(store: ChatStore, lease: Optional[dict]) -> Optional[dict]:
 def chat_status(user: Dict[str, Any] = Depends(get_current_user)):
     """Kill switch, cota do dia e se ha mensagem em execucao — para o drawer abrir sabendo."""
     if not config.CHAT_ENABLED:
-        return {"enabled": False, "quota": None, "busy": None, "max_packs": MAX_PACKS_PER_CONVERSATION}
+        return {"enabled": False, "quota": None, "busy": None, **_limits_payload()}
     store = get_store()
     return {
         "enabled": True,
         "quota": brakes.quota_status(store, user["user_id"]),
         "busy": _busy_payload(store, store.get_lease(user["user_id"])),
+        **_limits_payload(),
+    }
+
+
+def _limits_payload() -> dict:
+    """O que a tela precisa saber para nao pedir o que o backend recusa."""
+    return {
         "max_packs": MAX_PACKS_PER_CONVERSATION,
+        "models": [{"id": m, "label": config.CHAT_MODEL_CATALOG[m]["label"]} for m in config.CHAT_MODELS],
+        "default_model": config.CHAT_DEFAULT_MODEL,
     }
 
 
@@ -311,6 +323,9 @@ def get_message(conversation_id: str, message_id: str, user: Dict[str, Any] = De
 @router.post("/conversations/{conversation_id}/messages", status_code=202, dependencies=ENABLED)
 async def send_message(conversation_id: str, body: MessageCreate, user: Dict[str, Any] = Depends(get_current_user)):
     user_id = user["user_id"]
+    model = (body.model or "").strip() or config.CHAT_DEFAULT_MODEL
+    if model not in config.CHAT_MODELS:
+        raise _error(422, "chat_bad_model", "Esse modelo nao esta disponivel.", models=config.CHAT_MODELS)
     store = get_store()
     conv = await asyncio.to_thread(_own_conversation, store, user_id, conversation_id)
     if conv.get("status") == "pack_unavailable":
@@ -321,9 +336,9 @@ async def send_message(conversation_id: str, body: MessageCreate, user: Dict[str
         raise _brake(exc)
     # o cliente da API nasce ANTES do claim: sem chave configurada, 503 e nada gravado
     try:
-        llm = get_llm()
+        llm = get_llm(model)
     except Exception as exc:  # noqa: BLE001
-        logger.error("[chat] cliente da Anthropic indisponivel: %s", exc)
+        logger.error("[chat] cliente do modelo %s indisponivel: %s", model, exc)
         raise _error(503, "chat_unavailable", "O chat esta indisponivel neste ambiente.")
     assistant_id = str(uuid.uuid4())
     try:
@@ -356,6 +371,7 @@ async def send_message(conversation_id: str, body: MessageCreate, user: Dict[str
         focus_start=date.fromisoformat(str(conv["focus_date_start"])[:10]),
         focus_stop=date.fromisoformat(str(conv["focus_date_stop"])[:10]),
         needs_title=not conv.get("title"),
+        model=model,
     )
     task = asyncio.create_task(run_message(job, llm=llm, store=store, sb=get_supabase_service()))
     _tasks[assistant_id] = task

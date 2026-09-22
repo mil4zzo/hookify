@@ -67,6 +67,14 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # OPENAI_API_KEY=sk-...
 # CHAT_MODEL=claude-opus-5
 # ANTHROPIC_API_KEY=sk-ant-...
+#
+# Seletor de modelo no drawer: quais aparecem (nesta ordem) e qual vem marcado. O
+# catalogo (com os precos de cada um) esta em app/core/config.py; nome fora dele e
+# ignorado com aviso no log. Sem CHAT_DEFAULT_MODEL vale o modelo das variaveis acima.
+# Claude fica fora da lista padrao enquanto a organizacao nao for verificada na
+# Anthropic (ela recusa toda chamada ate la).
+# CHAT_MODELS=gpt-5.6-terra,gpt-5.6-luna
+# CHAT_DEFAULT_MODEL=gpt-5.6-terra
 # Esforco de raciocinio do gpt-5.6 (none|low|medium|high|xhigh|max); vazio = padrao
 # da API ('medium' no terra).
 # CHAT_OPENAI_REASONING_EFFORT=
@@ -78,8 +86,10 @@ ASSEMBLYAI_API_KEY=sua_chave_assemblyai_aqui
 # CHAT_MAX_INPUT_TOKENS_PER_MESSAGE=400000
 # CHAT_MAX_TURNS=15                    CHAT_MAX_SECONDS=180
 # CHAT_OPENAI_MAX_OUTPUT_TOKENS=16000
-# Preco assumido so para o custo ESTIMADO gravado em chat_messages.usage
-# (US$/milhao de tokens; escrita de cache 1,25x e leitura 0,1x da entrada).
+# Preco so para o custo ESTIMADO gravado em chat_messages.usage. Modelo do catalogo usa
+# o preco DELE (Terra 2/12, Luna 0,20/1,20 — tabela da OpenAI depois do corte de
+# 2026-07-30); as duas linhas abaixo valem para modelo FORA do catalogo. Os
+# multiplicadores de cache valem para todos.
 # CHAT_PRICE_INPUT_USD_PER_MTOK=5      CHAT_PRICE_OUTPUT_USD_PER_MTOK=25
 # CHAT_PRICE_CACHE_WRITE_MULT=1.25     CHAT_PRICE_CACHE_READ_MULT=0.1
 # Historico reenviado por mensagem (chars), tetos das ferramentas, fuso da cota.

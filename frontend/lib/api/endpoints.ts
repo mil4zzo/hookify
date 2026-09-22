@@ -842,8 +842,8 @@ export const api = {
       apiClient.get(`/chat/conversations/${conversationId}/messages`, { signal: options?.signal }),
     getMessage: (conversationId: string, messageId: string, options?: { signal?: AbortSignal }): Promise<{ message: ChatMessage }> =>
       apiClient.get(`/chat/conversations/${conversationId}/messages/${messageId}`, { signal: options?.signal }),
-    sendMessage: (conversationId: string, text: string): Promise<ChatSendMessageResponse> =>
-      apiClient.post(`/chat/conversations/${conversationId}/messages`, { text }),
+    sendMessage: (conversationId: string, text: string, model?: string | null): Promise<ChatSendMessageResponse> =>
+      apiClient.post(`/chat/conversations/${conversationId}/messages`, model ? { text, model } : { text }),
     cancelMessage: (conversationId: string, messageId: string): Promise<{ status: string; cancelling: boolean }> =>
       apiClient.post(`/chat/conversations/${conversationId}/messages/${messageId}/cancel`),
   },

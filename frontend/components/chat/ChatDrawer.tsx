@@ -37,6 +37,8 @@ export function ChatDrawer() {
   const conversationId = useChatDrawerStore((s) => s.conversationId);
   const selectConversation = useChatDrawerStore((s) => s.selectConversation);
   const view = useChatDrawerStore((s) => s.view);
+  const chosenModel = useChatDrawerStore((s) => s.model);
+  const setModel = useChatDrawerStore((s) => s.setModel);
   const showList = useChatDrawerStore((s) => s.showList);
 
   const qc = useQueryClient();
@@ -54,6 +56,14 @@ export function ChatDrawer() {
   const quota = status.data?.quota ?? null;
   const busy = status.data?.busy ?? null;
   const maxPacks = status.data?.max_packs ?? 5;
+  // Modelos do backend. O escolhido só vale enquanto estiver na lista (ela pode encolher
+  // entre dois deploys); senão, o padrão do backend manda.
+  const models = useMemo(() => status.data?.models ?? [], [status.data]);
+  const model = useMemo(() => {
+    const fallback = status.data?.default_model ?? models[0]?.id ?? null;
+    return chosenModel && models.some((m) => m.id === chosenModel) ? chosenModel : fallback;
+  }, [chosenModel, models, status.data]);
+  const modelLabelOf = useCallback((id: string | null) => models.find((m) => m.id === id)?.label ?? null, [models]);
 
   const conversation: ChatConversation | null = messages.data?.conversation ?? null;
   const pending = pendingMessageOf(messages.data);
@@ -164,6 +174,7 @@ export function ChatDrawer() {
         {
           conversationId: conversation?.id ?? null,
           text,
+          model,
           setup: {
             packIds: livePackIds,
             actionType: liveEvent,
@@ -185,7 +196,7 @@ export function ChatDrawer() {
         }
       );
     },
-    [conversation, effectiveDateRange.start, effectiveDateRange.end, livePackIds, liveEvent, send, selectConversation, qc]
+    [conversation, effectiveDateRange.start, effectiveDateRange.end, livePackIds, liveEvent, model, send, selectConversation, qc]
   );
 
   const lastUserText = useMemo(() => {
@@ -251,7 +262,7 @@ export function ChatDrawer() {
           </InlineNotice>
         )}
         {messages.data?.messages.map((m) => (
-          <ChatMessageItem key={m.id} message={m} onRetry={onRetry} onCancel={m.status === "pending" ? onCancel : undefined} cancelling={cancel.isPending} />
+          <ChatMessageItem key={m.id} message={m} onRetry={onRetry} onCancel={m.status === "pending" ? onCancel : undefined} cancelling={cancel.isPending} modelLabelOf={modelLabelOf} />
         ))}
         {optimisticMessages.map((m) => (
           <ChatMessageItem key={m.id} message={m} />
@@ -294,7 +305,7 @@ export function ChatDrawer() {
         )}
         </div>
       </div>
-      <ChatComposer disabled={!canSend} disabledReason={disabledReason} sending={send.isPending} onSend={onSend} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} />
+      <ChatComposer disabled={!canSend} disabledReason={disabledReason} sending={send.isPending} onSend={onSend} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} models={models} model={model} onModelChange={setModel} />
     </div>
   );
 

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { IconAlertTriangle, IconCheck, IconChevronDown, IconChevronRight, IconLoader2 } from "@tabler/icons-react";
 
 import type { ChatMessage } from "@/lib/api/schemas";
-import { formatElapsed, formatQueryMs, formatRows, summarizeProgress } from "@/lib/chat/format";
+import { formatElapsed, formatQueryMs, formatRows, messageModelId, summarizeProgress } from "@/lib/chat/format";
 import { cn } from "@/lib/utils/cn";
 
 function parseTs(v: string | null | undefined): number | null {
@@ -44,9 +44,10 @@ function ProgressLine({ entry }: { entry: ChatMessage["progress"][number] }) {
 /**
  * Enquanto responde: "Lendo sua pergunta…" antes do primeiro passo, lista que
  * cresce e contador de tempo. Ao terminar: colapsa em "3 consultas · 42 s";
- * expandido mostra cada passo e o SQL atrás de "ver consulta" (design 6.6).
+ * expandido mostra cada passo e o SQL atrás de "ver consulta" (design 6.6). Com mais de
+ * um modelo no seletor, o resumo também diz qual respondeu — é o que permite comparar.
  */
-export function ChatProgress({ message }: { message: ChatMessage }) {
+export function ChatProgress({ message, modelLabelOf }: { message: ChatMessage; modelLabelOf?: (id: string | null) => string | null }) {
   const running = message.status === "pending";
   const elapsed = useElapsedSince(message.created_at, running);
   const [expanded, setExpanded] = useState(false);
@@ -77,7 +78,7 @@ export function ChatProgress({ message }: { message: ChatMessage }) {
     <div className="space-y-1">
       <button type="button" onClick={() => setExpanded((v) => !v)} className="focus-inset flex h-auto items-center gap-1 rounded-sm text-2xs uppercase tracking-wide text-muted-foreground hover:text-foreground" aria-expanded={expanded}>
         {expanded ? <IconChevronDown className="h-3 w-3" /> : <IconChevronRight className="h-3 w-3" />}
-        {summarizeProgress(message)}
+        {summarizeProgress(message, modelLabelOf?.(messageModelId(message)))}
       </button>
       {expanded && (
         <div className="space-y-2 rounded-md border border-border bg-background p-2">

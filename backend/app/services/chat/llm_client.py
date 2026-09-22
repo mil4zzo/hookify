@@ -41,6 +41,8 @@ class LLMUsage:
     output_tokens: int = 0
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
+    # Modelo que respondeu: decide o preco (catalogo em config). None = preco global.
+    model: Optional[str] = None
 
     @property
     def input_total(self) -> int:
@@ -54,8 +56,9 @@ class LLMUsage:
         self.cache_read_input_tokens += other.cache_read_input_tokens
 
     def cost_usd(self) -> float:
-        pi = config.CHAT_PRICE_INPUT_USD_PER_MTOK / 1_000_000
-        po = config.CHAT_PRICE_OUTPUT_USD_PER_MTOK / 1_000_000
+        prices = config.CHAT_MODEL_CATALOG.get(self.model or "")
+        pi = (prices["input"] if prices else config.CHAT_PRICE_INPUT_USD_PER_MTOK) / 1_000_000
+        po = (prices["output"] if prices else config.CHAT_PRICE_OUTPUT_USD_PER_MTOK) / 1_000_000
         return round(
             self.input_tokens * pi
             + self.cache_creation_input_tokens * pi * config.CHAT_PRICE_CACHE_WRITE_MULT
@@ -549,8 +552,17 @@ def active_model_name() -> str:
     return config.CHAT_OPENAI_MODEL if config.CHAT_PROVIDER.startswith("openai") else config.CHAT_MODEL
 
 
-def build_llm_client() -> LLMClient:
-    """O cliente do provedor configurado (`CHAT_PROVIDER`)."""
+def build_llm_client(model: Optional[str] = None) -> LLMClient:
+    """O cliente do modelo escolhido na tela (catalogo em config) ou, sem escolha, do
+    provedor configurado (`CHAT_PROVIDER`). `openai-chat` continua valendo para modelo
+    OpenAI sem raciocinio."""
+    entry = config.CHAT_MODEL_CATALOG.get(model or "")
+    if entry:
+        if entry["provider"] == "anthropic":
+            return AnthropicLLMClient(model=model)
+        if config.CHAT_PROVIDER == "openai-chat":
+            return OpenAILLMClient(model=model)
+        return OpenAIResponsesLLMClient(model=model)
     provider = config.CHAT_PROVIDER
     if provider == "openai":
         return OpenAIResponsesLLMClient()

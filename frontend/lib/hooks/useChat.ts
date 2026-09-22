@@ -60,6 +60,8 @@ export interface SendChatMessageInput {
   /** Conversa existente, ou `null` para criar uma com o setup abaixo. */
   conversationId: string | null
   text: string
+  /** Modelo escolhido no seletor; null/ausente = o padrão do backend. */
+  model?: string | null
   setup: {
     packIds: string[]
     actionType: string | null
@@ -81,7 +83,7 @@ export interface SendChatMessageResult {
 export function useSendChatMessage() {
   const qc = useQueryClient()
   return useMutation<SendChatMessageResult, unknown, SendChatMessageInput>({
-    mutationFn: async ({ conversationId, text, setup }) => {
+    mutationFn: async ({ conversationId, text, setup, model }) => {
       let id = conversationId
       let created: ChatConversation | null = null
       if (!id) {
@@ -94,7 +96,7 @@ export function useSendChatMessage() {
         created = res.conversation
         id = res.conversation.id
       }
-      const response = await api.chat.sendMessage(id, text)
+      const response = await api.chat.sendMessage(id, text, model)
       return { conversationId: id, created, response }
     },
     onSuccess: ({ conversationId, created, response }) => {

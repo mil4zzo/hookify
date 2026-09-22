@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { IconArrowUp } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
 interface ChatComposerProps {
@@ -15,11 +16,15 @@ interface ChatComposerProps {
   /** Preenche o campo (ex.: "Tentar de novo"). */
   prefill?: string | null;
   onPrefillConsumed?: () => void;
+  /** Modelos oferecidos (vêm do /chat/status). Com um só, o seletor não aparece. */
+  models?: { id: string; label: string }[];
+  model?: string | null;
+  onModelChange?: (model: string) => void;
 }
 
 const MAX_CHARS = 4000;
 
-export function ChatComposer({ disabled, disabledReason, sending, onSend, prefill, onPrefillConsumed }: ChatComposerProps) {
+export function ChatComposer({ disabled, disabledReason, sending, onSend, prefill, onPrefillConsumed, models = [], model, onModelChange }: ChatComposerProps) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -64,8 +69,24 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
           <IconArrowUp className="h-4 w-4" />
         </Button>
       </div>
-      <div className="mx-auto mt-1 flex w-full max-w-3xl justify-between text-xs text-muted-foreground">
-        <span>Enter envia · Shift+Enter quebra linha</span>
+      <div className="mx-auto mt-1 flex w-full max-w-3xl items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span className="flex items-center gap-2">
+          {models.length > 1 && model && onModelChange && (
+            <Select value={model} onValueChange={onModelChange} disabled={sending}>
+              <SelectTrigger size="xs" className="w-auto min-w-16 gap-1" aria-label="Modelo do analista">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {models.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <span>Enter envia · Shift+Enter quebra linha</span>
+        </span>
         {text.length > MAX_CHARS * 0.8 && (
           <span>
             {text.length}/{MAX_CHARS}

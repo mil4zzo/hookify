@@ -36,6 +36,7 @@ class _Env:
         self.loop_calls = []
         self.loop_result = loop_result
         self.loop_delay = loop_delay
+        self.llm_models = []
 
     async def _fake_run_message(self, job, *, llm, store, sb):
         self.loop_calls.append(job)
@@ -50,13 +51,17 @@ class _Env:
         store.release_lease(job.user_id, job.message_id)
         return self.loop_result
 
+    def _fake_get_llm(self, model=None):
+        self.llm_models.append(model)
+        return _FakeLLM()
+
     def __enter__(self):
         rl._buckets.clear()   # limiter em memoria: nao acumular entre testes
         main.app.dependency_overrides[get_current_user] = lambda: {"user_id": self.user, "token": "t"}
         self._p = [
             mock.patch.object(config, "CHAT_ENABLED", True),
             mock.patch.object(chat_routes, "get_store", lambda: self.store),
-            mock.patch.object(chat_routes, "get_llm", lambda: _FakeLLM()),
+            mock.patch.object(chat_routes, "get_llm", self._fake_get_llm),
             mock.patch.object(chat_routes, "get_supabase_service", lambda: object()),
             mock.patch.object(chat_routes, "run_message", self._fake_run_message),
             mock.patch.object(scope_mod, "find_pack_conflicts", lambda sb, a, ids: []),
@@ -91,7 +96,10 @@ class TestKillSwitch(unittest.TestCase):
         with _Env() as env, mock.patch.object(config, "CHAT_ENABLED", False):
             self.assertEqual(env.client.get("/chat/status").json(),
                               {"enabled": False, "quota": None, "busy": None,
-                               "max_packs": chat_routes.MAX_PACKS_PER_CONVERSATION})
+                               "max_packs": chat_routes.MAX_PACKS_PER_CONVERSATION,
+                               "models": [{"id": m, "label": config.CHAT_MODEL_CATALOG[m]["label"]}
+                                          for m in config.CHAT_MODELS],
+                               "default_model": config.CHAT_DEFAULT_MODEL})
             for method, path in (("get", "/chat/conversations"), ("post", "/chat/conversations"),
                                  ("post", "/chat/conversations/c1/messages")):
                 body = CREATE if path == "/chat/conversations" else {"text": "oi"}
@@ -184,6 +192,9 @@ class TestSendMessage(unittest.TestCase):
             self.assertEqual(job.pack_ids, [PACK])
             self.assertTrue(job.needs_title)
             self.assertEqual(job.focus_start.isoformat(), "2026-08-01")
+            # sem escolha na tela: o modelo padrao, no cliente E no job (o custo sai dele)
+            self.assertEqual(job.model, config.CHAT_DEFAULT_MODEL)
+            self.assertEqual(env.llm_models, [config.CHAT_DEFAULT_MODEL])
             # ordem: claim ANTES de gravar; flag de cancel zerada
             names = env.store.names()
             self.assertLess(names.index("claim_lease"), names.index("insert_message"))
@@ -325,3 +336,30 @@ class TestCancel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestModelChoice(unittest.TestCase):
+    """O seletor do drawer: modelo escolhido chega ao cliente e ao job; fora da lista, 422."""
+
+    LISTA = ["gpt-5.6-terra", "gpt-5.6-luna"]
+
+    def test_chosen_model_reaches_client_and_job(self):
+        with _Env() as env, mock.patch.object(config, "CHAT_MODELS", self.LISTA),                 mock.patch.object(config, "CHAT_DEFAULT_MODEL", "gpt-5.6-terra"):
+            cid = _conv(env)
+            r = env.client.post(f"/chat/conversations/{cid}/messages", json={"text": "oi", "model": "gpt-5.6-luna"})
+            self.assertEqual(r.status_code, 202, r.text)
+            self.assertEqual(env.loop_calls[0].model, "gpt-5.6-luna")
+            self.assertEqual(env.llm_models, ["gpt-5.6-luna"])
+            st = env.client.get("/chat/status").json()
+            self.assertEqual([m["id"] for m in st["models"]], self.LISTA)
+            self.assertEqual(st["default_model"], "gpt-5.6-terra")
+
+    def test_model_outside_list_is_refused_before_anything(self):
+        with _Env() as env, mock.patch.object(config, "CHAT_MODELS", self.LISTA):
+            cid = _conv(env)
+            before = list(env.store.calls)
+            r = env.client.post(f"/chat/conversations/{cid}/messages", json={"text": "oi", "model": "claude-opus-5"})
+            self.assertEqual(r.status_code, 422)
+            self.assertEqual(r.json()["detail"]["code"], "chat_bad_model")
+            self.assertEqual(env.store.calls, before)   # nem cota, nem lease, nem gravacao
+            self.assertEqual(env.loop_calls, [])

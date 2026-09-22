@@ -67,6 +67,8 @@ class MessageJob:
     focus_stop: date
     needs_title: bool = False
     action_type_label: Optional[str] = None
+    # Modelo escolhido na tela para ESTA pergunta (ja validado na rota). None = padrao.
+    model: Optional[str] = None
 
 
 @dataclass
@@ -84,7 +86,7 @@ class RunState:
 
     def usage_dict(self) -> dict:
         d = self.usage.as_dict()
-        d.update({"model": active_model_name(), "calls": self.calls, "turns": self.turns,
+        d.update({"model": self.usage.model or active_model_name(), "calls": self.calls, "turns": self.turns,
                   "duration_ms": int((time.perf_counter() - self.started) * 1000)})
         return d
 
@@ -209,6 +211,7 @@ async def run_message(
 ) -> str:
     """Executa a mensagem ate o fim e devolve o status final gravado."""
     state = RunState()
+    state.usage.model = job.model or active_model_name()
     try:
         await asyncio.wait_for(_run(job, state, llm=llm, store=store, sb=sb, today=today), timeout=config.CHAT_MAX_SECONDS)
     except asyncio.TimeoutError:

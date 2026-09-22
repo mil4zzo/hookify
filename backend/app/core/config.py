@@ -374,3 +374,30 @@ CHAT_PRICE_OUTPUT_USD_PER_MTOK = _env_float("CHAT_PRICE_OUTPUT_USD_PER_MTOK", 25
 CHAT_PRICE_CACHE_WRITE_MULT = _env_float("CHAT_PRICE_CACHE_WRITE_MULT", 1.25, 0.0, 10.0)
 CHAT_PRICE_CACHE_READ_MULT = _env_float("CHAT_PRICE_CACHE_READ_MULT", 0.1, 0.0, 10.0)
 
+# ---------------------------------------------------------------------------
+# Modelos que o chat oferece na tela (seletor do drawer). Cada pergunta escolhe o seu;
+# o custo gravado em chat_messages.usage usa o preco DO MODELO QUE RESPONDEU.
+# Precos em US$/milhao de tokens. OpenAI: tabela oficial depois do corte de
+# 2026-07-30 (Luna -80%, Terra -20%). Cache: os multiplicadores globais acima.
+# Modelo fora do catalogo (CHAT_OPENAI_MODEL/CHAT_MODEL antigos) cai no preco global.
+# ---------------------------------------------------------------------------
+CHAT_MODEL_CATALOG: dict[str, dict] = {
+    "gpt-5.6-terra": {"provider": "openai", "label": "Terra", "input": 2.0, "output": 12.0},
+    "gpt-5.6-luna": {"provider": "openai", "label": "Luna", "input": 0.20, "output": 1.20},
+    # Fora da lista padrao: a Anthropic recusa a conta ate a verificacao de identidade
+    # da organizacao (visto em 22/09). Para ligar: CHAT_MODELS=...,claude-opus-5
+    "claude-opus-5": {"provider": "anthropic", "label": "Claude Opus 5", "input": 5.0, "output": 25.0},
+}
+# Quais aparecem no seletor, na ordem. Nome desconhecido e ignorado com aviso.
+_chat_models_env = [m.strip() for m in (os.getenv("CHAT_MODELS") or "gpt-5.6-terra,gpt-5.6-luna").split(",") if m.strip()]
+for _m in _chat_models_env:
+    if _m not in CHAT_MODEL_CATALOG:
+        _log.warning("[config] CHAT_MODELS: %r nao esta no catalogo %s; ignorado", _m, list(CHAT_MODEL_CATALOG))
+CHAT_MODELS: list[str] = [m for m in _chat_models_env if m in CHAT_MODEL_CATALOG] or ["gpt-5.6-terra"]
+# O que vem marcado quando o usuario nunca escolheu. Compatibilidade: sem
+# CHAT_DEFAULT_MODEL, vale o modelo das variaveis antigas (CHAT_PROVIDER + modelo).
+_default_legacy = CHAT_OPENAI_MODEL if CHAT_PROVIDER.startswith("openai") else CHAT_MODEL
+CHAT_DEFAULT_MODEL: str = (os.getenv("CHAT_DEFAULT_MODEL") or "").strip() or _default_legacy
+if CHAT_DEFAULT_MODEL not in CHAT_MODELS:
+    CHAT_DEFAULT_MODEL = CHAT_MODELS[0]
+

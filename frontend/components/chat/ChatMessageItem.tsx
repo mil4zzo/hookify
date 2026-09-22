@@ -16,9 +16,11 @@ interface ChatMessageItemProps {
   /** Só na mensagem `pending`. */
   onCancel?: () => void;
   cancelling?: boolean;
+  /** Rótulo do modelo que respondeu (vem do /chat/status); null esconde a marca. */
+  modelLabelOf?: (id: string | null) => string | null;
 }
 
-export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: ChatMessageItemProps) {
+export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelLabelOf }: ChatMessageItemProps) {
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -43,7 +45,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
     <div className="space-y-2">
       {pending && (
         <div>
-          <ChatProgress message={message} />
+          <ChatProgress message={message} modelLabelOf={modelLabelOf} />
           {onCancel && (
             <div className="mt-2 flex justify-end">
               <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={cancelling}>
@@ -72,11 +74,11 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling }: Chat
         <div>
           <ChatMarkdown content={message.content} />
           <div className="mt-2">
-            <ChatProgress message={message} />
+            <ChatProgress message={message} modelLabelOf={modelLabelOf} />
           </div>
         </div>
       )}
-      {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} />}
+      {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} modelLabelOf={modelLabelOf} />}
     </div>
   );
 }
