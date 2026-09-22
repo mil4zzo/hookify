@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useMemo, useState } from "react";
 import { IconLayoutSidebarLeftCollapse, IconPlus, IconSearch } from "@tabler/icons-react";
 
@@ -70,7 +71,9 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 px-2 pt-2">
-        <span className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">Analista</span>
+        <span className="flex min-w-0 flex-1 items-center px-1">
+          <Image src="/logo-hookify-alpha.png" alt="Hookify" width={80} height={21} className="h-[21px] w-[80px]" priority />
+        </span>
         <Button
           type="button"
           variant="ghost"
@@ -115,7 +118,7 @@ export function ChatConversationList({ conversations, loading, activeId, busyCon
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-3">
         {loading && !conversations ? (
           <StateSkeleton variant="widget" rows={4} density="compact" />
         ) : vazio ? (

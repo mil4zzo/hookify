@@ -137,8 +137,7 @@ export function ChatDrawer() {
     [optimistic]
   );
 
-  // Resposta terminou: o título da conversa é gravado nesse momento, e a lista lateral
-  // (e o ponto do ícone no topbar) só saberiam no próximo refetch.
+  // Resposta terminou: o ponto do ícone no topbar e a lista só saberiam no próximo refetch.
   const pendingId = pending?.id ?? null;
   const prevPendingId = useRef<string | null>(null);
   useEffect(() => {
@@ -148,6 +147,24 @@ export function ChatDrawer() {
     }
     prevPendingId.current = pendingId;
   }, [pendingId, qc]);
+
+  // O título chega DEPOIS da resposta (outro modelo escreve), então o refetch acima
+  // ainda pega a conversa sem título. Quando ele enfim chega pela query das mensagens,
+  // a linha da lista é corrigida no cache — sem ida ao servidor.
+  const conversationTitle = conversation?.title ?? null;
+  useEffect(() => {
+    if (!conversationId || !conversationTitle) return;
+    const cache = qc.getQueryData<{ conversations: ChatConversation[] }>(chatKeys.conversations);
+    const linha = cache?.conversations.find((c) => c.id === conversationId);
+    if (!linha) {
+      qc.invalidateQueries({ queryKey: chatKeys.conversations });   // conversa nova, ainda fora da lista
+      return;
+    }
+    if (linha.title === conversationTitle) return;
+    qc.setQueryData(chatKeys.conversations, {
+      conversations: cache!.conversations.map((c) => (c.id === conversationId ? { ...c, title: conversationTitle } : c)),
+    });
+  }, [conversationId, conversationTitle, qc]);
 
   const canSend = enabled && livePackIds.length > 0 && livePackIds.length <= maxPacks && (conversation ? conversation.status === "active" : true) && !pending && !busy && (!quota || quota.used < quota.quota);
 
@@ -249,7 +266,7 @@ export function ChatDrawer() {
           </InlineNotice>
         )}
         {messages.data?.messages.map((m) => (
-          <ChatMessageItem key={m.id} message={m} onRetry={onRetry} onCancel={m.status === "pending" ? onCancel : undefined} cancelling={cancel.isPending} modelLabelOf={modelLabelOf} />
+          <ChatMessageItem key={m.id} message={m} onRetry={onRetry} modelLabelOf={modelLabelOf} />
         ))}
         {optimisticMessages.map((m) => (
           <ChatMessageItem key={m.id} message={m} />
@@ -292,12 +309,25 @@ export function ChatDrawer() {
         )}
         </div>
       </div>
-      <ChatComposer disabled={!canSend} disabledReason={disabledReason} sending={send.isPending} onSend={onSend} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} models={models} model={model} onModelChange={setModel} />
+      <ChatComposer
+        disabled={!canSend}
+        disabledReason={disabledReason}
+        sending={send.isPending}
+        onSend={onSend}
+        prefill={prefill}
+        onPrefillConsumed={() => setPrefill(null)}
+        models={models}
+        model={model}
+        onModelChange={setModel}
+        responding={!!pending || !!optimistic}
+        onCancel={pending ? onCancel : undefined}
+        cancelling={cancel.isPending}
+      />
     </div>
   );
 
   const header = (
-    <div className="flex items-start gap-2 px-3 py-2">
+    <div className={cn("flex items-start gap-2", fullscreen ? "px-5 py-4" : "px-4 py-3")}>
       {/* Recolhida a lista, o botao de traze-la de volta fica ONDE ela estava — a
           esquerda do titulo. Do outro lado da tela, junto de fechar e reduzir, o
           mesmo botao ficava longe do que ele controla. */}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { IconArrowUp } from "@tabler/icons-react";
+import { IconArrowUp, IconPlayerStopFilled } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -20,6 +20,10 @@ interface ChatComposerProps {
   models?: { id: string; label: string }[];
   model?: string | null;
   onModelChange?: (model: string) => void;
+  /** Há resposta em andamento NESTA conversa: o enviar dá lugar ao parar. */
+  responding?: boolean;
+  onCancel?: () => void;
+  cancelling?: boolean;
 }
 
 const MAX_CHARS = 4000;
@@ -45,7 +49,7 @@ const MAX_H = 200;
  * A altura acompanha o texto até um teto (`MAX_H`), e só aí aparece rolagem: linha
  * quebrada por largura também conta, então contar quebras de linha não serve.
  */
-export function ChatComposer({ disabled, disabledReason, sending, onSend, prefill, onPrefillConsumed, models = [], model, onModelChange }: ChatComposerProps) {
+export function ChatComposer({ disabled, disabledReason, sending, onSend, prefill, onPrefillConsumed, models = [], model, onModelChange, responding, onCancel, cancelling }: ChatComposerProps) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -116,9 +120,17 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
               {text.length}/{MAX_CHARS}
             </span>
           )}
-          <Button type="button" size="icon" onClick={submit} disabled={disabled || sending || !text.trim()} aria-label="Enviar">
-            <IconArrowUp className="h-4 w-4" />
-          </Button>
+          {/* Enviar e parar ocupam o MESMO lugar, nunca os dois ao mesmo tempo: enquanto
+              a resposta corre nao ha o que enviar, e parar e a unica ação possivel ali. */}
+          {responding && onCancel ? (
+            <Button type="button" variant="destructive" size="icon" onClick={onCancel} disabled={cancelling} aria-label="Parar a resposta">
+              <IconPlayerStopFilled className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button type="button" size="icon" onClick={submit} disabled={disabled || sending || !text.trim()} aria-label="Enviar">
+              <IconArrowUp className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </div>
     </div>

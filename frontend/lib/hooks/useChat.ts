@@ -12,6 +12,21 @@ import { hasPendingMessage } from '@/lib/chat/format'
  * cancela nada — a resposta estará gravada ao voltar.
  */
 export const CHAT_POLL_INTERVAL_MS = 1500
+/** Janela extra de polling depois da resposta, esperando o título. */
+export const TITLE_WAIT_MS = 25_000
+
+/**
+ * O título é escrito por um modelo à parte, DEPOIS de a resposta estar gravada (1–3 s
+ * com o Luna). Sem esta janela o polling parava no fim da resposta e o título só
+ * chegava no próximo foco da janela — a lista lateral ficava em "Nova conversa".
+ * O teto cobre o do backend, que desiste em 20 s e grava o título de reserva.
+ */
+export function waitingForTitle(data: ChatMessagesResponse): boolean {
+  if (data.conversation?.title) return false
+  const last = [...data.messages].reverse().find((m) => m.role === 'assistant' && m.completed_at)
+  const done = Date.parse(last?.completed_at || '')
+  return Number.isFinite(done) && Date.now() - done < TITLE_WAIT_MS
+}
 
 export const chatKeys = {
   all: ['chat'] as const,
@@ -51,7 +66,8 @@ export function useChatMessages(conversationId: string | null, enabled: boolean)
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
       const data = query.state.data
-      return data && hasPendingMessage(data.messages) ? CHAT_POLL_INTERVAL_MS : false
+      if (!data) return false
+      return hasPendingMessage(data.messages) || waitingForTitle(data) ? CHAT_POLL_INTERVAL_MS : false
     },
   })
 }

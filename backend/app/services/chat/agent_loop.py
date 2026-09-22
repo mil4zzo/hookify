@@ -214,10 +214,17 @@ def extract_title(answer: str, question: str) -> str:
 TITLE_SYSTEM = (
     "Voce escreve o titulo de uma conversa sobre analise de anuncios, em portugues do "
     "Brasil. Responda APENAS com o titulo, nada mais.\n"
-    "- Ate 6 palavras e 60 caracteres.\n"
-    "- Diz o ASSUNTO (o que foi perguntado e sobre qual recorte), nunca a resposta nem "
-    "os numeros dela.\n"
-    "- Sem aspas, sem markdown, sem ponto final, sem 'Analise de' nem 'Conversa sobre'."
+    "- O titulo espelha a PERGUNTA: o que a pessoa quis saber. A resposta serve so para "
+    "desambiguar (de qual pack, de qual periodo) — nunca vira o titulo.\n"
+    "- Ate 6 palavras e 60 caracteres, em maiuscula so no inicio e em nomes proprios.\n"
+    "- Nada de numero da resposta, aspas, markdown, ponto final, 'Analise de' ou "
+    "'Conversa sobre'.\n"
+    "Exemplos (pergunta -> titulo):\n"
+    "qual o top 3 hooks do pack? -> Top 3 hooks do pack\n"
+    "qual pack voce esta vendo aqui? -> Qual pack esta em analise\n"
+    "quais anuncios devo pausar e por que? -> Anuncios a pausar\n"
+    "me explica o que e hold rate -> O que e hold rate\n"
+    "o CPR subiu essa semana, o que aconteceu? -> Alta do CPR na semana"
 )
 TITLE_MAX_TOKENS = 64
 TITLE_ANSWER_CHARS = 600   # so o comeco da resposta: o assunto ja esta ali
