@@ -137,6 +137,15 @@ piorou a exposição a ela**: como o detalhe passou a devolver curva vazia para 
 modal conclui "não veio curva da fonte primária" e cai justamente no fallback não tratado.
 Volta atrás: `ANALYTICS_RETENTION_RPC=fetch_manager_rankings_retention_v2`.
 
+## Migration 175 — chat.ads diz de qual pack é cada linha
+
+`175_ads_com_pack.test.sql`, 5 checagens, como `chat_readonly` com escopo real de DOIS
+packs que compartilham um anúncio. Prova que a linha sai uma vez por pack e diz qual,
+que filtrar por `pack` funciona (a consulta que o modelo errou em 22/09) e que
+`get_creatives` conta o anúncio compartilhado como 1 variação. Sabotado em 22/09 de dois
+jeitos: `count(*)` na ferramenta falha em `F1`; a view sem `pack` (o rollback) falha em
+`P1`. Diferencial chat × tela depois dela: zero divergências.
+
 ## O que a revisão de 20/09 mudou nas provas (e por quê)
 
 Dois revisores independentes leram a 170/171 e o resultado foi **um furo de prova, não de

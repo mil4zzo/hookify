@@ -242,6 +242,8 @@ async def _run_query(scope: ChatScope, sql: str, purpose: str) -> ToolOutcome:
 # DISTINTOS de todas as variacoes (ate 10, com o total em `*_distintas`) e diz em
 # `variacoes_sem_copy` quantas nao tem texto guardado — sem isso o modelo trataria
 # "nao tenho o texto" como "o anuncio nao tem texto".
+# `ads` tem uma linha por PACK x variacao (migration 175): o anuncio que esta em dois
+# packs da conversa aparece duas vezes, entao toda contagem de variacao e distinct.
 _CREATIVES_BY_NAME = """
 with base as (
   select * from ads where anuncio = any($1::text[])
@@ -249,7 +251,8 @@ with base as (
 c as (select anuncio, array_agg(distinct t order by t) as todas from base, unnest(copies) t group by anuncio),
 h as (select anuncio, array_agg(distinct t order by t) as todas from base, unnest(headlines) t group by anuncio)
 select b.anuncio,
-       count(*) as variacoes,
+       string_agg(distinct b.pack, ', ' order by b.pack) as packs,
+       count(distinct b.ad_id) as variacoes,
        count(distinct b.campaign_id) as campanhas,
        max(b.tipo_midia) as tipo_midia,
        string_agg(distinct b.status, ', ' order by b.status) as status,
@@ -258,7 +261,7 @@ select b.anuncio,
        coalesce(cardinality(c.todas), 0) as copies_distintas,
        (h.todas)[1:10] as headlines,
        coalesce(cardinality(h.todas), 0) as headlines_distintas,
-       count(*) filter (where b.copies is null) as variacoes_sem_copy,
+       count(distinct b.ad_id) filter (where b.copies is null) as variacoes_sem_copy,
        bool_or(b.tem_transcricao) as tem_transcricao,
        max(b.url_hookify) as url_hookify
 from base b
@@ -269,9 +272,9 @@ order by b.anuncio
 """
 
 _CREATIVES_BY_ID = """
-select ad_id, anuncio, campanha, conjunto, tipo_midia, status, moeda, copies, headlines,
+select pack, ad_id, anuncio, campanha, conjunto, tipo_midia, status, moeda, copies, headlines,
        tem_transcricao, url_hookify
-from ads where ad_id = any($1::text[]) order by ad_id
+from ads where ad_id = any($1::text[]) order by ad_id, pack
 """
 
 

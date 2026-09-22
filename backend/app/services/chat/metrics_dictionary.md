@@ -31,17 +31,22 @@ manda plays espúrios num anúncio de imagem, e métrica de vídeo não se aplic
 nome que rodou como vídeo e como estático, a métrica de vídeo sai só das variações de
 vídeo. O formato do NOME (vídeo > imagem entre as cópias) está em `ads.tipo_midia`.
 
-### `ads` — 1 linha por variação (`ad_id`), o inventário
+### `ads` — 1 linha por pack × variação (`pack_id`, `ad_id`), o inventário
 **Quem existe sai daqui; quanto rendeu sai de `ad_daily`.** `ad_daily` só tem dia COM
 entrega: um anúncio ativo que não teve entrega no período existe em `ads` e não aparece em
 `ad_daily` — e é assim que a tela também faz (ela lista o anúncio zerado). Então "quantos
 anúncios", "quais anúncios" e "quantas variações" se contam em `ads`; soma e média, em
 `ad_daily`. No laboratório isso chega a 1.758 anúncios de diferença num pack.
-`ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
+`pack_id`, `pack` (nome, o mesmo de `ad_daily`), `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
 `status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
 `tipo_midia` ('video' | 'image' | NULL), `copies` (lista de textos principais), `headlines` (lista),
 `tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify).
-Junte com `ad_daily` por `ad_id`. Nomes de campanha e conjunto estão aqui. Para um
+**Um anúncio pode estar em mais de um pack da conversa**: aí ele
+tem uma linha por pack. Para contar anúncios ou variações entre packs, use
+`count(distinct ad_id)` / `count(distinct anuncio)` — `count(*)` conta dobrado. Para
+recortar um pack, filtre por `pack` ou `pack_id`, como em `ad_daily`.
+Junte com `ad_daily` por `pack_id` **e** `ad_id` (só por `ad_id` multiplica as linhas do
+anúncio que está em dois packs). Nomes de campanha e conjunto estão aqui. Para um
 resumo por anúncio, agrupe por `anuncio` (a ferramenta get_creatives já faz isso).
 
 **`copies` e `headlines` são listas (`text[]`).** Criativo simples tem um texto;
