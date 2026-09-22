@@ -138,14 +138,27 @@ export function describeMessageOutcome(message: Pick<ChatMessage, 'role' | 'stat
 }
 
 /** "3 consultas · 42 s" para a linha colapsada do progresso. */
-export function summarizeProgress(message: Pick<ChatMessage, 'progress' | 'usage'>, modelLabel?: string | null): string {
+/**
+ * A linha que abre o detalhe da resposta: "Pensou por 43 s · 2 consultas".
+ *
+ * O modelo e o custo NAO entram aqui — ficam dentro do detalhe. O que o usuario quer
+ * saber de relance e quanto a resposta demorou e em quantas consultas ela se apoia;
+ * qual modelo respondeu so importa quando se esta comparando, e aí ele abre.
+ */
+export function summarizeProgress(message: Pick<ChatMessage, 'progress' | 'usage'>): string {
   const n = message.progress.length
-  const label = n === 0 ? 'sem consultas' : n === 1 ? '1 consulta' : `${n} consultas`
   const ms = message.usage && typeof message.usage.duration_ms === 'number' ? (message.usage.duration_ms as number) : null
-  const parts = [label]
-  if (ms !== null) parts.push(formatElapsed(ms))
-  if (modelLabel) parts.push(modelLabel)
-  return parts.join(' · ')
+  const parts: string[] = []
+  if (ms !== null) parts.push(`Pensou por ${formatElapsed(ms)}`)
+  if (n > 0) parts.push(n === 1 ? '1 consulta' : `${n} consultas`)
+  return parts.length ? parts.join(' · ') : 'sem consultas'
+}
+
+/** Custo estimado da resposta (`usage.cost_usd`), como "US$ 0,0035". */
+export function formatCostUsd(message: Pick<ChatMessage, 'usage'>): string | null {
+  const v = message.usage?.cost_usd
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null
+  return `US$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
 }
 
 /** Id do modelo que respondeu (gravado em `usage.model`), ou null. */

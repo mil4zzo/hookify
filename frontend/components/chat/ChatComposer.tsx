@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IconArrowUp } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
@@ -23,18 +23,26 @@ interface ChatComposerProps {
 }
 
 const MAX_CHARS = 4000;
+/** Teto da caixa de texto, em pixels — ~8 linhas. Daí em diante, rolagem interna. */
+const MAX_H = 200;
 
 /**
  * Campo de pergunta: UMA caixa, na mesma coluna de leitura das mensagens, com o seletor
  * de modelo e o enviar POR DENTRO — o formato que o usuário já conhece de outros chats.
  *
- * Duas decisões de superfície que fogem do óbvio, e por quê:
+ * Três decisões de superfície que fogem do óbvio, e por quê:
  * - Sem barra própria. O composer fica no nível da região de leitura (0), sem borda de
  *   topo e sem fundo de barra: quem desenha o limite é a própria caixa do campo. Uma
  *   faixa de largura total empurrava o chat para dentro de um rodapé.
+ * - A caixa é o nível 2 com borda no nível 3, que é o que o padrão manda para campo. No
+ *   nível 3 (o `bg-input` das primitivas) ela era o objeto mais claro da tela, brigando
+ *   com a leitura das respostas.
  * - O seletor é chapado (sem borda, sem degradê). Ele é um gatilho DENTRO de um campo, e
  *   o contorno padrão faria moldura dentro de moldura — o que o padrão visual desaconselha
  *   para item que já vive dentro de um controle.
+ *
+ * A altura acompanha o texto até um teto (`MAX_H`), e só aí aparece rolagem: linha
+ * quebrada por largura também conta, então contar quebras de linha não serve.
  */
 export function ChatComposer({ disabled, disabledReason, sending, onSend, prefill, onPrefillConsumed, models = [], model, onModelChange }: ChatComposerProps) {
   const [text, setText] = useState("");
@@ -62,17 +70,26 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
     }
   };
 
-  const rows = Math.min(6, Math.max(1, text.split("\n").length));
+  // Cresce com o conteudo ate o teto. `height: auto` antes de medir e o que permite
+  // ENCOLHER quando o texto diminui (senao o scrollHeight ja vem inflado pela altura atual).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const full = el.scrollHeight;
+    el.style.height = `${Math.min(full, MAX_H)}px`;
+    el.style.overflowY = full > MAX_H ? "auto" : "hidden";
+  }, [text]);
 
   return (
     <div className="bg-background px-3 pb-3">
-      <div className="mx-auto w-full max-w-3xl rounded-md border border-surface-3 bg-input focus-within:border-primary">
+      <div className="mx-auto w-full max-w-3xl rounded-md border border-surface-3 bg-surface-2 focus-within:border-primary">
         <Textarea
           ref={ref}
           value={text}
           onChange={(e) => setText(e.target.value.slice(0, MAX_CHARS))}
           onKeyDown={onKeyDown}
-          rows={rows}
+          rows={1}
           disabled={disabled || sending}
           placeholder={disabled ? disabledReason ?? "Indisponível" : sending ? "Aguardando a resposta…" : "Pergunte sobre os packs selecionados…"}
           aria-label="Pergunta para o analista"
@@ -83,7 +100,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
             <Select value={model} onValueChange={onModelChange} disabled={sending}>
               <SelectTrigger
                 size="xs"
-                className="mr-auto w-auto gap-1 border-0 bg-transparent text-muted-foreground hover:border-0 hover:text-foreground"
+                className="w-auto gap-1 border-0 bg-transparent bg-none text-muted-foreground hover:border-0 hover:bg-accent hover:text-foreground"
                 aria-label="Modelo do analista"
               >
                 <SelectValue />

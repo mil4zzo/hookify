@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { IconAlertTriangle, IconCheck, IconChevronDown, IconChevronRight, IconLoader2 } from "@tabler/icons-react";
 
 import type { ChatMessage } from "@/lib/api/schemas";
-import { formatElapsed, formatQueryMs, formatRows, messageModelId, summarizeProgress } from "@/lib/chat/format";
+import { formatCostUsd, formatElapsed, formatQueryMs, formatRows, messageModelId, summarizeProgress } from "@/lib/chat/format";
 import { cn } from "@/lib/utils/cn";
 
 function parseTs(v: string | null | undefined): number | null {
@@ -44,8 +44,10 @@ function ProgressLine({ entry }: { entry: ChatMessage["progress"][number] }) {
 /**
  * Enquanto responde: "Lendo sua pergunta…" antes do primeiro passo, lista que
  * cresce e contador de tempo. Ao terminar: colapsa em "3 consultas · 42 s";
- * expandido mostra cada passo e o SQL atrás de "ver consulta" (design 6.6). Com mais de
- * um modelo no seletor, o resumo também diz qual respondeu — é o que permite comparar.
+ * expandido mostra cada passo, o SQL e — no rodapé — qual modelo respondeu e quanto
+ * custou. Fechado, a linha só diz tempo e número de consultas: é o que os chats mostram,
+ * e é a informação que serve de relance. Modelo importa quando se está comparando, e aí
+ * o detalhe está a um clique.
  */
 export function ChatProgress({ message, modelLabelOf }: { message: ChatMessage; modelLabelOf?: (id: string | null) => string | null }) {
   const running = message.status === "pending";
@@ -76,9 +78,9 @@ export function ChatProgress({ message, modelLabelOf }: { message: ChatMessage; 
 
   return (
     <div className="space-y-1">
-      <button type="button" onClick={() => setExpanded((v) => !v)} className="focus-inset flex h-auto items-center gap-1 rounded-sm text-2xs uppercase tracking-wide text-muted-foreground hover:text-foreground" aria-expanded={expanded}>
-        {expanded ? <IconChevronDown className="h-3 w-3" /> : <IconChevronRight className="h-3 w-3" />}
-        {summarizeProgress(message, modelLabelOf?.(messageModelId(message)))}
+      <button type="button" onClick={() => setExpanded((v) => !v)} className="focus-inset flex h-auto items-center gap-1 rounded-sm text-xs text-muted-foreground hover:text-foreground" aria-expanded={expanded}>
+        {summarizeProgress(message)}
+        {expanded ? <IconChevronDown className="h-3.5 w-3.5" /> : <IconChevronRight className="h-3.5 w-3.5" />}
       </button>
       {expanded && (
         <div className="space-y-2 rounded-md border border-border bg-background p-2">
@@ -87,6 +89,11 @@ export function ChatProgress({ message, modelLabelOf }: { message: ChatMessage; 
               <ProgressLine key={p.step} entry={p} />
             ))}
           </ul>
+          {(modelLabelOf?.(messageModelId(message)) || formatCostUsd(message)) && (
+            <p className="text-2xs text-muted-foreground">
+              {[modelLabelOf?.(messageModelId(message)), formatCostUsd(message)].filter(Boolean).join(" · ")}
+            </p>
+          )}
           {queries.length > 0 && (
             <details className="text-xs">
               <summary className="focus-inset cursor-pointer rounded-sm text-muted-foreground hover:text-foreground">ver consultas ({queries.length})</summary>

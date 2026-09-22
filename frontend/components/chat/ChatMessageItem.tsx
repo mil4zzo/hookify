@@ -71,11 +71,11 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
         </InlineNotice>
       )}
       {!pending && message.content && (
-        <div>
+        <div className="space-y-2">
+          {/* Acima da resposta, como nos chats que o usuario ja usa: primeiro o "pensou
+              por", depois o texto. Embaixo, virava rodape que ninguem lia. */}
+          <ChatProgress message={message} modelLabelOf={modelLabelOf} />
           <ChatMarkdown content={message.content} />
-          <div className="mt-2">
-            <ChatProgress message={message} modelLabelOf={modelLabelOf} />
-          </div>
         </div>
       )}
       {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} modelLabelOf={modelLabelOf} />}
