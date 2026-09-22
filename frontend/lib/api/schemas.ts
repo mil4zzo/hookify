@@ -1441,6 +1441,9 @@ export const ChatStatusResponseSchema = z.object({
       busy_until: z.string().nullable(),
     })
     .nullable(),
+  /** Teto de packs por conversa (MAX_PACKS_PER_CONVERSATION no backend). Fallback 5
+   * cobre uma resposta antiga em cache do TanStack Query, de antes deste campo existir. */
+  max_packs: z.number().optional().default(5),
 })
 export type ChatStatusResponse = z.infer<typeof ChatStatusResponseSchema>
 
@@ -1477,6 +1480,7 @@ export const ChatErrorDetailSchema = z.object({
     'chat_message_not_found',
     'chat_bad_period',
     'chat_no_packs',
+    'chat_too_many_packs',
   ]),
   detail: z.string(),
   message_id: z.string().nullable().optional(),
@@ -1487,5 +1491,6 @@ export const ChatErrorDetailSchema = z.object({
   resets_at: z.string().optional(),
   missing_pack_ids: z.array(z.string()).optional(),
   pairs: z.array(z.array(z.string())).optional(),
+  max_packs: z.number().optional(),
 })
 export type ChatErrorDetail = z.infer<typeof ChatErrorDetailSchema>

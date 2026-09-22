@@ -53,6 +53,7 @@ export function ChatDrawer() {
   const enabled = status.data ? status.data.enabled : true;
   const quota = status.data?.quota ?? null;
   const busy = status.data?.busy ?? null;
+  const maxPacks = status.data?.max_packs ?? 5;
 
   const conversation: ChatConversation | null = messages.data?.conversation ?? null;
   const pending = pendingMessageOf(messages.data);
@@ -107,7 +108,7 @@ export function ChatDrawer() {
   const [prefill, setPrefill] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const canSend = enabled && livePackIds.length > 0 && (conversation ? conversation.status === "active" : true) && !pending && !busy && (!quota || quota.used < quota.quota);
+  const canSend = enabled && livePackIds.length > 0 && livePackIds.length <= maxPacks && (conversation ? conversation.status === "active" : true) && !pending && !busy && (!quota || quota.used < quota.quota);
 
   const disabledReason = !enabled
     ? "O analista está em manutenção."
@@ -119,7 +120,9 @@ export function ChatDrawer() {
           ? "Ainda estou respondendo outra pergunta sua."
           : livePackIds.length === 0 && !conversation
             ? "Selecione ao menos um pack no topo."
-            : undefined;
+            : livePackIds.length > maxPacks && !conversation
+              ? `Selecione no máximo ${maxPacks} packs para conversar (${livePackIds.length} selecionados no topo).`
+              : undefined;
 
   const onSend = useCallback(
     (text: string) => {
@@ -221,7 +224,7 @@ export function ChatDrawer() {
         ))}
         {lastError && (
           <InlineNotice
-            tone={lastError.code === "chat_quota" ? "warning" : "destructive"}
+            tone={lastError.code === "chat_quota" || lastError.code === "chat_too_many_packs" ? "warning" : "destructive"}
             action={
               lastError.code === "chat_busy" && lastError.conversation_id ? (
                 <div className="flex gap-3">

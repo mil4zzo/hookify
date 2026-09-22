@@ -73,7 +73,13 @@ ENABLED = [Depends(require_chat_enabled)]
 # Modelos
 # ---------------------------------------------------------------------------
 class ConversationCreate(BaseModel):
-    pack_ids: List[str] = Field(min_length=1, max_length=MAX_PACKS_PER_CONVERSATION)
+    # Teto TECNICO aqui (payload absurdo); o teto de PRODUTO (MAX_PACKS_PER_CONVERSATION)
+    # e checado dentro de create_conversation, com mensagem legivel — o max_length do
+    # Pydantic rejeita ANTES da funcao rodar, com o corpo generico do FastAPI
+    # ({"detail": [{"type": "too_long", ...}]}), que o parseChatError do frontend nao
+    # reconhece (so entende {"code", "detail"}) e cai no "Nao consegui enviar agora"
+    # sem dizer o motivo. Visto em 22/09 com 42 packs selecionados no topbar.
+    pack_ids: List[str] = Field(min_length=1, max_length=200)
     action_type: Optional[str] = Field(default=None, max_length=200)
     focus_date_start: date
     focus_date_stop: date
@@ -197,12 +203,13 @@ def _busy_payload(store: ChatStore, lease: Optional[dict]) -> Optional[dict]:
 def chat_status(user: Dict[str, Any] = Depends(get_current_user)):
     """Kill switch, cota do dia e se ha mensagem em execucao — para o drawer abrir sabendo."""
     if not config.CHAT_ENABLED:
-        return {"enabled": False, "quota": None, "busy": None}
+        return {"enabled": False, "quota": None, "busy": None, "max_packs": MAX_PACKS_PER_CONVERSATION}
     store = get_store()
     return {
         "enabled": True,
         "quota": brakes.quota_status(store, user["user_id"]),
         "busy": _busy_payload(store, store.get_lease(user["user_id"])),
+        "max_packs": MAX_PACKS_PER_CONVERSATION,
     }
 
 
@@ -224,6 +231,10 @@ def create_conversation(body: ConversationCreate, user: Dict[str, Any] = Depends
             ids.append(s)
     if not ids:
         raise _error(422, "chat_no_packs", "Selecione ao menos um pack.")
+    if len(ids) > MAX_PACKS_PER_CONVERSATION:
+        raise _error(422, "chat_too_many_packs",
+                     f"Selecione no maximo {MAX_PACKS_PER_CONVERSATION} packs para conversar.",
+                     max_packs=MAX_PACKS_PER_CONVERSATION)
     sb = get_supabase_service()
     user_id = user["user_id"]
     # packs sobrepostos: o Manager recusa selecionar; aqui tambem (146)

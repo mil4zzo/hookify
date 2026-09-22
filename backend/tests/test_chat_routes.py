@@ -89,7 +89,9 @@ def _conv(env) -> str:
 class TestKillSwitch(unittest.TestCase):
     def test_disabled_503_everywhere_and_status_says_so(self):
         with _Env() as env, mock.patch.object(config, "CHAT_ENABLED", False):
-            self.assertEqual(env.client.get("/chat/status").json(), {"enabled": False, "quota": None, "busy": None})
+            self.assertEqual(env.client.get("/chat/status").json(),
+                              {"enabled": False, "quota": None, "busy": None,
+                               "max_packs": chat_routes.MAX_PACKS_PER_CONVERSATION})
             for method, path in (("get", "/chat/conversations"), ("post", "/chat/conversations"),
                                  ("post", "/chat/conversations/c1/messages")):
                 body = CREATE if path == "/chat/conversations" else {"text": "oi"}
@@ -130,6 +132,13 @@ class TestConversations(unittest.TestCase):
             self.assertEqual(r.status_code, 422)
             self.assertEqual(r.json()["detail"]["code"], "chat_bad_period")
             self.assertEqual(env.client.post("/chat/conversations", json={**CREATE, "pack_ids": []}).status_code, 422)
+            # Mensagem LEGIVEL (nao o erro generico do Pydantic) quando passa do teto —
+            # 42 packs no topbar derrubou isso em 22/09 com "Nao consegui enviar agora".
+            many = [f"p{i}" for i in range(chat_routes.MAX_PACKS_PER_CONVERSATION + 1)]
+            r = env.client.post("/chat/conversations", json={**CREATE, "pack_ids": many})
+            self.assertEqual(r.status_code, 422)
+            self.assertEqual(r.json()["detail"]["code"], "chat_too_many_packs")
+            self.assertEqual(r.json()["detail"]["max_packs"], chat_routes.MAX_PACKS_PER_CONVERSATION)
             self.assertEqual([c for c in env.store.calls if c[0] == "insert_conversation"], [])
 
     def test_other_user_cannot_read_or_write(self):
