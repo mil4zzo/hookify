@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconArrowsMaximize, IconArrowsMinimize, IconList, IconX } from "@tabler/icons-react";
+import { IconInfoCircle, IconList, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { InlineNotice, StatePanel, StateSkeleton } from "@/components/common/States";
 import { useFilters } from "@/lib/hooks/useFilters";
@@ -231,22 +232,6 @@ export function ChatDrawer() {
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
         {enabled && conversationId && messages.isError && <StatePanel kind="error" message="Não consegui carregar esta conversa." action={<Button type="button" variant="outline" size="sm" onClick={() => messages.refetch()}>Tentar de novo</Button>} />}
-        {enabled && !conversationId && !optimistic && (
-          <div className="space-y-3 pt-2">
-            <p className="text-sm text-foreground">Pergunte sobre os dados dos packs selecionados no topo.</p>
-            <ul className="space-y-1.5 text-xs text-muted-foreground">
-              <li>
-                <span className="text-foreground">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
-              </li>
-              <li>
-                <span className="text-foreground">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
-              </li>
-              <li>
-                <span className="text-foreground">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
-              </li>
-            </ul>
-          </div>
-        )}
         {enabled && conversation && conversation.status !== "active" && (
           <InlineNotice tone="warning" action={<Button type="button" variant="outline" size="sm" onClick={() => selectConversation(null)}>Nova conversa</Button>}>
             Um pack desta conversa não está mais acessível para você. O histórico continua legível.
@@ -318,13 +303,36 @@ export function ChatDrawer() {
         </SheetDescription>
       </div>
       <div className="flex flex-shrink-0 items-center gap-3">
+        {/* O que o analista enxerga/não faz mora AQUI, não no corpo: era texto fixo que
+            parecia mensagem da conversa e que quem usa todo dia relê à toa. */}
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" aria-label="O que o analista faz">
+              <IconInfoCircle className="h-4 w-4" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-80 space-y-2 text-xs">
+            <p className="text-foreground">Pergunte sobre os dados dos packs selecionados no topo.</p>
+            <ul className="space-y-1.5 text-muted-foreground">
+              <li>
+                <span className="text-foreground">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
+              </li>
+              <li>
+                <span className="text-foreground">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
+              </li>
+              <li>
+                <span className="text-foreground">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
+              </li>
+            </ul>
+          </PopoverContent>
+        </Popover>
         {!fullscreen && (
           <Button type="button" variant="ghost" size="icon" className={cn(view === "list" && "state-pressed text-white hover:bg-primary hover:text-white")} onClick={view === "list" ? () => selectConversation(conversationId) : showList} aria-label={view === "list" ? "Voltar à conversa" : "Conversas"} aria-pressed={view === "list"}>
             <IconList className="h-4 w-4" />
           </Button>
         )}
         <Button type="button" variant="ghost" size="icon" onClick={toggleFullscreen} aria-label={fullscreen ? "Reduzir" : "Expandir"}>
-          {fullscreen ? <IconArrowsMinimize className="h-4 w-4" /> : <IconArrowsMaximize className="h-4 w-4" />}
+          {fullscreen ? <IconMinimize className="h-4 w-4" /> : <IconMaximize className="h-4 w-4" />}
         </Button>
         <Button type="button" variant="ghost" size="icon" onClick={() => setOpen(false)} aria-label="Fechar">
           <IconX className="h-4 w-4" />
