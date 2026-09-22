@@ -24,7 +24,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-surface-2 px-3 py-2 text-sm text-foreground">{message.content}</div>
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-card px-3 py-2 text-sm text-foreground">{message.content}</div>
       </div>
     );
   }

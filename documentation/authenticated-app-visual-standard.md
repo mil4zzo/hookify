@@ -467,6 +467,11 @@ inversa, e as duas vivem em `globals.css`:
   `destructive-600` (4,63:1); o azul primario, a referencia, tem 4,97:1. Os tokens
   `--success`/`--destructive` continuam claros porque o papel deles e texto, selo,
   sparkline e indicador, onde o brilho e o que da leitura.
+- **Gatilho DENTRO de um campo**: `<SelectTrigger variant="ghost">` — sem borda, sem
+  fundo e sem degradê, só texto e seta, com `hover:bg-accent`. É o caso do seletor de
+  modelo dentro da caixa de pergunta do chat: o contorno do gatilho padrão faria moldura
+  dentro de moldura. Não tente apagar o degradê por `className` — `control-lit` é CSS
+  fora das utilidades do Tailwind e vence o call site; a variante existe por isso.
 - `state-pressed` — **acionado**: a mesma cor com a luz invertida (a do topo vira
   sombra interna curta). Vale para aba ativa, item de menu da pagina atual, dia
   escolhido no calendario e opcao selecionada. **Nunca para hover**, que e

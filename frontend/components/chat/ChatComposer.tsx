@@ -34,12 +34,13 @@ const MAX_H = 200;
  * - Sem barra própria. O composer fica no nível da região de leitura (0), sem borda de
  *   topo e sem fundo de barra: quem desenha o limite é a própria caixa do campo. Uma
  *   faixa de largura total empurrava o chat para dentro de um rodapé.
- * - A caixa é o nível 2 com borda no nível 3, que é o que o padrão manda para campo. No
- *   nível 3 (o `bg-input` das primitivas) ela era o objeto mais claro da tela, brigando
- *   com a leitura das respostas.
- * - O seletor é chapado (sem borda, sem degradê). Ele é um gatilho DENTRO de um campo, e
- *   o contorno padrão faria moldura dentro de moldura — o que o padrão visual desaconselha
- *   para item que já vive dentro de um controle.
+ * - A caixa é o nível 1 com borda no nível 2 — um degrau acima da região de leitura, que
+ *   aqui está no nível 0. O `bg-input` das primitivas (nível 3) supõe campo DENTRO de um
+ *   cartão; solto sobre a página ele virava o objeto mais claro da tela.
+ * - O seletor usa a variante `ghost` do próprio primitivo (sem borda, fundo ou degradê).
+ *   Ele é um gatilho DENTRO de um campo, e o contorno padrão faria moldura dentro de
+ *   moldura. Tentar apagar o degradê por className não funciona: `control-lit` é CSS
+ *   fora das utilidades e vence o call site.
  *
  * A altura acompanha o texto até um teto (`MAX_H`), e só aí aparece rolagem: linha
  * quebrada por largura também conta, então contar quebras de linha não serve.
@@ -83,7 +84,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
 
   return (
     <div className="bg-background px-3 pb-3">
-      <div className="mx-auto w-full max-w-3xl rounded-md border border-surface-3 bg-surface-2 focus-within:border-primary">
+      <div className="mx-auto w-full max-w-3xl rounded-md border border-surface-2 bg-card focus-within:border-primary">
         <Textarea
           ref={ref}
           value={text}
@@ -98,11 +99,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
         <div className="flex items-center justify-end gap-3 px-2 pb-2">
           {models.length > 1 && model && onModelChange && (
             <Select value={model} onValueChange={onModelChange} disabled={sending}>
-              <SelectTrigger
-                size="xs"
-                className="w-auto gap-1 border-0 bg-transparent bg-none text-muted-foreground hover:border-0 hover:bg-accent hover:text-foreground"
-                aria-label="Modelo do analista"
-              >
+              <SelectTrigger variant="ghost" size="xs" className="w-auto gap-1" aria-label="Modelo do analista">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

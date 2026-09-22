@@ -14,9 +14,19 @@ const SelectGroup = SelectPrimitive.Group;
 const SelectValue = SelectPrimitive.Value;
 
 const selectTriggerVariants = cva(
-  "control-lit flex w-full items-center justify-between rounded-md border border-surface-3 bg-input px-3 text-sm placeholder:text-muted-foreground hover:border-border focus:outline-none focus:border-primary data-[state=open]:border-primary disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
+  "flex w-full items-center justify-between rounded-md px-3 text-sm placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
   {
     variants: {
+      variant: {
+        // GATILHO padrão: borda do campo + a luz do degradê, sem sombra.
+        default: "control-lit border border-surface-3 bg-input hover:border-border focus:border-primary data-[state=open]:border-primary",
+        // SEM chrome: nem borda, nem fundo, nem degradê — só o texto e a seta, com
+        // realce no hover. Para seletor que vive DENTRO de outro controle (o de modelo,
+        // dentro do campo de pergunta do chat), onde a borda faria moldura dentro de
+        // moldura. `control-lit` não pode entrar aqui: ele é CSS fora das utilidades do
+        // Tailwind e ganharia de qualquer `bg-none` passado no call site.
+        ghost: "border border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground focus:border-primary data-[state=open]:text-foreground",
+      },
       size: {
         default: "h-control-default py-2",
         sm: "h-control-default py-1",
@@ -26,13 +36,14 @@ const selectTriggerVariants = cva(
       },
     },
     defaultVariants: {
+      variant: "default",
       size: "default",
     },
   }
 );
 
-const SelectTrigger = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Trigger>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & VariantProps<typeof selectTriggerVariants>>(({ className, children, size, ...props }, ref) => (
-  <SelectPrimitive.Trigger ref={ref} className={cn(selectTriggerVariants({ size }), className)} {...props}>
+const SelectTrigger = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Trigger>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & VariantProps<typeof selectTriggerVariants>>(({ className, children, size, variant, ...props }, ref) => (
+  <SelectPrimitive.Trigger ref={ref} className={cn(selectTriggerVariants({ variant, size }), className)} {...props}>
     {children}
     <SelectPrimitive.Icon asChild>
       <IconChevronDown className="h-4 w-4 opacity-50" />
