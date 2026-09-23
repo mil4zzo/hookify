@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconChevronRight, IconDots, IconFolder, IconFolderOpenFilled, IconLayoutGrid } from "@tabler/icons-react";
 import { SearchInputWithClear } from "@/components/common/SearchInputWithClear";
+import { ScrollRegion } from "@/components/common/ScrollRegion";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils/cn";
 import type { AdsPack, PackFolder } from "@/lib/types";
@@ -102,7 +103,7 @@ export function PackFolderTree({
   hasSelection,
   className,
 }: PackFolderTreeProps) {
-  const navRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);   // <ScrollRegion> é um div; o auto-scroll de arrasto aceita HTMLElement
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dropTarget, setDropTarget] = useState<string | "loose" | null>(null);
   // Arrasto de PASTA. A ref responde na hora (dragover chega antes do próximo
@@ -231,7 +232,16 @@ export function PackFolderTree({
         )}
       </div>
 
-      <nav ref={navRef} className="scroll-faded -mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 lg:pb-8" aria-label="Pastas e packs">
+      {/* Antes, uma classe solta apagava SEMPRE o rodapé (mesmo com a lista curta) e
+          escondia a barra de brinde. Agora o véu aparece só na borda que corta
+          conteúdo, e esconder a barra é escolha declarada. */}
+      <ScrollRegion
+        ref={navRef}
+        scrollbar="hidden"
+        className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overscroll-contain px-1 lg:pb-8"
+        role="navigation"
+        aria-label="Pastas e packs"
+      >
         {/* "Todos os packs": uma VISTA, não uma pasta — ícone de grade, sem caret
             (abrir listaria a Biblioteca inteira, o que a árvore fechada evita) e não
             recebe pack arrastado. */}
@@ -322,7 +332,7 @@ export function PackFolderTree({
         {isSearching && buckets.length === 0 && loosePacks.length === 0 && (
           <span className="px-2 py-3 text-xs text-muted-foreground">Nada encontrado.</span>
         )}
-      </nav>
+      </ScrollRegion>
     </div>
   );
 }

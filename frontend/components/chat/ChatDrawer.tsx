@@ -13,6 +13,8 @@ import { useChatDrawerStore } from "@/lib/store/chatDrawer";
 import { chatKeys, pendingMessageOf, useCancelChatMessage, useChangeChatEvent, useChatConversations, useChatMessages, useChatStatus, useSendChatMessage } from "@/lib/hooks/useChat";
 import { formatPeriodShort, formatSetupSummary, parseChatError, samePackSet } from "@/lib/chat/format";
 import type { ChatConversation, ChatErrorDetail, ChatMessage } from "@/lib/api/schemas";
+import { ScrollRegion } from "@/components/common/ScrollRegion";
+import type { ScrollEdges } from "@/lib/hooks/useScrollEdges";
 import { cn } from "@/lib/utils/cn";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChatComposer } from "./ChatComposer";
@@ -224,16 +226,11 @@ export function ChatDrawer() {
   // ── Rolagem: sombras de corte e "ir para o fim" ───────────────────────────
   // `noFim` decide as duas coisas: se a resposta nova puxa a tela (quem subiu para
   // reler nao quer ser arrastado a cada passo do progresso) e se o botao aparece.
-  const [noTopo, setNoTopo] = useState(true);
   const [noFim, setNoFim] = useState(true);
   const noFimRef = useRef(true);
-  const medirRolagem = useCallback(() => {
-    const el = listRef.current;
-    if (!el) return;
-    const fim = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;   // folga de 1 linha
-    noFimRef.current = fim;
-    setNoFim(fim);
-    setNoTopo(el.scrollTop <= 8);
+  const marcarBordas = useCallback((e: ScrollEdges) => {
+    noFimRef.current = e.atEnd;
+    setNoFim(e.atEnd);
   }, []);
   const irParaOFim = useCallback((comportamento: ScrollBehavior = "smooth") => {
     const el = listRef.current;
@@ -243,10 +240,9 @@ export function ChatDrawer() {
   const msgCount = messages.data?.messages.length ?? 0;
   const progressCount = pending?.progress.length ?? 0;
   useEffect(() => {
+    // o <ScrollRegion> remede sozinho (observa o conteúdo); aqui só decidimos se puxa
     if (noFimRef.current) irParaOFim("auto");
-    // o conteudo mudou de altura: as sombras precisam ser remedidas mesmo sem rolagem
-    requestAnimationFrame(medirRolagem);
-  }, [msgCount, progressCount, conversationId, view, optimistic, irParaOFim, medirRolagem]);
+  }, [msgCount, progressCount, conversationId, view, optimistic, irParaOFim]);
 
   const busyConversationTitle = busy?.conversation_id ? conversations.data?.conversations.find((c) => c.id === busy.conversation_id)?.title ?? "outra conversa" : null;
 
@@ -254,11 +250,10 @@ export function ChatDrawer() {
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
      <div className="relative min-h-0 flex-1">
-      {/* `scrollbar-gutter: stable both-edges`: sem isto a barra de rolagem come ~15 px
-          SO da direita, e a coluna centralizada daqui fica meia barra a esquerda da
-          coluna do campo, que nao rola. Reservando a calha dos dois lados, os dois
-          centros voltam a coincidir. */}
-      <div ref={listRef} onScroll={medirRolagem} className="h-full overflow-y-auto bg-background p-3 [scrollbar-gutter:stable_both-edges]">
+      {/* `scrollbar="gutter"`: a barra some ~15 px SO da direita, e sem reservar a calha
+          dos dois lados a coluna centralizada daqui fica meia barra a esquerda da coluna
+          do campo, que nao rola. O veu de corte vem do mesmo primitivo. */}
+      <ScrollRegion ref={listRef} scrollbar="gutter" onEdgesChange={marcarBordas} className="h-full bg-background p-3">
         <div className="mx-auto w-full max-w-3xl space-y-3">
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
@@ -320,26 +315,8 @@ export function ChatDrawer() {
           </p>
         )}
         </div>
-      </div>
+      </ScrollRegion>
 
-      {/* Sombras de corte: dizem que ha conteudo alem da borda, e so aparecem quando
-          ha. `from-background` e a cor da propria regiao — degrade de superficie sai
-          do token, nunca de um passo da escala alpha. `pointer-events-none` para nao
-          roubar o clique do que esta por baixo. */}
-      <div
-        aria-hidden
-        className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-background to-transparent transition-opacity",
-          noTopo && "opacity-0"
-        )}
-      />
-      <div
-        aria-hidden
-        className={cn(
-          "pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-background to-transparent transition-opacity",
-          noFim && "opacity-0"
-        )}
-      />
       {!noFim && (
         <Button
           type="button"

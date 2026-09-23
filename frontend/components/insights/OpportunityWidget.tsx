@@ -1,3 +1,4 @@
+import { ScrollRegion } from "@/components/common/ScrollRegion";
 import { StatePanel } from "@/components/common/States";
 import { OpportunityRow } from "@/lib/utils/opportunity";
 import { RankingsResponse } from "@/lib/api/schemas";
@@ -8,7 +9,7 @@ import { AdStatusIcon } from "@/components/common/AdStatusIcon";
 import type { CSSProperties } from "react";
 import { getTopBadgeVariantFromRank, getTopBadgeRowStyles, getTopBadgeEmoji } from "@/lib/utils/topBadgeStyles";
 import { MetricRanks, createEmptyMetricRanks } from "@/lib/utils/metricRankings";
-import { useRef, useState, useEffect, useCallback } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { InsightsModal } from "./InsightsModal";
 import { GemsTopItem } from "@/lib/utils/gemsTopMetrics";
@@ -127,65 +128,11 @@ export function OpportunityWidget({ rows, averages, actionType, onAdClick, globa
   // Usar rankings globais se fornecidos, senão criar rankings vazios (sem medalhas)
   const metricRanks: MetricRanks = globalMetricRanks || createEmptyMetricRanks();
 
-  // Função para verificar se pode rolar
-  const checkScrollability = useCallback(() => {
-    if (!scrollContainerRef.current) return;
-    const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
-    setCanScrollLeft(scrollLeft > 0);
-    setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 1);
-  }, []);
-
-  // Verificar scrollabilidade ao montar e quando o tamanho mudar
-  useEffect(() => {
-    // Aguardar um frame para garantir que o DOM foi renderizado
-    const timeoutId = setTimeout(() => {
-      checkScrollability();
-    }, 0);
-
-    const container = scrollContainerRef.current;
-    if (!container) {
-      clearTimeout(timeoutId);
-      return;
-    }
-
-    const handleScroll = () => checkScrollability();
-    const resizeObserver = new ResizeObserver(() => {
-      // Aguardar um frame após resize para garantir que o layout foi atualizado
-      setTimeout(() => checkScrollability(), 0);
-    });
-
-    container.addEventListener("scroll", handleScroll);
-    resizeObserver.observe(container);
-
-    return () => {
-      clearTimeout(timeoutId);
-      container.removeEventListener("scroll", handleScroll);
-      resizeObserver.disconnect();
-    };
-  }, [rows.length, checkScrollability]);
-
-  // Função para rolar para a esquerda
-  const scrollLeft = () => {
-    if (!scrollContainerRef.current) return;
-    const cardWidth = 280 + 16; // width do card + gap
-    scrollContainerRef.current.scrollBy({
-      left: -cardWidth * 2, // Rola 2 cards por vez
-      behavior: "smooth",
-    });
-    // Atualizar estado após um pequeno delay para permitir que o scroll aconteça
-    setTimeout(() => checkScrollability(), 100);
-  };
-
-  // Função para rolar para a direita
-  const scrollRight = () => {
-    if (!scrollContainerRef.current) return;
-    const cardWidth = 280 + 16; // width do card + gap
-    scrollContainerRef.current.scrollBy({
-      left: cardWidth * 2, // Rola 2 cards por vez
-      behavior: "smooth",
-    });
-    // Atualizar estado após um pequeno delay para permitir que o scroll aconteça
-    setTimeout(() => checkScrollability(), 100);
+  // Medir a rolagem e desenhar o véu é do <ScrollRegion> (convenção do app); aqui só
+  // fica o estado que os botões de navegar precisam.
+  const rolar = (sentido: -1 | 1) => {
+    const cardWidth = 280 + 16;   // largura do card + gap
+    scrollContainerRef.current?.scrollBy({ left: sentido * cardWidth * 2, behavior: "smooth" });
   };
 
   if (rows.length === 0) {
@@ -202,30 +149,33 @@ export function OpportunityWidget({ rows, averages, actionType, onAdClick, globa
 
   return (
     <div className="relative">
-      {/* Gradiente lateral esquerdo */}
-      {canScrollLeft && <div className="absolute left-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-r from-background via-background-80 to-transparent" />}
-
       {/* Botão anterior */}
       {canScrollLeft && (
-        <Button variant="outline" size="icon" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 rounded-full shadow-elevation-overlay bg-background-80 backdrop-blur-sm hover:bg-background" onClick={scrollLeft} aria-label="Anterior">
+        <Button variant="outline" size="icon" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 rounded-full shadow-elevation-overlay bg-background-80 backdrop-blur-sm hover:bg-background" onClick={() => rolar(-1)} aria-label="Anterior">
           <IconChevronLeft className="h-5 w-5" />
         </Button>
       )}
 
-      {/* Container de scroll */}
-      <div ref={scrollContainerRef} className="flex gap-4 overflow-x-auto scroll-smooth [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+      <ScrollRegion
+        ref={scrollContainerRef}
+        axis="x"
+        fade="lg"
+        scrollbar="hidden"
+        className="flex gap-4 scroll-smooth"
+        onEdgesChange={({ atStart, atEnd, scrollable }) => {
+          setCanScrollLeft(scrollable && !atStart);
+          setCanScrollRight(scrollable && !atEnd);
+        }}
+      >
         {rows.map((r, idx) => {
           // Componente interno para cada card com seu próprio estado
           return <OpportunityCard key={`${r.ad_id || r.ad_name || idx}`} row={r} idx={idx} formatCurrency={formatCurrency} avgHook={avgHook} avgHoldRate={avgHoldRate} avgWebsiteCtr={avgWebsiteCtr} avgConnectRate={avgConnectRate} avgPageConv={avgPageConv} avgCpr={avgCpr} metricRanks={metricRanks} onAdClick={onAdClick} onInsightsClick={() => setSelectedCardForInsights(r)} />;
         })}
-      </div>
-
-      {/* Gradiente lateral direito */}
-      {canScrollRight && <div className="absolute right-0 top-0 bottom-0 w-20 z-[5] pointer-events-none bg-gradient-to-l from-background via-background-80 to-transparent" />}
+      </ScrollRegion>
 
       {/* Botão próximo */}
       {canScrollRight && (
-        <Button variant="outline" size="icon" className="absolute right-0 top-1/2 -translate-y-1/2 z-10 rounded-full shadow-elevation-overlay bg-background-80 backdrop-blur-sm hover:bg-background" onClick={scrollRight} aria-label="Próximo">
+        <Button variant="outline" size="icon" className="absolute right-0 top-1/2 -translate-y-1/2 z-10 rounded-full shadow-elevation-overlay bg-background-80 backdrop-blur-sm hover:bg-background" onClick={() => rolar(1)} aria-label="Próximo">
           <IconChevronRight className="h-5 w-5" />
         </Button>
       )}

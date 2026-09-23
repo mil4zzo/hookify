@@ -220,18 +220,31 @@
    `scrollbar-width` fica sob o mesmo @supports do resto do arquivo: no Chromium,
    declarar a propriedade padrão desliga o estilo `::-webkit-scrollbar` (medido em
    2026-09-18, ver a regra global de scrollbars abaixo). */
-.scroll-faded::-webkit-scrollbar { display: none; }
+/* ROLAGEM — o veu de corte e o esconder da barra, separados de proposito.
+   Quem aplica e o <ScrollRegion>; estas classes nao sao para call site (o checker
+   barra). O veu e MASCARA, nao camada colorida: mascara revela o que esta atras,
+   entao a mesma regiao funciona sobre pagina, cartao ou painel sem ninguem precisar
+   acertar a cor do degrade.
+   Nas linhas de mascara a cor e ESTENCIL DE OPACIDADE, nao cor de tema: so o canal
+   alfa e lido, e o que importa e opaco contra transparente. Um token ali nao pintaria
+   nada e ainda mudaria de significado entre os temas.
+   As distancias vem do React (`--scroll-fade-start` / `--scroll-fade-end`): 0 na borda
+   onde nao ha mais conteudo, o tamanho do veu na borda onde ha. */
+.scrollbar-hidden::-webkit-scrollbar { display: none; }
 @supports not selector(::-webkit-scrollbar) {
-  .scroll-faded { scrollbar-width: none; }
+  .scrollbar-hidden { scrollbar-width: none; }
 }
-/* Nas duas linhas abaixo a cor é ESTÊNCIL DE OPACIDADE, não cor de tema: numa máscara
-   só o canal alfa é lido, e o que importa é opaco contra transparente. Um token ali não
-   pintaria nada e ainda mudaria de significado entre os temas. */
-.scroll-faded {
+.scroll-fade-y {
   /* design-system-exception: raw-color - estêncil de opacidade da máscara, não cor. */
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2rem), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-start, 0px), #000 calc(100% - var(--scroll-fade-end, 0px)), transparent 100%);
   /* design-system-exception: raw-color - estêncil de opacidade da máscara, não cor. */
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 2rem), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-start, 0px), #000 calc(100% - var(--scroll-fade-end, 0px)), transparent 100%);
+}
+.scroll-fade-x {
+  /* design-system-exception: raw-color - estêncil de opacidade da máscara, não cor. */
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-start, 0px), #000 calc(100% - var(--scroll-fade-end, 0px)), transparent 100%);
+  /* design-system-exception: raw-color - estêncil de opacidade da máscara, não cor. */
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-start, 0px), #000 calc(100% - var(--scroll-fade-end, 0px)), transparent 100%);
 }
 
 .primary-gradient {

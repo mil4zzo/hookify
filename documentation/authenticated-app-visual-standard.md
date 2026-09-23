@@ -200,6 +200,46 @@ Regras rapidas:
   para checkbox standalone com foco/teclado, `ui/checkbox`).
 - Busca com lupa e botao de limpar: `SearchInputWithClear`.
 - Chip de filtro com operador/valor embutidos: pecas de `manager/FilterChip`.
+- **Qualquer area que rola: `ScrollRegion`** (ver abaixo).
+
+### Rolagem: `ScrollRegion`
+
+Toda area com rolagem sai de `components/common/ScrollRegion` — 40 arquivos do app
+rolam conteudo, e antes dele o mesmo desenho era refeito a mao em cinco, dois com o
+codigo **identico** (Kanban e Oportunidades), cada um com o seu `ResizeObserver`.
+
+```tsx
+<ScrollRegion scrollbar="gutter" onEdgesChange={({ atEnd }) => setNoFim(atEnd)}>
+  {conteudo}
+</ScrollRegion>
+```
+
+**Duas responsabilidades separadas, porque nao andam juntas:**
+
+| Prop | Papel |
+|---|---|
+| `fade` (`sm` 2rem, `lg` 5rem, `false`) | veu de corte: "tem mais conteudo alem desta borda" |
+| `scrollbar` (`auto`, `gutter`, `hidden`) | a barra: normal, com calha reservada dos dois lados, ou escondida |
+| `axis` (`y`, `x`) | qual eixo rola |
+| `onEdgesChange` | avisa `{atStart, atEnd, scrollable}` — para botao "ir para o fim", setas de navegar |
+
+A classe antiga `.scroll-faded` dava as duas coisas de brinde: apagava SEMPRE o rodape
+(mentindo quando a lista era curta) e escondia a barra sem ninguem pedir.
+
+**O veu e MASCARA, nao camada colorida.** Mascara revela o que esta atras, entao a mesma
+regiao funciona sobre pagina, cartao ou painel — com degrade colorido, cada tela teria de
+acertar a cor da superficie de tras, e errar isso pinta uma faixa cinza sobre o cartao.
+So aparece na borda que de fato corta conteudo: as distancias saem do React em
+`--scroll-fade-start` / `--scroll-fade-end`, e valem 0 na borda onde a rolagem acabou.
+
+**`scrollbar="gutter"`** reserva a calha dos DOIS lados. Sem isso, uma regiao que rola ao
+lado de outra que nao rola fica com o conteudo meia barra (~7 px) fora do eixo — foi o
+que desalinhou as mensagens do chat do campo de pergunta.
+
+Escondendo a barra (`hidden`), o veu passa a ser a unica pista de que ha mais conteudo:
+nunca esconda a barra sem veu. O checker barra veu e esconder-barra feitos a mao
+(`ad-hoc-scroll-fade`); a excecao conhecida e rolagem que so existe a partir de um
+breakpoint, que o primitivo nao cobre.
 
 ## Contrato de controles (sizing)
 

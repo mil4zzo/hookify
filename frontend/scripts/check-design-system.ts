@@ -132,6 +132,12 @@ const REGEX_RULES: RegexRule[] = [
     pattern: /(?<![\w-])border-dashed(?![\w-])/,
   },
   {
+    id: "ad-hoc-scroll-fade",
+    description:
+      "Veu de corte e esconder barra de rolagem sao do <ScrollRegion> (components/common/ScrollRegion). Feito a mao, cada tela inventa o seu: degrade da cor errada sobre cartao, veu fixo que mente quando a lista e curta, e um ResizeObserver duplicado por arquivo.",
+    pattern: /(?<![\w-])(?:scroll-faded|scrollbar-hidden|scroll-fade-[xy])(?![\w-])|\[scrollbar-width:none\]|\[&::-webkit-scrollbar\]:hidden|\[-ms-overflow-style:none\]/,
+  },
+  {
     id: "placeholder-frame-outside-state",
     description:
       "`.frame-placeholder` (tracejado apagado) e exclusivo do estado vazio e so o StatePanel aplica. Fora dele vira um segundo tom de borda sem papel. Use <StatePanel frame=\"dashed\" />.",
@@ -158,6 +164,8 @@ const RULE_ALLOWLIST: RuleAllowlistEntry[] = [
   { pattern: /^app\/design-system\/page\.tsx$/, reason: "design-system catalog demonstrates raw primitives and swatches" },
 
   { pattern: /^components\/ui\//, rules: [DIRECT_PRIMITIVE_RULE, DIRECT_SKELETON_RULE], reason: "low-level shadcn/Radix primitives" },
+  { pattern: /^components\/common\/ScrollRegion\.tsx$/, rules: ["ad-hoc-scroll-fade"], reason: "the scroll region IS the convention it enforces" },
+  { pattern: /^app\/globals\.css$/, rules: ["ad-hoc-scroll-fade"], reason: "the scroll fade classes are DEFINED here" },
   { pattern: /^app\/\(auth\)\//, rules: [CONTROL_HEIGHT_RULE], reason: "auth pages keep bespoke control heights outside the app shell" },
   { pattern: /^components\/waitlist\//, rules: [CONTROL_HEIGHT_RULE], reason: "public waitlist keeps marketing-scale controls" },
   { pattern: /^components\/common\/(?:AppDialog|StandardCard|ToggleSwitch|ConfirmDialog|AutoRefreshConfirmModal|BaseKanbanWidget)\.tsx$/, rules: [DIRECT_PRIMITIVE_RULE], reason: "shared component definitions and legacy wrappers" },

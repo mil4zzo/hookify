@@ -155,6 +155,7 @@ export function ExplorerAdsKanbanList({ ads, selectedGroupKey, onSelectAd, avera
         />
       </div>
 
+      {/* design-system-exception: ad-hoc-scroll-fade - aqui a rolagem só existe a partir de `md`, e o <ScrollRegion> rola sempre; migrar mudaria o comportamento no celular. */}
       <div className="mt-3 min-w-0 md:min-h-0 md:flex-1 md:overflow-y-auto md:overflow-x-hidden [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
         <div className="min-w-0 max-w-full space-y-4">
           {filteredAds.length === 0 ? (
