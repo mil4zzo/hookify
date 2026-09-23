@@ -5420,3 +5420,20 @@ o id dele fica no array. Em 22/09, 3.235 anúncios tinham mais de um id ali e **
 estava em dois packs existentes. Logo `cardinality(pack_ids) > 1` não mede "anúncio em
 vários packs" — cruze com `public.packs` antes de concluir. A leitura ingênua levou a um
 número errado ("4,4% do inventário em mais de um pack") durante a migration 175.
+
+---
+
+## 2026-09-23 — Chat: "ativo" pelo inventário, e diferencial contra a RPC que a tela chama hoje
+
+O critério de validação do chat contava um criativo como "ativo" só pelas variações com entrega
+no período. A tela (RPC v155+) conta também as variações entregáveis sem entrega
+(`ad_pack_inventory`). Num pack do laboratório: 36 criativos ativos no chat, 42 na tela.
+
+O teste diferencial não pegou porque comparava com a `fetch_manager_performance_base_v145`,
+anterior ao inventário — os dois lados ignoravam a mesma coisa e davam "zero divergências".
+Trocado para a v155, apareceram 93 divergências; corrigido, zero.
+
+**Regras:** (1) todo consumidor novo que conte anúncios/ativos num período usa "entregou no
+período OU o intervalo do inventário cruza o período" (no chat: `chat.ads.ativo_de/ativo_ate`,
+migration 176); (2) diferencial é contra a versão que a tela chama hoje, nunca contra uma versão
+antiga que sobrou no banco para rollback.
