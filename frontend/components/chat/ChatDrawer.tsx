@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconInfoCircle, IconLayoutSidebarLeftExpand, IconList, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
+import { IconArrowDown, IconInfoCircle, IconLayoutSidebarLeftExpand, IconList, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -74,24 +74,12 @@ export function ChatDrawer() {
   // ── Setup: da conversa (se existe) ou do topbar ao vivo ───────────────────
   const livePackIds = useMemo(() => Array.from(selectedPackIds).sort(), [selectedPackIds]);
   const packNameOf = useCallback((id: string) => packs.find((p) => p.id === id)?.name ?? "pack removido", [packs]);
-  const historyStartOf = useCallback(
-    (ids: string[]) => {
-      let min: string | null = null;
-      ids.forEach((id) => {
-        const p = packs.find((x) => x.id === id);
-        if (p?.date_start && (!min || p.date_start < min)) min = p.date_start;
-      });
-      return min;
-    },
-    [packs]
-  );
   const setupIds = conversation ? conversation.pack_ids : livePackIds;
   const setupSummary = formatSetupSummary({
     packNames: setupIds.map(packNameOf),
     actionType: conversation ? conversation.action_type : actionType,
     focusStart: conversation ? conversation.focus_date_start : effectiveDateRange.start,
     focusStop: conversation ? conversation.focus_date_stop : effectiveDateRange.end,
-    historyStart: historyStartOf(setupIds),
   });
 
   // ── Topbar mudou com a conversa aberta ────────────────────────────────────
@@ -233,24 +221,44 @@ export function ChatDrawer() {
     if (conversation && pending) cancel.mutate({ conversationId: conversation.id, messageId: pending.id });
   }, [conversation, pending, cancel]);
 
-  // rola para o fim quando chega mensagem/progresso
+  // ── Rolagem: sombras de corte e "ir para o fim" ───────────────────────────
+  // `noFim` decide as duas coisas: se a resposta nova puxa a tela (quem subiu para
+  // reler nao quer ser arrastado a cada passo do progresso) e se o botao aparece.
+  const [noTopo, setNoTopo] = useState(true);
+  const [noFim, setNoFim] = useState(true);
+  const noFimRef = useRef(true);
+  const medirRolagem = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const fim = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;   // folga de 1 linha
+    noFimRef.current = fim;
+    setNoFim(fim);
+    setNoTopo(el.scrollTop <= 8);
+  }, []);
+  const irParaOFim = useCallback((comportamento: ScrollBehavior = "smooth") => {
+    const el = listRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: comportamento });
+  }, []);
+
   const msgCount = messages.data?.messages.length ?? 0;
   const progressCount = pending?.progress.length ?? 0;
   useEffect(() => {
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [msgCount, progressCount, conversationId, view, optimistic]);
+    if (noFimRef.current) irParaOFim("auto");
+    // o conteudo mudou de altura: as sombras precisam ser remedidas mesmo sem rolagem
+    requestAnimationFrame(medirRolagem);
+  }, [msgCount, progressCount, conversationId, view, optimistic, irParaOFim, medirRolagem]);
 
   const busyConversationTitle = busy?.conversation_id ? conversations.data?.conversations.find((c) => c.id === busy.conversation_id)?.title ?? "outra conversa" : null;
 
   // ── Corpo ─────────────────────────────────────────────────────────────────
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
+     <div className="relative min-h-0 flex-1">
       {/* `scrollbar-gutter: stable both-edges`: sem isto a barra de rolagem come ~15 px
           SO da direita, e a coluna centralizada daqui fica meia barra a esquerda da
           coluna do campo, que nao rola. Reservando a calha dos dois lados, os dois
           centros voltam a coincidir. */}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto bg-background p-3 [scrollbar-gutter:stable_both-edges]">
+      <div ref={listRef} onScroll={medirRolagem} className="h-full overflow-y-auto bg-background p-3 [scrollbar-gutter:stable_both-edges]">
         <div className="mx-auto w-full max-w-3xl space-y-3">
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
@@ -313,6 +321,38 @@ export function ChatDrawer() {
         )}
         </div>
       </div>
+
+      {/* Sombras de corte: dizem que ha conteudo alem da borda, e so aparecem quando
+          ha. `from-background` e a cor da propria regiao — degrade de superficie sai
+          do token, nunca de um passo da escala alpha. `pointer-events-none` para nao
+          roubar o clique do que esta por baixo. */}
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-background to-transparent transition-opacity",
+          noTopo && "opacity-0"
+        )}
+      />
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-background to-transparent transition-opacity",
+          noFim && "opacity-0"
+        )}
+      />
+      {!noFim && (
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          onClick={() => irParaOFim()}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-elevation-overlay"
+          aria-label="Ir para a última mensagem"
+        >
+          <IconArrowDown className="h-4 w-4" />
+        </Button>
+      )}
+     </div>
       <ChatComposer
         disabled={!canSend}
         disabledReason={disabledReason}
