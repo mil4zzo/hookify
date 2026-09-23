@@ -1443,7 +1443,7 @@ export const ChatStatusResponseSchema = z.object({
     .nullable(),
   /** Teto de packs por conversa (MAX_PACKS_PER_CONVERSATION no backend). Fallback 5
    * cobre uma resposta antiga em cache do TanStack Query, de antes deste campo existir. */
-  max_packs: z.number().optional().default(5),
+  max_packs: z.number().optional().default(10),
   /** Modelos do seletor (CHAT_MODELS no backend), na ordem; o primeiro nunca e garantido
    * como padrao — o padrao e `default_model`. */
   models: z.array(z.object({ id: z.string(), label: z.string() })).optional().default([]),

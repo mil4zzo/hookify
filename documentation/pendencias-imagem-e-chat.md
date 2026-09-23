@@ -102,10 +102,22 @@ Falta:
    prática — agora é possível, com a 149/150 aplicadas.
 4. **Passo 7 do plano**: duas semanas de uso real com medição (custo por mensagem, taxa de
    cache, mensagens `partial`/`failed` e por quê, perguntas sem resposta).
-5. **Limites conhecidos da v1**: o critério de validação só entende condições de
-   **métrica** — com tag/status/pack/conta/nome/data/coluna de planilha, o chat usa o corte
-   padrão (`impressions >= 1000`) e diz isso na resposta.
+5. ✅ **Critério de validação com dimensões (23/09)**: tags, status, pack, conta,
+   campanha/conjunto, nome, ID e data de criação agora entram no SQL do chat com a regra da
+   tela. Diferencial contra o avaliador da tela no lab: 559 critérios, zero divergências;
+   quatro sabotagens pegas. Exige a **migration 176** (`chat.tags`) — **aplicada só no
+   lab**; aplicar em produção antes do deploy. Continuam fora: colunas da planilha (o
+   critério inteiro volta ao corte padrão, dito na resposta). Diferença conhecida: a tela
+   conta variações do inventário ativas no período SEM entrega; o chat só as que
+   entregaram (não apareceu nos dois packs do lab).
 6. ✅ Chave da Anthropic rotacionada em 21/09.
+7. **Packs por conversa: 10** (era 5), ajustável por `CHAT_MAX_PACKS`. Medido no lab com
+   10 packs (105 mil linhas-dia, 13 meses): pior consulta 1,7 s contra o teto de 10 s. A
+   produção tem disco mais lento que o lab — medir de novo no passo 7.
+8. **Antes do merge no `main`**: o `main` já tem uma `174_subpastas.sql` (outra sessão) e
+   este branch tem `174_chat_copy_em_lista.sql` e `175_chat_ads_com_pack.sql`, as duas **já
+   aplicadas em produção**. Renomear só o arquivo não muda o banco, mas a próxima migration
+   de qualquer das sessões precisa pular para 177+.
 
 ---
 

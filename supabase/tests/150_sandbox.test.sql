@@ -195,7 +195,7 @@ BEGIN
 END $$;
 
 -- S13: inventario POSITIVO — o que este papel alcanca em public+chat e exatamente
--- 4 views e 2 funcoes. Qualquer sobra (149 nao aplicada, grant esquecido) falha.
+-- 5 views (chat.tags desde a 176) e 2 funcoes. Qualquer sobra (149 nao aplicada, grant esquecido) falha.
 DO $$
 DECLARE rels text; fns text;
 BEGIN
@@ -203,7 +203,7 @@ BEGIN
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname IN ('public', 'chat') AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
     AND has_table_privilege(current_user, c.oid, 'select');
-  IF rels IS DISTINCT FROM 'chat.ad_daily,chat.ad_daily_events,chat.ads,chat.packs' THEN
+  IF rels IS DISTINCT FROM 'chat.ad_daily,chat.ad_daily_events,chat.ads,chat.packs,chat.tags' THEN
     RAISE EXCEPTION 'FALHOU S13a: relacoes legiveis = %', rels;
   END IF;
   SELECT string_agg(n.nspname || '.' || p.proname, ',' ORDER BY n.nspname || '.' || p.proname) INTO fns
@@ -212,7 +212,7 @@ BEGIN
   IF fns IS DISTINCT FROM 'chat.scope,chat.urlencode' THEN
     RAISE EXCEPTION 'FALHOU S13b: funcoes executaveis = %', fns;
   END IF;
-  RAISE NOTICE 'OK S13 inventario positivo: 4 views, 2 funcoes';
+  RAISE NOTICE 'OK S13 inventario positivo: 5 views, 2 funcoes';
 END $$;
 
 -- S11/S12: sem membership, sem bypass, sem usage em public alem do default
@@ -228,3 +228,16 @@ BEGIN
 END $$;
 
 DO $$ BEGIN RAISE NOTICE 'OK: sandbox 150 — 27 checagens'; END $$;
+
+-- S14 (176): chat.tags so mostra criativo que EXISTE nos packs da conversa. O dono pode
+-- ter tagueado criativos de packs que o convidado nao recebeu; sem o EXISTS da view, o
+-- nome deles vazaria por aqui. Sabotagem: tirar o EXISTS de chat.tags -> falha, desde
+-- que o dono tenha tag em criativo fora do pack (no lab, o pack compartilhado tem).
+DO $$
+DECLARE n bigint; total bigint;
+BEGIN
+  SELECT count(*) INTO total FROM tags;
+  SELECT count(*) INTO n FROM tags t WHERE NOT EXISTS (SELECT 1 FROM ads a WHERE a.anuncio = t.anuncio);
+  IF n > 0 THEN RAISE EXCEPTION 'FALHOU S14: % tags de criativos fora dos packs da conversa', n; END IF;
+  RAISE NOTICE 'OK S14 tags so de criativos do escopo (% linhas)', total;
+END $$;

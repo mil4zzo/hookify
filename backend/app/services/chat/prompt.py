@@ -156,7 +156,11 @@ def _criteria_line(c: CompiledCriteria) -> str:
             f"julgar um anúncio: **{c.human}**. Em ranking ou julgamento, aplique-o no MESMO agrupamento "
             f"por `anuncio` e no MESMO período da análise, colando exatamente `having {c.sql}` (se a "
             "consulta já tiver `having`, junte com `and`), e diga ao usuário o critério e quantos "
-            "anúncios passaram. Totais e médias continuam com todos os anúncios."
+            "anúncios passaram. Totais e médias continuam com todos os anúncios. O `having` pode "
+            "consultar `ads` e `tags` por dentro: cole-o numa consulta sobre `ad_daily` "
+            "SEM juntar `ads` ou `tags` nela (`anuncio` e `ad_id` ficariam ambíguos) — se precisar "
+            "de campanha, copy ou status para mostrar, busque numa segunda consulta ou use "
+            "`get_creatives` com os anúncios que passaram."
         )
     if c.status == "unsupported":
         campos = ", ".join(c.unsupported_fields)

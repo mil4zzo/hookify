@@ -40,7 +40,7 @@ from app.services.chat.store import ChatStore, SupabaseChatStore, now_iso
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
-MAX_PACKS_PER_CONVERSATION = 5
+MAX_PACKS_PER_CONVERSATION = config.CHAT_MAX_PACKS
 # Titulo escrito a mao: um pouco mais folgado que o do modelo (60), que e curto de
 # proposito. A lista corta o que nao couber.
 MAX_TITLE_CHARS = 80

@@ -60,7 +60,7 @@ export function ChatDrawer() {
   const enabled = status.data ? status.data.enabled : true;
   const quota = status.data?.quota ?? null;
   const busy = status.data?.busy ?? null;
-  const maxPacks = status.data?.max_packs ?? 5;
+  const maxPacks = status.data?.max_packs ?? 10;
   // Modelos do backend. O escolhido só vale enquanto estiver na lista (ela pode encolher
   // entre dois deploys); senão, o padrão do backend manda.
   const models = useMemo(() => status.data?.models ?? [], [status.data]);

@@ -80,12 +80,62 @@ class TestCompile(unittest.TestCase):
         self.assertIn(" and ", c.sql)
         self.assertEqual(c.human, "Impressions > 3.000 e (Hook ≥ 25% ou CTR > 1%)")
 
-    def test_dimension_fields_make_it_unsupported_not_partial(self):
-        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("tags", "has_any", ["t1"])), has_event=True)
+    def test_dimension_fields_compile_with_names_for_the_user(self):
+        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("tags", "has_any", ["t1"]),
+                                  cond("status", "has_any", ["ACTIVE"]), cond("pack_ids", "has_any", ["p1"])),
+                             has_event=True, labels={"t1": "Vencedor", "p1": "Pack A"})
+        self.assertEqual(c.status, "ok")
+        self.assertEqual(c.human, "Impressions > 3.000 e tem a tag Vencedor e status Ativo e pack Pack A")
+        self.assertIn("from tags _t", c.sql)
+        self.assertIn("from ads _c", c.sql)
+        # tag sem nome conhecido: o texto nao inventa, o SQL continua pelo id
+        c = compile_criteria(tree(cond("tags", "has_any", ["t9"])), has_event=True)
+        self.assertEqual(c.human, "tem a tag uma tag apagada")
+        self.assertIn("'t9'", c.sql)
+
+    def test_every_dimension_field_is_translated(self):
+        for field_id in criteria.DIMENSION_FIELD_LABELS:
+            value = 1 if field_id == "active_count" else ("2026-01-01" if field_id == "meta_created_time" else ["x"])
+            op = {"tags": "has_any", "status": "has_any", "active_count": ">", "meta_created_time": ">"}.get(
+                field_id, "has_any" if field_id.endswith("_ids") else "contains")
+            if field_id in ("ad_name", "ad_id", "campaign_name", "adset_name"):
+                value = "x"
+            c = compile_criteria(tree(cond(field_id, op, value)), has_event=True)
+            self.assertEqual(c.status, "ok", field_id)
+
+    def test_only_sheet_columns_stay_unsupported(self):
+        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("custom:abc:faixa", "has_any", ["A"])), has_event=True)
         self.assertEqual((c.status, c.sql), ("unsupported", None))
-        self.assertEqual(c.unsupported_fields, ["tags"])
-        c = compile_criteria(tree(cond("custom:abc:faixa", "has_any", ["A"])), has_event=True)
         self.assertEqual(c.unsupported_fields, ["colunas da planilha"])
+
+    def test_text_is_escaped_and_bad_regex_is_ignored_not_an_sql_error(self):
+        c = compile_criteria(tree(cond("campaign_name", "contains", "BF's")), has_event=True)
+        self.assertIn("'BF''s'", c.sql)
+        # regex invalida derrubaria a consulta do modelo: sai como condicao ignorada
+        self.assertEqual(compile_criteria(tree(cond("ad_name", "matches_regex", "([x")), has_event=True).status, "none")
+        self.assertEqual(compile_criteria(tree(cond("ad_name", "matches_regex", "a" * 201)), has_event=True).status, "none")
+        self.assertIn("~*", compile_criteria(tree(cond("ad_name", "matches_regex", "^BF")), has_event=True).sql)
+
+    def test_screen_quirks_are_kept(self):
+        # tag com operador desconhecido NAO casa (a tela devolve undefined)
+        self.assertEqual(compile_criteria(tree(cond("tags", "zzz", ["t1"])), has_event=True).sql, "(false)")
+        # texto com operador desconhecido e incompleto nao restringem
+        self.assertEqual(compile_criteria(tree(cond("ad_name", "zzz", "a")), has_event=True).status, "none")
+        self.assertEqual(compile_criteria(tree(cond("status", "has_any", [])), has_event=True).status, "none")
+        # negativo de texto: NENHUM nome casa com o positivo (nao "algum nao casa")
+        sql = compile_criteria(tree(cond("campaign_name", "not_contains", "BF")), has_event=True).sql
+        self.assertTrue(sql.startswith("((not coalesce(bool_or("), sql)
+        # pausa so conta sem nenhuma variacao ativa
+        sql = compile_criteria(tree(cond("status", "has_any", ["PAUSED"])), has_event=True).sql
+        self.assertIn("(not coalesce(bool_or(ad_id in", sql)
+
+    def test_unknown_dimension_field_is_unsupported_not_guessed(self):
+        criteria.DIMENSION_FIELD_LABELS["campo_novo"] = "campo novo"
+        try:
+            c = compile_criteria(tree(cond("campo_novo", "contains", "x")), has_event=True)
+        finally:
+            del criteria.DIMENSION_FIELD_LABELS["campo_novo"]
+        self.assertEqual((c.status, c.unsupported_fields), ("unsupported", ["campo novo"]))
 
     def test_event_metrics_without_event_are_sem_dado(self):
         c = compile_criteria(tree(cond("cpr", "<", 50)), has_event=False)

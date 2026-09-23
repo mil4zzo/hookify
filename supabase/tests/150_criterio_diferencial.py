@@ -13,7 +13,13 @@ Bateria, por cenario (pack proprio; pack compartilhado lido pelo convidado):
   * estrutura: OU, grupo aninhado, subgrupo vazio, campo desconhecido, valor texto,
     valor em branco (vira 0), virgula decimal, valor que nao e numero, operador
     desconhecido;
-  * o criterio salvo de verdade (impressions > 3000).
+  * o criterio salvo de verdade (impressions > 3000);
+  * (2026-09-23) campos de DIMENSAO com valores tirados das proprias linhas: tags (os 6
+    operadores), status (cada motivo, has_none, is_active/is_paused), pack, conta, nome
+    do criativo/campanha/conjunto (os 7 operadores de texto, regex invalida), data de
+    criacao (5 comparacoes + vazio), anuncios ativos, e misturas com metrica.
+    `ad_id` fica FORA: na linha agregada a tela le o ID do representante e o chat le
+    "alguma variacao" (desvio deliberado, ver criteria.py).
 E confere que a escala de porcentagem do registro da tela (`isRatioPercent`) e a do
 dicionario do chat (`ratio`) sao a mesma.
 
@@ -61,6 +67,81 @@ def tree(*nodes, logic="AND"):
     return {"logic": logic, "conditions": list(nodes)}
 
 
+def dimension_battery(rows: list[dict], names: dict) -> list[tuple[str, dict]]:
+    """Casos de dimensao com valores que EXISTEM nas linhas (senao o teste so provaria
+    que ninguem passa dos dois lados)."""
+    out: list[tuple[str, dict]] = []
+    tag_count: dict[str, int] = {}
+    for r in rows:
+        for t in r.get("tags") or []:
+            tag_count[t["id"]] = tag_count.get(t["id"], 0) + 1
+    tags = sorted(tag_count, key=lambda k: -tag_count[k])[:3]
+    if tags:
+        for op in ("has_any", "has_all", "has_none", "has_exact"):
+            out.append((f"tags {op} 1", tree(cond("tags", op, tags[:1]))))
+            if len(tags) > 1:
+                out.append((f"tags {op} 2", tree(cond("tags", op, tags[:2]))))
+    for op in ("is_empty", "is_not_empty", "operador_estranho"):
+        out.append((f"tags {op}", tree(cond("tags", op, tags[:1]))))
+    out.append(("tags sem valor", tree(cond("tags", "has_any", []))))
+
+    for st in ("ACTIVE", "PAUSED", "ADSET_PAUSED", "CAMPAIGN_PAUSED", "ARCHIVED"):
+        out.append((f"status {st}", tree(cond("status", "has_any", [st]))))
+    out += [("status ativo ou pausado conj", tree(cond("status", "has_any", ["ACTIVE", "ADSET_PAUSED"]))),
+            ("status has_none ativo", tree(cond("status", "has_none", ["ACTIVE"]))),
+            ("status has_none pausas", tree(cond("status", "has_none", ["PAUSED", "CAMPAIGN_PAUSED"]))),
+            ("status is_active", tree(cond("status", "is_active", None))),
+            ("status is_paused", tree(cond("status", "is_paused", None))),
+            ("status minusculo", tree(cond("status", "has_any", ["active"])))]
+
+    packs = sorted({p for r in rows for p in (r.get("pack_ids") or [])})
+    accs = sorted({a for r in rows for a in (r.get("account_ids") or [])})
+    for field, vals in (("pack_ids", packs), ("account_ids", accs)):
+        if vals:
+            out.append((f"{field} tem", tree(cond(field, "has_any", vals[:1]))))
+            out.append((f"{field} has_none", tree(cond(field, "has_none", vals[:1]))))
+        out.append((f"{field} inexistente", tree(cond(field, "has_any", ["nao-existe"]))))
+
+    def piece(text: str) -> str:
+        text = (text or "").strip()
+        return text[len(text) // 3: len(text) // 3 + 4] if len(text) >= 6 else text
+    samples = {
+        "ad_name": [r.get("group_key") or "" for r in rows],
+        "campaign_name": list((names.get("campaigns") or {}).values()),
+        "adset_name": list((names.get("adsets") or {}).values()),
+    }
+    for field, vals in samples.items():
+        vals = [v for v in vals if v]
+        if not vals:
+            continue
+        full, frag = vals[len(vals) // 2], piece(vals[0])
+        for op, target in (("contains", frag), ("not_contains", frag), ("starts_with", full[:5]),
+                           ("ends_with", full[-4:]), ("equals", full), ("not_equals", full),
+                           ("equals", full.upper()), ("matches_regex", "^" + frag[:2]),
+                           ("matches_regex", "([invalida"), ("is_empty", None), ("is_not_empty", None),
+                           ("contains", "")):
+            out.append((f"{field} {op} {target!r}", tree(cond(field, op, target))))
+
+    dates = sorted({str(r["meta_created_time"])[:10] for r in rows if r.get("meta_created_time")})
+    if dates:
+        mid = dates[len(dates) // 2]
+        for op in (">", "<", ">=", "<=", "="):
+            out.append((f"criado {op} {mid}", tree(cond("meta_created_time", op, mid))))
+    for op in ("is_empty", "is_not_empty"):
+        out.append((f"criado {op}", tree(cond("meta_created_time", op, None))))
+
+    for op, v in ((">", 0), (">=", 2), ("=", 1), ("<", 1)):
+        out.append((f"ativos {op} {v}", tree(cond("active_count", op, v))))
+
+    out += [
+        ("mistura: impressoes e ativo", tree(cond("impressions", ">", 3000), cond("status", "has_any", ["ACTIVE"]))),
+        ("mistura: OU tag ou gasto", tree(cond("tags", "has_any", tags[:1]), cond("spend", ">", 500), logic="OR")),
+        ("mistura: grupo com nome e data", tree(cond("ctr", ">", 1), {"type": "group", "logic": "OR", "conditions": [
+            cond("status", "has_none", ["ACTIVE"]), cond("meta_created_time", ">=", dates[len(dates) // 2] if dates else "2026-01-01")]})),
+    ]
+    return out
+
+
 def battery(chat, token: str, has_event: bool) -> list[tuple[str, dict]]:
     out: list[tuple[str, dict]] = [("salvo: impressions > 3000", tree(cond("impressions", ">", 3000)))]
     with chat.cursor() as cur:
@@ -100,6 +181,9 @@ def run_scenario(sc, npx: str) -> int:
     print(f"\n== {sc['label']}: {sc['name']} ({sc['ds']}..{sc['de']}, evento={sc['event']})")
     ev = sc["event"] or None
     with psycopg.connect(SUPER, row_factory=dict_row, autocommit=True) as sup:
+        # a tela recebe o timestamptz serializado pelo PostgREST, em UTC; a sessao do lab
+        # tem o fuso da maquina e mudaria o dia da data de criacao perto da meia-noite
+        sup.execute("set timezone = 'UTC'")
         opened = sup.execute("select public.chat_open_scope(%s, array[%s]::uuid[], %s, 900) s",
                              (sc["actor"], sc["pack_id"], ev)).fetchone()["s"]
         sup.execute("select set_config('request.jwt.claims', %s, false)",
@@ -116,11 +200,12 @@ def run_scenario(sc, npx: str) -> int:
 
     bad = 0
     with psycopg.connect(CHAT, row_factory=dict_row, autocommit=True) as chat:
-        cases = battery(chat, token, has_event=action_key is not None)
+        cases = battery(chat, token, has_event=action_key is not None) + dimension_battery(rows, rpc.get("names") or {})
         with tempfile.TemporaryDirectory() as tmp:
             ent, sai = Path(tmp) / "in.json", Path(tmp) / "out.json"
             ent.write_text(json.dumps({"rows": rows, "criteria": [{"name": n, "tree": t} for n, t in cases],
-                                       "context": {"actionType": action_key, "mqlLeadscoreMin": mql_cut}}), encoding="utf-8")
+                                       "context": {"actionType": action_key, "mqlLeadscoreMin": mql_cut,
+                                                   "names": rpc.get("names") or {}}}), encoding="utf-8")
             r = subprocess.run([npx, "tsx", "scripts/criteria-eval.ts", str(ent), str(sai)],
                                cwd=ROOT / "frontend", capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode != 0:

@@ -7,7 +7,7 @@ métricas aqui é o do registro. A fórmula é validada pelo diferencial
 
 ## O que você enxerga (schema `chat`, só leitura)
 
-Você consulta com SQL (Postgres 17). Só existem estas quatro relações — não há outras
+Você consulta com SQL (Postgres 17). Só existem estas cinco relações — não há outras
 tabelas e você não precisa (nem consegue) nomear schema: escreva `from ad_daily`.
 
 ### `packs` — 1 linha por pack da conversa
@@ -60,6 +60,14 @@ raros, não há texto guardado. Diga "não tenho o texto deste anúncio", nunca 
 anúncio não tem texto", e, ao analisar copy, conte quantos ficaram de fora
 (`count(*) filter (where copies is null)`). Mesma regra para `tem_transcricao = false`:
 é "não há transcrição guardada", não "o vídeo não fala".
+
+### `tags` — 1 linha por anúncio × tag
+`anuncio`, `tag_id`, `tag` (o nome que o usuário deu). Tag é do **criativo** (do nome), não
+da variação. Em pack compartilhado, são as tags que o dono deu — as mesmas da tela. Para
+recortar por tag, filtre `anuncio in (select anuncio from tags where tag ilike '%vencedor%')`
+— o usuário fala o nome da tag sem acento ou caixa certos, então use `ilike`, e se nenhuma
+tag casar, liste as que existem (`select distinct tag from tags`) em vez de responder "nenhum
+anúncio". Criativo sem tag nenhuma não aparece aqui.
 
 ### `ad_daily_events` — 1 linha por pack × anúncio × dia × evento
 `pack_id`, `ad_id`, `anuncio`, `dia`, `evento`, `valor`. Use só quando a pergunta for sobre um

@@ -60,7 +60,7 @@ TOOL_DEFINITIONS: list[dict] = [
         "name": "run_query",
         "description": (
             "Executa uma consulta SQL (Postgres, somente leitura) sobre as views do schema chat "
-            "(packs, ads, ad_daily, ad_daily_events) e devolve as linhas em JSON. Agregue no banco: "
+            "(packs, ads, ad_daily, ad_daily_events, tags) e devolve as linhas em JSON. Agregue no banco: "
             "o resultado tem teto de 500 linhas e ~40 KB, e a consulta tem 10 s. Um erro do Postgres "
             "volta com a mensagem original para voce corrigir a consulta."
         ),
