@@ -124,10 +124,9 @@ Falta:
    - aplicar em produção a **176** (`chat.tags` + `ativo_de/ativo_ate` em `chat.ads`) e a
      **177** (colunas de feedback em `chat_messages`) — **as duas ANTES do backend**: o
      backend novo lê `feedback_*` em toda mensagem e o critério consulta `tags`/`ativo_de`;
-   - o `main` já tem uma `174_subpastas.sql` (outra sessão) e este branch tem
-     `174_chat_copy_em_lista.sql` e `175_chat_ads_com_pack.sql`, já aplicadas em produção.
-     O banco não se importa com o nome do arquivo, mas a próxima migration de qualquer
-     sessão precisa ser 178+.
+   - ✅ colisão de número resolvida em 23/09: a `174_chat_copy_em_lista` virou
+     `178_chat_copy_em_lista` (o `main` tem a `174_subpastas`). Ordem real de aplicação em
+     produção: 174(chat) → 175 → 176 → 177. Próxima migration de qualquer sessão: 179+.
 
 ---
 

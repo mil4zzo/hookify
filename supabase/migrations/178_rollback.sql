@@ -1,4 +1,4 @@
--- Rollback da 174: chat.ads volta a ter `copy` e `headline` como texto unico
+-- Rollback da 178 (aplicada como 174, ver o cabecalho da 178): chat.ads volta a ter `copy` e `headline` como texto unico
 -- (definicao identica a da 150). A ferramenta get_creatives do chat precisa voltar
 -- junto — ela passou a ler copies/headlines.
 BEGIN;

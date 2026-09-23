@@ -238,7 +238,7 @@ async def _run_query(scope: ChatScope, sql: str, purpose: str) -> ToolOutcome:
 
 
 # Por nome: uma linha por anuncio, com as variacoes resumidas. `copies`/`headlines` sao
-# LISTAS (migration 174): criativo dinamico tem N textos. Por nome junta os textos
+# LISTAS (migration 178, aplicada como 174): criativo dinamico tem N textos. Por nome junta os textos
 # DISTINTOS de todas as variacoes (ate 10, com o total em `*_distintas`) e diz em
 # `variacoes_sem_copy` quantas nao tem texto guardado — sem isso o modelo trataria
 # "nao tenho o texto" como "o anuncio nao tem texto".

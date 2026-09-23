@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Teste da migration 174 — copy e headline do chat viram LISTAS
+-- Teste da migration 178 (aplicada como 174) — copy e headline do chat viram LISTAS
 -- ===========================================================================
 --
 -- V1. Criativo SIMPLES: lista de um item, sem espaco nas pontas.
@@ -18,8 +18,8 @@
 -- (nao uma copia que pode divergir). Gere antes, a partir de backend/:
 --   py -c "import sys; sys.path.insert(0,'.'); from app.services.chat import tools, sandbox as s; open('../ferramenta.sql','w',encoding='utf-8').write('PREPARE por_nome(text[]) AS\n'+s.build_wrapper(tools._CREATIVES_BY_NAME)+';\nPREPARE por_id(text[]) AS\n'+s.build_wrapper(tools._CREATIVES_BY_ID)+';\n')"
 --
--- COMO RODAR (so no laboratorio, com a 174 aplicada)
---   psql -d hookify_lab -X -v ON_ERROR_STOP=1 -v ferramenta=ferramenta.sql -f supabase/tests/174_copy_em_lista.test.sql
+-- COMO RODAR (so no laboratorio, com a 178 aplicada)
+--   psql -d hookify_lab -X -v ON_ERROR_STOP=1 -v ferramenta=ferramenta.sql -f supabase/tests/178_copy_em_lista.test.sql
 -- ===========================================================================
 
 BEGIN;

@@ -1,4 +1,4 @@
--- Rollback da 175: chat.ads volta a definicao da 174 (sem pack_id/pack). A ferramenta
+-- Rollback da 175: chat.ads volta a definicao da 178 (aplicada como 174) (sem pack_id/pack). A ferramenta
 -- get_creatives do chat passou a ler `pack` — volta junto.
 BEGIN;
 DROP VIEW chat.ads;

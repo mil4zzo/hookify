@@ -1,5 +1,9 @@
 -- ===========================================================================
--- 174. chat.ads: copy e headline viram LISTAS.
+-- 178. chat.ads: copy e headline viram LISTAS.
+--
+-- NUMERO: aplicada em producao em 21/09 como 174; renumerada em 23/09 porque o main
+-- ganhou uma 174_subpastas em paralelo (o guard de numero recusa duas 174). O banco
+-- nao registra o numero; a ORDEM real de aplicacao foi 174(esta) -> 175 -> 176 -> 177.
 --
 -- Antes: `copy` e `headline` liam `creative ->> 'body'` / `'title'` — o texto do
 -- criativo SIMPLES. Criativo dinamico deixa esses campos vazios e poe N variacoes em
@@ -18,7 +22,7 @@
 -- (conferido em producao em 21/09) e o unico grant e SELECT para chat_readonly.
 -- Todo o resto da view e o de producao, byte a byte (pg_get_viewdef, 21/09).
 --
--- Rollback: 174_rollback.sql.
+-- Rollback: 178_rollback.sql.
 -- ===========================================================================
 BEGIN;
 

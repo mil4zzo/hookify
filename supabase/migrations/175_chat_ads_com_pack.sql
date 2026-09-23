@@ -17,9 +17,9 @@
 -- entao pack compartilhado mostra o nome que o dono deu.
 --
 -- Colunas mudam de posicao: DROP + CREATE (nada depende da view; conferido em 21/09).
--- O resto da view e o da 174, byte a byte.
+-- O resto da view e o da 178 (aplicada antes desta, como 174), byte a byte.
 --
--- Rollback: 175_rollback.sql (volta a definicao da 174).
+-- Rollback: 175_rollback.sql (volta a definicao da 178).
 -- ===========================================================================
 BEGIN;
 

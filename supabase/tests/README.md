@@ -369,9 +369,9 @@ piorou a exposição a ela**: como o detalhe passou a devolver curva vazia para 
 modal conclui "não veio curva da fonte primária" e cai justamente no fallback não tratado.
 Volta atrás: `ANALYTICS_RETENTION_RPC=fetch_manager_rankings_retention_v2`.
 
-## Migration 174 — copy e headline do chat viram listas
+## Migration 178 (aplicada como 174) — copy e headline do chat viram listas
 
-`174_copy_em_lista.test.sql`, 10 checagens, lidas COMO `chat_readonly` com escopo real
+`178_copy_em_lista.test.sql`, 10 checagens, lidas COMO `chat_readonly` com escopo real
 (`chat_open_scope`). Cobre criativo simples, dinâmico, dinâmico ainda não recoletado,
 os dois formatos juntos (a lista vence) e dado malformado — e roda o texto REAL das duas
 consultas da ferramenta `get_creatives`, embrulhado pelo sandbox (gerar o arquivo com o
