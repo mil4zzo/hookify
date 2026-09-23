@@ -320,13 +320,16 @@ export function ChatDrawer() {
         </div>
       </ScrollRegion>
 
+      {/* Flutua SOBRE texto, entao a superficie precisa ser opaca: `outline` (btn-tonal)
+          e 10% de alpha, e a mensagem atravessava o botao. Superficie de nivel 1 com
+          borda e sombra de sobreposicao — o mesmo desenho de um menu que paira. */}
       {!noFim && (
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="icon"
           onClick={() => irParaOFim()}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-elevation-overlay"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-popover text-foreground shadow-elevation-overlay hover:bg-accent"
           aria-label="Ir para a última mensagem"
         >
           <IconArrowDown className="h-4 w-4" />
