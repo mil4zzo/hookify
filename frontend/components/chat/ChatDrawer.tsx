@@ -253,7 +253,10 @@ export function ChatDrawer() {
       {/* `scrollbar="gutter"`: a barra some ~15 px SO da direita, e sem reservar a calha
           dos dois lados a coluna centralizada daqui fica meia barra a esquerda da coluna
           do campo, que nao rola. O veu de corte vem do mesmo primitivo. */}
-      <ScrollRegion ref={listRef} scrollbar="gutter" onEdgesChange={marcarBordas} className="h-full bg-background p-3">
+      {/* O respiro do fim (`pb-8`) fica DENTRO do que rola, nao no campo: assim a ultima
+          resposta para bem acima do campo, e a folga sobe junto na rolagem em vez de
+          virar uma faixa vazia fixa na tela. */}
+      <ScrollRegion ref={listRef} scrollbar="gutter" onEdgesChange={marcarBordas} className="h-full bg-background px-3 pb-8 pt-3">
         <div className="mx-auto w-full max-w-3xl space-y-3">
         {!enabled && <StatePanel kind="warning" message="O analista está em manutenção." />}
         {enabled && conversationId && messages.isLoading && <StateSkeleton variant="widget" rows={3} />}
