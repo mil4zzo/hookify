@@ -1407,6 +1407,9 @@ export const ChatMessageSchema = z.object({
   action_type: z.string().nullable().optional(),
   created_at: z.string().nullable().optional(),
   completed_at: z.string().nullable().optional(),
+  // 👍 (1) / 👎 (-1) e comentário de quem perguntou (migration 177). Só em resposta.
+  feedback_rating: z.union([z.literal(1), z.literal(-1)]).nullable().optional(),
+  feedback_text: z.string().nullable().optional(),
 })
 export type ChatMessage = z.infer<typeof ChatMessageSchema>
 

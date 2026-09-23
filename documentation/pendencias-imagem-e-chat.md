@@ -103,21 +103,31 @@ Falta:
 4. **Passo 7 do plano**: duas semanas de uso real com medição (custo por mensagem, taxa de
    cache, mensagens `partial`/`failed` e por quê, perguntas sem resposta).
 5. ✅ **Critério de validação com dimensões (23/09)**: tags, status, pack, conta,
-   campanha/conjunto, nome, ID e data de criação agora entram no SQL do chat com a regra da
-   tela. Diferencial contra o avaliador da tela no lab: 559 critérios, zero divergências;
-   quatro sabotagens pegas. Exige a **migration 176** (`chat.tags`) — **aplicada só no
-   lab**; aplicar em produção antes do deploy. Continuam fora: colunas da planilha (o
-   critério inteiro volta ao corte padrão, dito na resposta). Diferença conhecida: a tela
-   conta variações do inventário ativas no período SEM entrega; o chat só as que
-   entregaram (não apareceu nos dois packs do lab).
+   campanha/conjunto, nome, ID e data de criação entram no SQL do chat com a regra da
+   tela. **"Ativo" igual ao da tela**: conta a variação que entregou no período E a que
+   estava entregável nele sem entregar (inventário, `ads.ativo_de/ativo_ate`). A primeira
+   versão só contava quem entregou e o teste não pegava porque comparava com a RPC
+   anterior ao inventário (v145); contra a v155, eram 36 criativos ativos no chat contra
+   42 na tela. Hoje: 563 critérios, zero divergências; cinco sabotagens pegas.
+   Continuam fora: colunas da planilha (o critério inteiro volta ao corte padrão, dito na
+   resposta). Custo com 10 packs × 3,5 meses: ~0,2 s só com métrica; ~1–1,3 s com
+   qualquer número de condições de dimensão (uma varredura por nível do critério).
 6. ✅ Chave da Anthropic rotacionada em 21/09.
 7. **Packs por conversa: 10** (era 5), ajustável por `CHAT_MAX_PACKS`. Medido no lab com
-   10 packs (105 mil linhas-dia, 13 meses): pior consulta 1,7 s contra o teto de 10 s. A
-   produção tem disco mais lento que o lab — medir de novo no passo 7.
-8. **Antes do merge no `main`**: o `main` já tem uma `174_subpastas.sql` (outra sessão) e
-   este branch tem `174_chat_copy_em_lista.sql` e `175_chat_ads_com_pack.sql`, as duas **já
-   aplicadas em produção**. Renomear só o arquivo não muda o banco, mas a próxima migration
-   de qualquer das sessões precisa pular para 177+.
+   10 packs (105 mil linhas-dia, 13 meses): pior consulta de métrica 1,7 s contra o teto de
+   10 s. A produção tem disco mais lento que o lab — medir de novo no passo 7.
+8. **Feedback nas respostas (23/09)**: 👍/👎 + comentário embaixo de cada resposta
+   terminada; o clique grava a nota e abre o comentário. Relatório:
+   `psql "$DB_URL" -v dias=7 -f backend/scripts/chat_feedback.sql` (pergunta, resposta,
+   nota, comentário, modelo, custo, erros das consultas).
+9. **Antes do merge/deploy**:
+   - aplicar em produção a **176** (`chat.tags` + `ativo_de/ativo_ate` em `chat.ads`) e a
+     **177** (colunas de feedback em `chat_messages`) — **as duas ANTES do backend**: o
+     backend novo lê `feedback_*` em toda mensagem e o critério consulta `tags`/`ativo_de`;
+   - o `main` já tem uma `174_subpastas.sql` (outra sessão) e este branch tem
+     `174_chat_copy_em_lista.sql` e `175_chat_ads_com_pack.sql`, já aplicadas em produção.
+     O banco não se importa com o nome do arquivo, mas a próxima migration de qualquer
+     sessão precisa ser 178+.
 
 ---
 

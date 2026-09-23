@@ -392,3 +392,57 @@ class TestModelChoice(unittest.TestCase):
             self.assertEqual(r.json()["detail"]["code"], "chat_bad_model")
             self.assertEqual(env.store.calls, before)   # nem cota, nem lease, nem gravacao
             self.assertEqual(env.loop_calls, [])
+
+
+class TestFeedback(unittest.TestCase):
+    """👍/👎 + comentario numa resposta. So o dono, so resposta que terminou."""
+
+    def _answer(self, env, cid, status="complete", role="assistant", mid="m-resp"):
+        env.store.insert_message({"id": mid, "conversation_id": cid, "user_id": ACTOR, "role": role,
+                                  "status": status, "content": "resposta"})
+        return mid
+
+    def _url(self, cid, mid):
+        return f"/chat/conversations/{cid}/messages/{mid}/feedback"
+
+    def test_thumbs_down_with_comment_then_clear(self):
+        with _Env() as env:
+            cid = _conv(env)
+            mid = self._answer(env, cid)
+            r = env.client.put(self._url(cid, mid), json={"rating": -1, "text": "  faltou o CPR por conjunto  "})
+            self.assertEqual(r.status_code, 200)
+            body = r.json()["message"]
+            self.assertEqual((body["feedback_rating"], body["feedback_text"]), (-1, "faltou o CPR por conjunto"))
+            self.assertIsNotNone(env.store.messages[mid]["feedback_at"])
+            # limpar: nota e texto vazios apagam tambem a data (o relatorio le por ela)
+            r = env.client.put(self._url(cid, mid), json={"rating": None, "text": "   "})
+            self.assertEqual(r.json()["message"]["feedback_rating"], None)
+            self.assertEqual((env.store.messages[mid]["feedback_text"], env.store.messages[mid]["feedback_at"]), (None, None))
+
+    def test_only_finished_answers_can_be_rated(self):
+        with _Env() as env:
+            cid = _conv(env)
+            for status, role, esperado in (("pending", "assistant", 409), ("cancelled", "assistant", 409),
+                                           ("complete", "user", 409), ("partial", "assistant", 200),
+                                           ("failed", "assistant", 200)):
+                mid = self._answer(env, cid, status=status, role=role, mid=f"m-{status}-{role}")
+                r = env.client.put(self._url(cid, mid), json={"rating": 1})
+                self.assertEqual(r.status_code, esperado, (status, role))
+
+    def test_bad_input_has_a_readable_code(self):
+        with _Env() as env:
+            cid = _conv(env)
+            mid = self._answer(env, cid)
+            r = env.client.put(self._url(cid, mid), json={"rating": 5})
+            self.assertEqual((r.status_code, r.json()["detail"]["code"]), (422, "chat_bad_feedback"))
+            r = env.client.put(self._url(cid, mid), json={"rating": -1, "text": "x" * (chat_routes.MAX_FEEDBACK_CHARS + 1)})
+            self.assertEqual((r.status_code, r.json()["detail"]["code"]), (422, "chat_bad_feedback"))
+            self.assertEqual(env.client.put(self._url(cid, "nao-existe"), json={"rating": 1}).status_code, 404)
+
+    def test_other_user_cannot_rate(self):
+        with _Env() as env:
+            cid = _conv(env)
+            mid = self._answer(env, cid)
+        with _Env(user=OWNER, store=env.store) as env_b:
+            self.assertEqual(env_b.client.put(self._url(cid, mid), json={"rating": -1}).status_code, 404)
+        self.assertNotIn("feedback_rating", env.store.messages[mid])

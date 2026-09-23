@@ -44,6 +44,8 @@ MAX_PACKS_PER_CONVERSATION = config.CHAT_MAX_PACKS
 # Titulo escrito a mao: um pouco mais folgado que o do modelo (60), que e curto de
 # proposito. A lista corta o que nao couber.
 MAX_TITLE_CHARS = 80
+# Comentario do feedback: o mesmo teto do CHECK da migration 177.
+MAX_FEEDBACK_CHARS = 2000
 MAX_MESSAGE_CHARS = 4000
 CONVERSATION_LIST_LIMIT = 50
 
@@ -94,6 +96,14 @@ class ConversationPatch(BaseModel):
     # titulo e quem renomeia nao manda evento — por isso a rota olha `model_fields_set`
     # e nao o valor. Sem isso, renomear apagaria o evento da conversa.
     title: Optional[str] = Field(default=None, max_length=MAX_TITLE_CHARS)
+
+
+class FeedbackBody(BaseModel):
+    """👍 (1) / 👎 (-1) e comentario. `rating` None com texto None limpa o feedback.
+    Teto TECNICO aqui; o de PRODUTO (MAX_FEEDBACK_CHARS) e checado na rota, com
+    mensagem legivel — o 422 cru do Pydantic cai no "Nao consegui" generico do front."""
+    rating: Optional[int] = None
+    text: Optional[str] = Field(default=None, max_length=20_000)
 
 
 class MessageCreate(BaseModel):
@@ -173,6 +183,8 @@ def _public_message(m: dict) -> dict:
         "action_type": m.get("action_type"),
         "created_at": m.get("created_at"),
         "completed_at": m.get("completed_at"),
+        "feedback_rating": m.get("feedback_rating"),
+        "feedback_text": m.get("feedback_text"),
     }
 
 
@@ -401,6 +413,34 @@ async def send_message(conversation_id: str, body: MessageCreate, user: Dict[str
         "assistant_message": _public_message(assistant_row),
         "quota": quota,
     })
+
+
+# Feedback so em resposta que TERMINOU: a pendente ainda vai mudar, e a cancelada foi
+# interrompida por quem avaliaria.
+_FEEDBACK_STATUSES = ("complete", "partial", "failed")
+
+
+@router.put("/conversations/{conversation_id}/messages/{message_id}/feedback", dependencies=ENABLED)
+def set_feedback(conversation_id: str, message_id: str, body: FeedbackBody, user: Dict[str, Any] = Depends(get_current_user)):
+    """Grava (ou limpa) o 👍/👎 e o comentario de UMA resposta. Fase de teste interno:
+    o insumo para ajustar prompt, dicionario e ferramentas (relatorio em
+    backend/scripts/chat_feedback.sql)."""
+    store = get_store()
+    _own_conversation(store, user["user_id"], conversation_id)
+    msg = store.get_message(message_id)
+    if not msg or str(msg.get("conversation_id")) != str(conversation_id):
+        raise _error(404, "chat_message_not_found", "Mensagem nao encontrada.")
+    if msg.get("role") != "assistant" or msg.get("status") not in _FEEDBACK_STATUSES:
+        raise _error(409, "chat_feedback_not_allowed", "So da para avaliar uma resposta que ja terminou.")
+    if body.rating not in (None, 1, -1):
+        raise _error(422, "chat_bad_feedback", "Avaliacao invalida.")
+    text = (body.text or "").strip() or None
+    if text and len(text) > MAX_FEEDBACK_CHARS:
+        raise _error(422, "chat_bad_feedback", f"O comentario passa de {MAX_FEEDBACK_CHARS} caracteres.")
+    vazio = body.rating is None and text is None
+    fields = {"feedback_rating": body.rating, "feedback_text": text, "feedback_at": None if vazio else now_iso()}
+    store.update_message(message_id, fields)
+    return {"message": _public_message({**msg, **fields})}
 
 
 @router.post("/conversations/{conversation_id}/messages/{message_id}/cancel", status_code=202, dependencies=ENABLED)

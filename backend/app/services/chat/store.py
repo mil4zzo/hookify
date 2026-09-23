@@ -17,7 +17,9 @@ from app.core.supabase_retry import with_postgrest_retry
 
 logger = logging.getLogger(__name__)
 
-MESSAGE_FIELDS = "id, conversation_id, user_id, role, content, status, failure_reason, progress, tool_calls, usage, action_type, created_at, completed_at"
+# feedback_*: migration 177 — aplicar ANTES deste codigo (PostgREST recusa coluna que nao existe)
+MESSAGE_FIELDS = ("id, conversation_id, user_id, role, content, status, failure_reason, progress, tool_calls, usage, "
+                  "action_type, created_at, completed_at, feedback_rating, feedback_text, feedback_at")
 
 
 def now_iso() -> str:

@@ -7,7 +7,11 @@ import { InlineNotice } from "@/components/common/States";
 import type { ChatMessage } from "@/lib/api/schemas";
 import { describeMessageOutcome } from "@/lib/chat/format";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMessageFeedback } from "./ChatMessageFeedback";
 import { ChatProgress } from "./ChatProgress";
+
+/** Os mesmos do backend (_FEEDBACK_STATUSES em routes/chat.py). */
+const FEEDBACK_STATUSES = new Set<string>(["complete", "partial", "failed"]);
 
 interface ChatMessageItemProps {
   message: ChatMessage;
@@ -79,6 +83,9 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
         </div>
       )}
       {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} modelLabelOf={modelLabelOf} />}
+      {/* Avaliação: só em resposta que terminou (a cancelada foi interrompida por quem
+          avaliaria) e nunca na linha otimista, que ainda nem existe no servidor. */}
+      {FEEDBACK_STATUSES.has(message.status) && !message.id.startsWith("optimistic") && <ChatMessageFeedback message={message} />}
     </div>
   );
 }

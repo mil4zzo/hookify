@@ -847,6 +847,9 @@ export const api = {
       apiClient.post(`/chat/conversations/${conversationId}/messages`, model ? { text, model } : { text }),
     cancelMessage: (conversationId: string, messageId: string): Promise<{ status: string; cancelling: boolean }> =>
       apiClient.post(`/chat/conversations/${conversationId}/messages/${messageId}/cancel`),
+    // Grava a avaliação INTEIRA (nota + comentário); nota e texto nulos limpam.
+    setFeedback: (conversationId: string, messageId: string, body: { rating: 1 | -1 | null; text: string | null }): Promise<{ message: ChatMessage }> =>
+      apiClient.put(`/chat/conversations/${conversationId}/messages/${messageId}/feedback`, body),
   },
 
   billing: {

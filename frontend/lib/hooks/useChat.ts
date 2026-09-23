@@ -180,6 +180,39 @@ export function useRenameChatConversation() {
   })
 }
 
+export interface ChatFeedbackInput {
+  conversationId: string
+  messageId: string
+  rating: 1 | -1 | null
+  text: string | null
+}
+
+/**
+ * 👍/👎 + comentário de uma resposta. Otimista: o polegar marca no clique (esperar a
+ * ida ao servidor para acender um ícone parece travado) e volta atrás se falhar.
+ */
+export function useChatFeedback() {
+  const qc = useQueryClient()
+  return useMutation<{ message: ChatMessage }, unknown, ChatFeedbackInput, { anterior?: ChatMessagesResponse }>({
+    mutationFn: ({ conversationId, messageId, rating, text }) => api.chat.setFeedback(conversationId, messageId, { rating, text }),
+    onMutate: async ({ conversationId, messageId, rating, text }) => {
+      const key = chatKeys.messages(conversationId)
+      await qc.cancelQueries({ queryKey: key })
+      const anterior = qc.getQueryData<ChatMessagesResponse>(key)
+      if (anterior) {
+        qc.setQueryData<ChatMessagesResponse>(key, {
+          ...anterior,
+          messages: anterior.messages.map((m) => (m.id === messageId ? { ...m, feedback_rating: rating, feedback_text: text } : m)),
+        })
+      }
+      return { anterior }
+    },
+    onError: (_err, { conversationId }, ctx) => {
+      if (ctx?.anterior) qc.setQueryData(chatKeys.messages(conversationId), ctx.anterior)
+    },
+  })
+}
+
 /** A mensagem `pending` (se houver) do histórico carregado. */
 export function pendingMessageOf(data: ChatMessagesResponse | undefined): ChatMessage | null {
   if (!data) return null
