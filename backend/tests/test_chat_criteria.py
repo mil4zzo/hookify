@@ -124,10 +124,41 @@ class TestCompile(unittest.TestCase):
         self.assertEqual(compile_criteria(tree(cond("status", "has_any", [])), has_event=True).status, "none")
         # negativo de texto: NENHUM nome casa com o positivo (nao "algum nao casa")
         sql = compile_criteria(tree(cond("campaign_name", "not_contains", "BF")), has_event=True).sql
-        self.assertTrue(sql.startswith("((not coalesce(bool_or("), sql)
+        self.assertIn("having ((not coalesce(bool_or((strpos(lower(coalesce(_c.campanha", sql)
         # pausa so conta sem nenhuma variacao ativa
         sql = compile_criteria(tree(cond("status", "has_any", ["PAUSED"])), has_event=True).sql
-        self.assertIn("(not coalesce(bool_or(ad_id in", sql)
+        self.assertIn("(not coalesce(bool_or(upper(coalesce(_c.status, '')) = 'ACTIVE'), false) and "
+                      "coalesce(bool_or(upper(coalesce(_c.status, '')) = 'PAUSED'), false))", sql)
+
+    def test_dimension_conditions_of_a_level_share_one_scan(self):
+        """Cada `select ... from ads _c` refaz o "quem pertence ao periodo" (~0,6 s com 10
+        packs no lab). Uma por condicao levou seis condicoes a 7,3 s, contra o teto de
+        10 s do sandbox; juntas, custam uma varredura."""
+        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("status", "has_any", ["ACTIVE"]),
+                                  cond("tags", "is_empty", None), cond("campaign_name", "contains", "a"),
+                                  cond("active_count", ">=", 2), cond("meta_created_time", ">", "2026-01-01")),
+                             has_event=True)
+        self.assertEqual(c.sql.count("from ads _c"), 1, c.sql)
+        # grupo aninhado so de dimensao sobe e junta com o nivel de cima (OU dentro de E)
+        c = compile_criteria(tree(cond("ctr", ">", 1), {"type": "group", "logic": "OR", "conditions": [
+            cond("status", "has_none", ["ACTIVE"]), cond("pack_ids", "has_any", ["p1"])]}), has_event=True)
+        self.assertEqual(c.sql.count("from ads _c"), 1, c.sql)
+        self.assertIn(" or ", c.sql)
+
+    def test_period_counts_delivered_and_inventory_variations(self):
+        """A regra da tela (v155): a variacao conta se ENTREGOU no periodo ou se estava
+        ENTREGAVEL nele. Sem o inventario, a variacao ativa que nao gastou sumia (no lab,
+        36 criativos ativos contra 42 da tela)."""
+        from datetime import date
+        sql = compile_criteria(tree(cond("status", "is_active", None)), has_event=True,
+                               period=(date(2026, 8, 1), date(2026, 8, 31))).sql
+        self.assertIn("_d.dia between '2026-08-01'::date and '2026-08-31'::date", sql)
+        self.assertIn("_c.ativo_de <= '2026-08-31'::date and _c.ativo_ate >= '2026-08-01'::date", sql)
+        # contagem de ativos pela mesma regra, agrupada por criativo em `ads`
+        sql = compile_criteria(tree(cond("active_count", "<", 3)), has_event=True,
+                               period=(date(2026, 8, 1), date(2026, 8, 31))).sql
+        self.assertIn("group by _c.anuncio having ((count(distinct _c.ad_id) filter", sql)
+        self.assertIn("_c.ativo_de", sql)
 
     def test_unknown_dimension_field_is_unsupported_not_guessed(self):
         criteria.DIMENSION_FIELD_LABELS["campo_novo"] = "campo novo"

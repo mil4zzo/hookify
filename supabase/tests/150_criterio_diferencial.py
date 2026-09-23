@@ -1,7 +1,16 @@
 """Diferencial do CRITERIO DE VALIDACAO: avaliador da tela x SQL do chat.
 
 A tela decide quem pode ser julgado com `rowMatchesRules` (frontend/lib/rules/evaluate.ts)
-sobre as linhas da RPC do Manager agrupadas por nome. O chat traduz o mesmo criterio
+sobre as linhas da RPC do Manager agrupadas por nome — a v155, a primeira COM o inventario
+(variacao entregavel sem entrega no periodo). Ate 23/09 este teste usava a v145, anterior
+ao inventario, e por isso dizia "zero divergencias" em status enquanto o chat contava 36
+criativos ativos contra 42 da tela: os dois lados ignoravam a mesma coisa.
+
+UNIVERSO COMPARADO: os criativos com entrega no periodo — os unicos que uma consulta do
+chat sobre `ad_daily` (ranking, julgamento) consegue listar. O criativo que so existe no
+inventario (nenhuma variacao entregou) aparece na tela com zeros; ele fica fora da
+comparacao e o total e impresso. Perguntas sobre ELE ("ativos sem entrega") o modelo
+responde por `ads`, nao pelo criterio. O chat traduz o mesmo criterio
 para SQL (backend/app/services/chat/criteria.py) e aplica em `having`. Este script roda
 OS DOIS sobre os mesmos anuncios e compara quem passa — o avaliador da tela de verdade,
 via tsx, nao uma copia dele.
@@ -36,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -136,6 +146,9 @@ def dimension_battery(rows: list[dict], names: dict) -> list[tuple[str, dict]]:
     out += [
         ("mistura: impressoes e ativo", tree(cond("impressions", ">", 3000), cond("status", "has_any", ["ACTIVE"]))),
         ("mistura: OU tag ou gasto", tree(cond("tags", "has_any", tags[:1]), cond("spend", ">", 500), logic="OR")),
+        ("OU entre dimensoes: ativo ou tag", tree(cond("status", "has_any", ["ACTIVE"]), cond("tags", "has_any", tags[:1]), logic="OR")),
+        ("E entre dimensoes com negativa", tree(cond("status", "has_none", ["ACTIVE"]), cond("adset_name", "not_contains", "zzz"),
+                                                 cond("active_count", "<", 1))),
         ("mistura: grupo com nome e data", tree(cond("ctr", ">", 1), {"type": "group", "logic": "OR", "conditions": [
             cond("status", "has_none", ["ACTIVE"]), cond("meta_created_time", ">=", dates[len(dates) // 2] if dates else "2026-01-01")]})),
     ]
@@ -189,7 +202,7 @@ def run_scenario(sc, npx: str) -> int:
         sup.execute("select set_config('request.jwt.claims', %s, false)",
                     (json.dumps({"sub": sc["actor"], "role": "authenticated"}),))
         rpc = sup.execute(
-            "select public.fetch_manager_performance_base_v145(%s::uuid, %s::date, %s::date, 'ad_name', array[%s]::uuid[],"
+            "select public.fetch_manager_performance_base_v155(%s::uuid, %s::date, %s::date, 'ad_name', array[%s]::uuid[],"
             " null, null, null, null, %s, true, false, 10000, 0, 'spend', null, false) r",
             (sc["actor"], sc["ds"], sc["de"], sc["pack_id"], ev)).fetchone()["r"]
     token, action_key = opened["token"], opened["action_key"]
@@ -220,14 +233,20 @@ def run_scenario(sc, npx: str) -> int:
                 print(f"   DIVERGE escala de {f['id']}: tela ratio={f['ratio']} dicionario ratio={specs[f['id']].ratio}")
 
         chat.execute("select set_config('app.chat_scope_token', %s, false)", (token,))
+        period = (date.fromisoformat(str(sc["ds"])[:10]), date.fromisoformat(str(sc["de"])[:10]))
+        entregaram = {r["anuncio"] for r in chat.execute(
+            "select distinct anuncio from ad_daily where dia between %s and %s", period).fetchall()}
+        so_inventario = {r["group_key"] for r in rows} - entregaram
+        print(f"   {len(so_inventario)} criativo(s) so de inventario (sem entrega) fora da comparacao")
         compared = 0
         for name, t in cases:
-            compiled = compile_criteria(t, has_event=action_key is not None)
-            tela_set = set(tela["result"][name])
+            compiled = compile_criteria(t, has_event=action_key is not None, period=period)
+            tela_set = set(tela["result"][name]) & entregaram
             if compiled.status == "none":
-                sql_set = {r["group_key"] for r in rows}   # sem criterio: todo mundo passa
+                sql_set = entregaram                        # sem criterio: todo mundo passa
             elif compiled.status == "ok":
-                sql = f"select anuncio from ad_daily group by anuncio having {compiled.sql}"
+                sql = (f"select anuncio from ad_daily where dia between '{sc['ds']}' and '{sc['de']}' "
+                       f"group by anuncio having {compiled.sql}")
                 t0 = time.perf_counter()
                 try:
                     sql_set = {r["anuncio"] for r in chat.execute(sql).fetchall()}

@@ -40,7 +40,10 @@ anúncios", "quais anúncios" e "quantas variações" se contam em `ads`; soma e
 `pack_id`, `pack` (nome, o mesmo de `ad_daily`), `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
 `status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
 `tipo_midia` ('video' | 'image' | NULL), `copies` (lista de textos principais), `headlines` (lista),
-`tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify).
+`tem_transcricao`, `url_hookify` (link para abrir o anúncio no Hookify), `ativo_de` e
+`ativo_ate` (o intervalo em que a variação esteve **entregável** neste pack, pelo
+inventário da Meta; NULL = nunca esteve no inventário do pack — só entrou por ter tido
+entrega).
 **Um anúncio pode estar em mais de um pack da conversa**: aí ele
 tem uma linha por pack. Para contar anúncios ou variações entre packs, use
 `count(distinct ad_id)` / `count(distinct anuncio)` — `count(*)` conta dobrado. Para
@@ -88,6 +91,21 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
   aparece quem teve entrega no período, e a tela conta o inventário (uma variação que não
   rodou naquele dia continua sendo uma variação do anúncio).
 - `anuncio` já vem com a regra do Manager: anúncio sem nome aparece com o próprio `ad_id`.
+
+## "Ativo": status e período
+
+- `status` (em `ads`) é o status de cada variação na última atualização do pack — o mesmo
+  que a tela mostra. **Ativo** é `status = 'ACTIVE'`; pausado tem três motivos: `PAUSED`
+  (o próprio anúncio), `ADSET_PAUSED` (o conjunto), `CAMPAIGN_PAUSED` (a campanha).
+- Um **criativo** (`anuncio`) está ativo se ALGUMA variação está ativa. Pausado é quando
+  nenhuma está, e aí vale cada motivo presente entre as variações.
+- **Quais variações contam num período** (a regra da tela): a que teve entrega nele (tem
+  linha em `ad_daily` no período) **ou** a que estava entregável nele
+  (`ativo_de <= fim and ativo_ate >= início`). Uma variação ativa que não gastou nada no
+  período continua contando — é o caso de "ativos sem entrega", e ela NÃO aparece em
+  `ad_daily`. Perguntas de contagem ("quantos anúncios ativos no conjunto X", "quais
+  conjuntos têm menos de 3 ativos") saem de `ads`, nunca de `ad_daily`.
+- "Quantos ativos agora", sem período, é só `status = 'ACTIVE'` em `ads`.
 
 ## Regras de cálculo (valem para qualquer agrupamento: anúncio, campanha, dia, pack…)
 
@@ -242,7 +260,7 @@ select date_trunc('week', d.dia)::date as semana,
        sum(d.hook_wsum) / nullif(sum(d.plays), 0) as hook,
        sum(d.spend) / nullif(sum(d.resultados), 0) as cpr
 from ad_daily d
-join ads a on a.ad_id = d.ad_id
+join ads a on a.pack_id = d.pack_id and a.ad_id = d.ad_id
 where a.tipo_midia = 'video'
 group by 1
 order by 1
@@ -256,4 +274,28 @@ select case when dia >= '2026-08-01' then 'periodo' else 'anterior' end as bloco
 from ad_daily
 where dia between '2026-07-02' and '2026-08-31'
 group by 1
+```
+
+Anúncios (variações) ativos SEM entrega no período da conversa, por conjunto:
+```sql
+select a.conjunto, count(distinct a.ad_id) as ativos_sem_entrega
+from ads a
+where a.status = 'ACTIVE'
+  and a.ativo_de <= '2026-08-31' and a.ativo_ate >= '2026-08-01'
+  and not exists (select 1 from ad_daily d
+                  where d.pack_id = a.pack_id and d.ad_id = a.ad_id
+                    and d.dia between '2026-08-01' and '2026-08-31')
+group by a.conjunto
+order by 2 desc
+```
+
+Conjuntos com menos de 3 anúncios ativos (inclusive os com zero):
+```sql
+select a.conjunto,
+       count(distinct a.ad_id) filter (where a.status = 'ACTIVE') as ativos,
+       count(distinct a.ad_id) as variacoes
+from ads a
+group by a.conjunto
+having count(distinct a.ad_id) filter (where a.status = 'ACTIVE') < 3
+order by ativos
 ```

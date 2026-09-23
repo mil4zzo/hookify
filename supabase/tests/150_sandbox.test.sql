@@ -230,8 +230,8 @@ END $$;
 DO $$ BEGIN RAISE NOTICE 'OK: sandbox 150 — 27 checagens'; END $$;
 
 -- S14 (176): chat.tags so mostra criativo que EXISTE nos packs da conversa. O dono pode
--- ter tagueado criativos de packs que o convidado nao recebeu; sem o EXISTS da view, o
--- nome deles vazaria por aqui. Sabotagem: tirar o EXISTS de chat.tags -> falha, desde
+-- ter tagueado criativos de packs que o convidado nao recebeu; sem o filtro por nome da view, o
+-- nome deles vazaria por aqui. Sabotagem: tirar o filtro de chat.tags -> falha, desde
 -- que o dono tenha tag em criativo fora do pack (no lab, o pack compartilhado tem).
 DO $$
 DECLARE n bigint; total bigint;

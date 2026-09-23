@@ -342,7 +342,8 @@ async def _run(job: MessageJob, state: RunState, *, llm: LLMClient, store: ChatS
     # 2. prompt — com o criterio de validacao de QUEM PERGUNTA, lido a cada mensagem
     # (ele pode ter mudado nas Configuracoes desde a pergunta anterior)
     crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, job.user_id, sc.action_key is not None,
-                                   {p.pack_id: p.name for p in sc.packs}, sc.owners)
+                                   {p.pack_id: p.name for p in sc.packs}, sc.owners,
+                                   (job.focus_start, job.focus_stop))
     system = build_system(sc, job.focus_start, job.focus_stop, today or datetime.now(timezone.utc).date(),
                           job.action_type_label, criteria=crit)
     tool_defs = tools.tool_definitions()
