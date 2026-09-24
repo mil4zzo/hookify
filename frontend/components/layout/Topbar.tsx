@@ -6,7 +6,6 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter, usePathname } from "next/navigation";
 import { TopbarFilters } from "@/components/layout/TopbarFilters";
-import { ChatTopbarButton } from "@/components/chat/ChatTopbarButton";
 import { Button } from "@/components/ui/button";
 import { useClientPacks } from "@/lib/hooks/useClientSession";
 import { useAuthManager } from "@/lib/hooks/useAuthManager";
@@ -773,7 +772,6 @@ export default function Topbar() {
             {/* Conectar Facebook ou Atualizar Dados Button - only show when authenticated */}
             {isAuthenticated && !isOnboardingRoute && (
               <>
-                <ChatTopbarButton />
                 {/* Stats: sourced from Zustand/IndexedDB — no dependency on connections query */}
                 {packs.length > 0 && (
                   <div className="hidden md:flex flex-col items-end gap-0 pr-3 border-r border-border">

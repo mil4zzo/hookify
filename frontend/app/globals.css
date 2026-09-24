@@ -752,3 +752,151 @@ input[type="search"]::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
 }
+
+/* ===========================================================================
+   CHAT LAUNCHER — a entrada flutuante do Analista (components/chat/ChatLauncher.tsx)
+
+   "Vivo sem incomodar": tudo lento e de baixa amplitude, nada que pisque em cor
+   cheia nem salte. Quatro camadas, cada uma com um ciclo diferente para nunca
+   sincronizarem (sincronizado vira "piscar de alerta"):
+     - halo: brilho em cone da cor primaria cujas cores giram atras do botao (9 s
+       por volta) e que respira de tamanho (4,5 s);
+     - estrelas: a grande respira (4 s), as pequenas cintilam (2,6 s e 3,4 s,
+       defasadas);
+     - reflexo: uma faixa de luz atravessa o botao a cada ~10 s;
+     - hover/foco: o halo acelera, a estrela gira um quarto de volta e o rotulo
+       desliza para fora.
+   Respondendo (data-busy), o halo gira 5x mais rapido: "pensando".
+   Tudo desliga com prefers-reduced-motion.
+   =========================================================================== */
+.chat-launcher {
+  position: relative;
+  display: inline-flex;
+  border-radius: 9999px;
+  animation: chat-launcher-in 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.chat-launcher__aura {
+  position: absolute;
+  inset: -5px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from var(--chat-launcher-angle),
+    var(--primary),
+    oklch(from var(--primary) calc(l + 0.2) c calc(h + 30)),
+    transparent 38%,
+    oklch(from var(--primary) calc(l + 0.12) c calc(h - 25)),
+    transparent 72%,
+    var(--primary)
+  );
+  filter: blur(7px);
+  opacity: 0.55;
+  animation: chat-launcher-spin 9s linear infinite, chat-launcher-breathe 4.5s ease-in-out infinite;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.chat-launcher__core {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 2.5rem;
+  min-width: 2.5rem;
+  padding: 0 0.625rem;
+  border-radius: 9999px;
+  color: white;
+  overflow: hidden;
+}
+
+/* o reflexo: faixa de luz que cruza o botao uma vez por ciclo e some no resto dele */
+.chat-launcher__core::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  /* design-system-exception: raw-color - luz branca translucida do reflexo, nao cor de tema. */
+  background: linear-gradient(105deg, transparent 35%, oklch(1 0 0 / 0.35) 50%, transparent 65%);
+  transform: translateX(-120%);
+  animation: chat-launcher-glint 10s ease-in-out 2s infinite;
+  pointer-events: none;
+}
+
+.chat-launcher__icon { flex-shrink: 0; overflow: visible; }
+
+.chat-launcher__star {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.chat-launcher__star--big {
+  animation: chat-launcher-star-breathe 4s ease-in-out infinite;
+  transition: rotate 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.chat-launcher__star--small { animation: chat-launcher-twinkle 2.6s ease-in-out 0.4s infinite; }
+.chat-launcher__star--tiny { animation: chat-launcher-twinkle 3.4s ease-in-out 1.5s infinite; }
+
+/* rotulo: largura zero em repouso; no hover/foco desliza para fora */
+.chat-launcher__label {
+  max-width: 0;
+  opacity: 0;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: max-width 0.4s ease, opacity 0.25s ease, margin 0.4s ease;
+}
+
+.chat-launcher:hover .chat-launcher__label,
+.chat-launcher:focus-visible .chat-launcher__label {
+  max-width: 12rem;
+  opacity: 1;
+  margin-left: 0.5rem;
+  margin-right: 0.25rem;
+}
+.chat-launcher:hover .chat-launcher__aura,
+.chat-launcher:focus-visible .chat-launcher__aura {
+  opacity: 0.85;
+  animation-duration: 3s, 4.5s;
+}
+.chat-launcher:hover .chat-launcher__star--big,
+.chat-launcher:focus-visible .chat-launcher__star--big { rotate: 90deg; }
+
+.chat-launcher[data-busy] .chat-launcher__aura {
+  opacity: 0.8;
+  animation-duration: 1.8s, 2s;
+}
+
+@keyframes chat-launcher-in {
+  from { opacity: 0; transform: scale(0.6) translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+/* Gira o ANGULO do cone, nao o elemento: girar o elemento funciona no circulo, mas na
+   pilula do hover a forma inteira rodava e riscava uma faixa diagonal na tela. */
+@property --chat-launcher-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes chat-launcher-spin { to { --chat-launcher-angle: 360deg; } }
+@keyframes chat-launcher-breathe {
+  0%, 100% { scale: 0.94; }
+  50% { scale: 1.06; }
+}
+@keyframes chat-launcher-star-breathe {
+  0%, 100% { scale: 1; }
+  50% { scale: 1.1; }
+}
+@keyframes chat-launcher-twinkle {
+  0%, 100% { opacity: 0.35; scale: 0.7; }
+  50% { opacity: 1; scale: 1; }
+}
+@keyframes chat-launcher-glint {
+  0%, 82% { transform: translateX(-120%); }
+  100% { transform: translateX(120%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-launcher,
+  .chat-launcher__aura,
+  .chat-launcher__core::after,
+  .chat-launcher__star { animation: none; }
+  .chat-launcher__label,
+  .chat-launcher__star--big { transition: none; }
+}
