@@ -1153,6 +1153,8 @@ Hierarquia do problema:
 
 **Regra geral aplicável:** Antes de usar `invalidateQueries` em uma mutation, perguntar: "essa mutation muda métricas/dados agregados ou só um campo derivado/display?" Se for só display, prefira `setQueriesData` para evitar amplificação. O custo de manter invalidação broad é proporcional a (componentes ativos) × (frequência da ação).
 
+**Atualização 2026-10-30 — patch e invalidação não alcançam o disco.** Desde a fase 2 do cache (resposta do Manager em IndexedDB, chave = período + packs + carimbo de frescor), `setQueriesData` e `invalidateQueries` só tocam queries em memória (gcTime 60 s). Um período visitado antes voltava do disco com o status da hora em que foi buscado. Sintoma: o "X / Y anúncios" do conjunto/criativo mudava ao trocar o período (hoje 5 ativos, hoje+ontem 3) — a RPC é monótona no período (conferido no laboratório), quem não era é o cache. **Regra:** toda mudança que não passa pelo carimbo (status, orçamento, tag, ou qualquer campo novo patchado) chama `markAnalyticsChanged('all' | 'parents')` antes do patch/invalidação; o persister descarta a resposta cujo `fetched_at` (hora do pedido, posto pelo `useAdPerformance`) é anterior. `dataUpdatedAt` não serve: o patch manual o renova sem renovar o resto da linha. Ver [frontend/lib/api/analyticsPersister.ts](../frontend/lib/api/analyticsPersister.ts).
+
 ---
 
 ## Eliminação da probe de `available_conversion_types` (D + C + B)
@@ -2601,6 +2603,31 @@ o mesmo mecanismo do leadscore. Não foi movido porque a decisão de produto é 
 evidência eu exijo antes de confiar" é tolerância a risco pessoal, não propriedade
 da campanha. Se a divergência aparecer na prática entre dois membros, reabre-se
 **com evidência** — não por argumento.
+
+## Critério na pasta: um dono por galho, e quem manda é a pasta do DONO do pack (2026-11-09, migrations 185–187)
+
+O critério continua gravado no pack (a revogação de 2026-08-18 vale: nada de "default de
+quem?"). O que mudou: a pasta pode **guardar** um critério e copiá-lo nos packs que estão e
+nos que entrarem. Para não voltar a pergunta "de quem é o valor?", três regras:
+
+1. **Um dono por galho.** Se uma pasta (ou ancestral) define critério, nada abaixo dela o
+   edita. Definir numa pasta apaga o das subpastas; pasta arrastada para dentro de uma que
+   manda perde o próprio. **Rejeitado:** "o mais específico vence" (subpasta/pack
+   sobrescrevendo a mãe) — fragmenta, e a configuração é escondida demais para alguém
+   perceber a exceção.
+2. **Trava por campo (opção A).** Só os campos que a pasta define travam no pack (no CPR
+   alvo, só os eventos dela). **Rejeitado:** travar o critério inteiro — pasta que só define
+   CPR congelava o corte de MQL de cada pack num valor diferente, sem ninguém poder arrumar.
+3. **Quem manda é a pasta onde o DONO colocou o pack.** Pack compartilhado sozinho é
+   arquivado por quem recebeu nas pastas DELE (uma linha por pessoa em
+   `pack_folder_members`), mas o critério é um só. O arquivamento de quem recebeu nunca
+   governa, e pack compartilhado com você **não entra** numa pasta sua com critério (o mover
+   é recusado). Pasta compartilhada é outra coisa: é a mesma árvore (como no Drive).
+
+Achado pela revisão independente (o que a primeira versão deixava passar): checar "quem
+manda" só pelas pastas que **quem edita** enxerga deixava o convidado mudar o critério do
+pack da dona; e a ação "pela pasta" confiava na lista de packs do navegador. Prova:
+`supabase/tests/187_criterio_da_pasta.test.sql` (17 asserções, 7 sabotagens).
 
 ## Reconexão do Google em pack compartilhado grava no silo do dono (Opção B)
 
@@ -4434,6 +4461,28 @@ mantendo os grants explícitos a anon/authenticated/service_role), testada no la
 suíte rodando — e vale por si, antes do chat. Teste de sabotagem roda como o papel novo,
 nunca como superuser (superuser passa por qualquer buraco e não prova nada).
 
+> **Correção (2026-10-14): NÃO era latente.** O Supabase dá EXECUTE **explícito** a `anon`
+> e `authenticated` em toda função nova de `public` (default privileges próprios, à parte do
+> PUBLIC). O inventário positivo em produção (`has_function_privilege('anon', …)`) achou 10
+> SECURITY DEFINER executáveis pela chave publicável, pela porta normal do PostgREST
+> (`/rest/v1/rpc/…`), sem papel novo nenhum. Duas falhas se somam:
+> - **A trava `IF auth.uid() IS NOT NULL AND auth.uid() <> p_user_id` deixa o anônimo
+>   passar** (para ele `auth.uid()` é NULL). Assim estão `clear_ad_metrics_enrichment`, que
+>   apaga o leadscore de um pack, e `ad_performance_rollup_rebuild`. O desenho certo é
+>   `is distinct from`, com exceção explícita para o `service_role` quando ele precisa entrar.
+> - **Auxiliares sem trava nenhuma:** `ad_metrics_enrichment_targets` (lista ids/datas do
+>   pack alheio) e `ad_performance_rollup_apply` (força recálculo). Já
+>   `fetch_manager_rankings_core_v2`, apesar de não ter trava própria, **não vaza**: delega
+>   para `fetch_manager_performance_base_v155`, que trava com `is distinct from`. Ao
+>   inventariar travas, siga a cadeia: a trava pode morar na função chamada.
+>
+> Prova do furo: `POST /rest/v1/rpc/clear_ad_metrics_enrichment` só com a apikey,
+> `p_dry_run=true` e ids inventados → HTTP 200 (depois da 180, aplicada em 2026-10-20: 401 e
+> zero SECURITY DEFINER executáveis por `anon`). Correção: migration 180 (anon fora de toda
+> SECURITY DEFINER de `public`, `authenticated` fora dos auxiliares internos, default por
+> schema revogado). A prova de qualquer função nova é o inventário positivo por papel,
+> nunca "PUBLIC não executa".
+
 **3. Um banco Micro de 60 conexões não comporta "4 conexões por worker".** 4 × 4 workers =
 16 fora do `db_slot`, no mesmo banco que caiu por 53300 em 2026-08-24. Pool de 1 por
 worker, `min_size=0`, `statement_cache_size=0` (Supavisor em transaction mode), e subir
@@ -5437,3 +5486,97 @@ Trocado para a v155, apareceram 93 divergências; corrigido, zero.
 período OU o intervalo do inventário cruza o período" (no chat: `chat.ads.ativo_de/ativo_ate`,
 migration 176); (2) diferencial é contra a versão que a tela chama hoje, nunca contra uma versão
 antiga que sobrou no banco para rollback.
+---
+
+## Critério de vários packs na mesma tela: resolver por linha, não pela tela (2026-09-23)
+
+**Data:** 2026-09-23 · status: **implementado na F2 da economia do lead (74fe85f, 2026-09-24)**; o corte de MQL segue pendente (plano: `documentation/plano-economia-do-lead.md`, decisão D27)
+
+**Contexto:** quando vários packs estão selecionados e cada um tem o seu critério, o app
+resolvia o critério para a tela inteira: se os packs discordam, o número some de todas as
+linhas (é a regra do corte de MQL, espelhada em `resolveJudgment.ts`, no backend e no SQL).
+A economia do lead (teto de CPL e margem por anúncio) nasceu copiando essa regra.
+
+**Decisão (proposta do idealizador):** a economia do lead é resolvida **por linha**. Cada
+linha do Manager usa o cadastro dos packs de onde vêm os anúncios dela (`pack_ids` da
+linha); só a linha que junta packs com cadastros diferentes fica indisponível. A média
+pondera o resultado de cada linha pelos leads com nota — com um cadastro só, dá o mesmo
+número da conta sobre o histograma somado — e o cabeçalho avisa quando alguma linha ficou
+de fora.
+
+**Por que não a regra da tela:** o número de uma linha só depende do critério do pack dos
+leads dela, e um anúncio individual pertence a um pack só (medido). A regra da tela apagava
+tudo por causa de uma diferença que só afeta as linhas mistas, que só existem na visão
+agrupada por nome.
+
+**Pendente, de propósito:** o corte de MQL continua com a regra da tela. A mesma troca vale
+para ele, mas foi deixada para depois da economia do lead para não misturar as frentes. A
+troca mexe nos três lugares que precisam concordar (`resolveJudgment.ts`,
+`_resolve_mql_leadscore_min`, `resolve_pack_mql_leadscore_min`). Memória:
+`lead_economics_row_resolution_and_mql_followup.md`.
+
+---
+
+## Métrica que depende de contexto de uma tela só não pode ser oferecida nas outras (2026-09-24)
+
+**Contexto:** os campos do motor de regras (filtros do Manager, grupos do Boards, Critério,
+/insights) nascem da lista de métricas do Manager (`MANAGER_METRIC_KEYS` → `buildMetricField`).
+Teto de CPL e Margem precisam do cadastro de cada pack da linha (`leadEconomicsByPack`), que
+só o Manager passa ao avaliador — em qualquer outra tela responderiam "sem dado" em todas as
+linhas, e um filtro sobre elas zeraria a tela sem erro (a falha registrada em "campo oferecido
+responde?").
+
+**Decisão:** a definição da métrica ganha `requiresLeadEconomics`; o campo nasce com
+`availableIn: ["manager", "manager-children"]`, só é oferecido quando algum pack selecionado
+tem cadastro, e fica fora da ordenação dos Boards. Métrica nova que dependa de contexto
+próprio de uma tela segue o mesmo caminho. Memória: `rule_engine_offered_field_must_be_answerable.md`.
+
+
+### Pack compartilhado dentro da pasta (2026-11-09, migrations 187/188/189/190)
+
+A regra vale nos dois sentidos, para a pasta nunca dizer uma coisa e o pack fazer outra:
+
+- Pack compartilhado comigo **não entra** em pasta minha com critério (`judgment_move_conflicts`).
+- Pasta que **já tem** pack compartilhado (ela ou subpastas) **não define** critério
+  (`judgment_archived_packs`; o banco recusa com `folder_has_shared_packs`). A tela pergunta
+  *antes* de abrir o formulário — descobrir ao salvar, com tudo preenchido, foi rejeitado.
+- Mover ou criar pasta com tais packs para onde já há critério também é recusado
+  (`judgment_place_conflicts`, e a checagem de `create_folder`).
+- Só conta arquivamento de quem **ainda recebe** o pack (188): o dono revogando o compartilhamento
+  deixa a linha de arquivamento para trás, e sem isso a pasta ficava travada sem saída.
+- Arrastar pasta com critério para quem manda **apaga** o critério dela: pede confirmação. Pack que
+  entra com valor próprio diferente também (só quando há valor a perder).
+
+**Segunda revisão (189):** (1) a linha de arquivamento de quem recebia o pack agora SOME junto com o
+compartilhamento (gatilho `trg_pack_shares_drop_archive` em `pack_shares`) — só a de quem não é dono
+nem contribuiu; sem isso, recompartilhar ressuscitava o fantasma dentro de pasta que já manda.
+(2) `judgment_move_conflicts` não acusa mais o pack que o dono JÁ contribuiu para a árvore da pasta
+(mover só reposiciona, não cria arquivamento). Depois de arrastar pasta, a rota devolve
+`judgment_reconciled`/`judgment_reconcile_failed`: a tela relê as pastas e avisa se a limpeza do
+critério falhou (antes ficava calada, com dois donos no mesmo galho).
+
+**Trava no banco (190):** três gatilhos recusam o estado proibido mesmo por escrita direta, sob o mesmo
+trinco de árvore (`folders_tree:<dono>`) das RPCs: `trg_pfm_judgment_guard` (arquivar pack alheio em
+pasta que manda), `trg_folders_judgment_guard` (levar pasta com pack arquivado para dentro de quem manda;
+gravar `judgment` direto em pasta governada ou com pack arquivado). As rotas seguem checando antes (mensagem
+com nomes); o gatilho é a rede e fecha a corrida (vira 409, `judgment_shared_pack_conflict`). Testes SQL
+que simulam "dado antigo" desligam o gatilho só naquele passo. Não é reescrita retroativa: pasta antiga com
+critério + pack arquivado continua como está (em produção: 0), só o NOVO movimento é recusado — e
+`dissolve_folder` de uma pasta assim também seria recusado ao subir o pack para uma mãe que manda.
+
+**Furos da revisão da 190 (191):** o revisor reproduziu cinco: (1) o dono da árvore não conseguia reposicionar pela RPC um pack que o colaborador contribuiu (INSERT ... ON CONFLICT: o gatilho via a linha proposta, `contributed=false`, e recusava, embora o conflito preserve `contributed=true`) — agora o INSERT sobre linha contribuída existente passa; (2) `UPDATE` de `pack_id`/`user_id` contornava o gatilho (só olhava `folder_id`/`contributed`); (3) linha de arquivamento criada ANTES do compartilhamento (a RLS só exige `user_id = auth.uid()`) ressuscitava depois — `trg_pack_shares_ghost_guard` apaga, ao nascer o share, a linha que cairia em pasta que manda (em pasta livre ela fica: vira arquivamento legítimo); (4) pasta criada já com `judgment` (INSERT) ignorava o dono único; (5) `UPDATE parent_id + judgment` juntos lia o pai antigo. **Limites aceitos, não corrigidos:** profundidade >50 níveis cega `_folder_judgment_owner` (herdado da 187); deadlock 40P01 raro entre UPDATE direto e RPC na mesma linha (o retry absorve); reorganizar dentro de região antiga já governada é recusado. **Chave composta (192, aplicada em 2026-11-12):** `pack_folder_members (folder_id, user_id) → folders(id, user_id) ON DELETE CASCADE`. Antes, nada impedia uma linha apontar para pasta de OUTRA árvore (a RLS só exige `user_id = auth.uid()`): quem soubesse o UUID da pasta alheia lia o critério dela (`pack_judgment_governors`) e descobria se existe/manda (os gatilhos da 190 respondem diferente). O único escritor, `move_packs_to_folder`, sempre gravou em nome do dono da árvore (`v_tree`), então a regra já valia para todo dado real (produção: 0 de 57 violavam); o teste A19e prova o fluxo do editor sob a chave. A chave simples antiga `folder_id → folders(id)` ficou (redundante, sem custo que se meça com 57 linhas).
+
+Limite conhecido: pasta antiga com critério e pack arquivado não edita pela tela (em produção havia 0 pastas com critério quando a 187 entrou).
+
+
+## Meta `/copies` de anúncio com `creative_parameters` não herda tudo do criativo (2026-11-01)
+
+Medido em v26 com `backend/scripts/meta_write_smoke.py` (escrita real, tudo pausado e apagado):
+
+1. **`media_sourcing_spec`** (mídia flexível) é herdado com a mídia antiga e a Meta recusa
+   a cópia (subcode 4931013). Correção: `swap_media_sourcing_spec` troca a mídia também ali.
+2. **`degrees_of_freedom_spec`**: recurso Advantage+ novo nasce no padrão da Meta
+   (`video_filtering` OPT_OUT → OPT_IN). Correção: a cópia manda as escolhas do modelo explícitas.
+
+O smoke compara texto, CTA, mídia, multi-anunciante e os 83 recursos com o modelo; `--force-fallback`
+cobre o plano B (criativo + anúncio do zero).

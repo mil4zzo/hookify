@@ -6,6 +6,8 @@
 // monetárias na moeda de `currency`. O viewer replica a formatação do modal de
 // detalhamento — não re-escale aqui.
 
+import { METRIC_DEFINITIONS } from "@/lib/metrics/definitions";
+
 export type ShareMediaType = "video" | "image";
 
 export interface ShareItemMedia {
@@ -31,6 +33,9 @@ export const SHARE_METRIC_KEYS = [
   "spend", "frequency", "impressions", "reach",
   // Contagens de contexto (subtítulos)
   "results", "clicks", "mql_count",
+  // Economia do lead (plano-economia-do-lead.md, D18 revista em 2026-09-30): vão no
+  // link como qualquer outra métrica. Chaves imutáveis — links já criados as citam.
+  "cpl_ceiling", "cpl_actual", "leads_scored", "lead_margin",
 ] as const;
 
 export type ShareMetricKey = (typeof SHARE_METRIC_KEYS)[number];
@@ -45,23 +50,37 @@ export const MAX_HIGHLIGHT_METRICS = 2;
  * detalhamento. As de "Visibilidade" (spend/frequency/impressions/reach) não
  * têm média no modal e portanto aparecem sem cor/delta — igual lá.
  */
+// Rótulos vêm das definições de métrica: uma fonte só para Manager, modal e link público.
+const defLabel = (key: keyof typeof METRIC_DEFINITIONS): string => METRIC_DEFINITIONS[key].label;
+
+// Getter: o rótulo é lido na hora (o idioma pode mudar com o modal aberto).
+const opt = (key: ShareMetricKey & keyof typeof METRIC_DEFINITIONS) => ({
+  key,
+  get label() {
+    return defLabel(key);
+  },
+});
+
 export const SHARE_HIGHLIGHT_OPTIONS: Array<{ key: ShareMetricKey; label: string }> = [
-  { key: "spend", label: "Spend" },
-  { key: "cpr", label: "CPR" },
-  { key: "cpmql", label: "CPMQL" },
-  { key: "cpc", label: "CPC" },
-  { key: "cpm", label: "CPM" },
-  { key: "ctr", label: "CTR" },
-  { key: "website_ctr", label: "Link CTR" },
-  { key: "connect_rate", label: "Connect Rate" },
-  { key: "page_conv", label: "Page Conv" },
-  { key: "scroll_stop", label: "Scroll Stop" },
-  { key: "hook", label: "Hook" },
-  { key: "hold_rate", label: "Hold Rate" },
-  { key: "video_watched_p50", label: "50% View" },
-  { key: "frequency", label: "Frequency" },
-  { key: "impressions", label: "Impressions" },
-  { key: "reach", label: "Reach" },
+  opt("spend"),
+  opt("cpr"),
+  opt("cpmql"),
+  opt("cpc"),
+  opt("cpm"),
+  opt("ctr"),
+  opt("website_ctr"),
+  opt("connect_rate"),
+  opt("page_conv"),
+  opt("scroll_stop"),
+  opt("hook"),
+  opt("hold_rate"),
+  opt("video_watched_p50"),
+  opt("frequency"),
+  opt("impressions"),
+  opt("reach"),
+  opt("cpl_ceiling"),
+  opt("cpl_actual"),
+  opt("lead_margin"),
 ];
 
 export interface ShareItem {

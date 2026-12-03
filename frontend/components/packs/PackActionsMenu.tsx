@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import React, { useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconRotateClockwise, IconFolderSymlink, IconCalendarEvent, IconMicrophone, IconTargetArrow, IconTableExport, IconPencil, IconTrash, IconUsers, IconHistory, IconLogout } from "@tabler/icons-react";
@@ -9,6 +10,7 @@ import { api } from "@/lib/api/endpoints";
 import { useClientPacks } from "@/lib/hooks/useClientSession";
 import { showError, showSuccess } from "@/lib/utils/toast";
 import type { AdsPack } from "@/lib/types";
+import { canRedefinePack } from "@/lib/utils/folderShares";
 
 export interface PackActionsMenuProps {
   pack: AdsPack;
@@ -30,6 +32,8 @@ export interface PackActionsMenuProps {
   onEditDateRange?: (pack: AdsPack) => void;
   onTranscribeAds?: (packId: string, packName: string) => void;
   onEditJudgment?: (pack: AdsPack) => void;
+  /** Nome da pasta que define o critério deste pack (ele não edita o próprio). */
+  judgmentGovernedBy?: string | null;
   onEditSheetIntegration?: (pack: AdsPack) => void;
   onDeleteSheetIntegration?: (pack: AdsPack) => void;
 }
@@ -58,9 +62,11 @@ export function PackActionsMenu({
   onEditDateRange,
   onTranscribeAds,
   onEditJudgment,
+  judgmentGovernedBy,
   onEditSheetIntegration,
   onDeleteSheetIntegration,
 }: PackActionsMenuProps) {
+  const t = useTranslations("packs.actionsMenu");
   const { removePack } = useClientPacks();
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
   const [isActivityDialogOpen, setIsActivityDialogOpen] = useState(false);
@@ -71,18 +77,19 @@ export function PackActionsMenu({
   const isViewer = pack.shared_role === "viewer";
   const hasJudgmentOverride =
     (pack.mql_leadscore_min !== null && pack.mql_leadscore_min !== undefined) ||
-    (pack.target_cpr !== null && pack.target_cpr !== undefined);
+    (pack.target_cpr !== null && pack.target_cpr !== undefined) ||
+    (pack.lead_economics !== null && pack.lead_economics !== undefined);
 
   const spreadsheetRenamedFrom = pack.sheet_integration?.spreadsheet_renamed_from || null;
-  const renameNotice = spreadsheetRenamedFrom ? `Renomeada: antes era ${spreadsheetRenamedFrom}.` : null;
+  const renameNotice = spreadsheetRenamedFrom ? t("renamedFrom", { name: spreadsheetRenamedFrom }) : null;
 
   const handleLeavePack = async () => {
-    if (!confirm(`Sair do pack "${pack.name}"? Você deixará de ver os dados dele.`)) return;
+    if (!confirm(t("leaveConfirm", { name: pack.name }))) return;
     setIsLeaving(true);
     try {
       await api.packShares.leave(pack.id);
       removePack(pack.id);
-      showSuccess(`Você saiu do pack "${pack.name}".`);
+      showSuccess(t("leftOk", { name: pack.name }));
     } catch (e: any) {
       showError(e);
     } finally {
@@ -95,45 +102,40 @@ export function PackActionsMenu({
       <DropdownMenu open={disabled ? false : undefined}>
         <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
         <DropdownMenuContent align={align} side={side}>
-          <DropdownMenuItem onClick={() => onRefresh(pack.id)} disabled={isUpdating}>
-            <IconRotateClockwise className="w-4 h-4 mr-2" />
-            Atualizar pack
+          <DropdownMenuItem icon={<IconRotateClockwise />} onClick={() => onRefresh(pack.id)} disabled={isUpdating}>
+            {t("refresh")}
           </DropdownMenuItem>
           {onMove && (
-            <DropdownMenuItem onClick={() => onMove(pack)}>
-              <IconFolderSymlink className="w-4 h-4 mr-2" />
-              Mover para pasta…
+            <DropdownMenuItem icon={<IconFolderSymlink />} onClick={() => onMove(pack)}>
+              {t("moveTo")}
             </DropdownMenuItem>
           )}
-          {onEditDateRange && !isSharedGuest && (
-            <DropdownMenuItem onClick={() => onEditDateRange(pack)} disabled={isUpdating}>
-              <IconCalendarEvent className="w-4 h-4 mr-2" />
-              Editar período
+          {onEditDateRange && canRedefinePack(pack) && (
+            <DropdownMenuItem icon={<IconCalendarEvent />} onClick={() => onEditDateRange(pack)} disabled={isUpdating}>
+              {t("editPeriod")}
             </DropdownMenuItem>
           )}
           {onTranscribeAds && !isSharedGuest && (
-            <DropdownMenuItem onClick={() => onTranscribeAds(pack.id, pack.name)} disabled={isUpdating}>
-              <IconMicrophone className="w-4 h-4 mr-2" />
-              Transcrever anúncios
+            <DropdownMenuItem icon={<IconMicrophone />} onClick={() => onTranscribeAds(pack.id, pack.name)} disabled={isUpdating}>
+              {t("transcribe")}
             </DropdownMenuItem>
           )}
           {onEditJudgment && !isViewer && (
-            <DropdownMenuItem onClick={() => onEditJudgment(pack)}>
-              <IconTargetArrow className="w-4 h-4 mr-2" />
-              <div className="flex flex-col items-start">
-                <span>Critérios de julgamento</span>
-                {hasJudgmentOverride && <span className="text-2xs text-muted-foreground">Este pack usa critérios próprios</span>}
-              </div>
+            <DropdownMenuItem
+              icon={<IconTargetArrow />}
+              description={judgmentGovernedBy ? t("judgmentGoverned", { folder: judgmentGovernedBy }) : hasJudgmentOverride ? t("judgmentOwn") : undefined}
+              onClick={() => onEditJudgment(pack)}
+            >
+              {t("judgment")}
             </DropdownMenuItem>
           )}
           {pack.sheet_integration ? (
             <>
-              <DropdownMenuItem disabled className="opacity-100">
-                <IconTableExport className="w-4 h-4 mr-2 text-success" />
+              <DropdownMenuItem icon={<IconTableExport className="text-success" />} disabled className="opacity-100">
                 <div className="flex flex-col items-start">
-                  <span className="text-xs font-medium text-success">Planilha conectada</span>
+                  <span className="text-xs font-medium text-success">{t("sheetConnected")}</span>
                   <span className="text-xs text-muted-foreground">
-                    {pack.sheet_integration.spreadsheet_name || "Planilha"} • {pack.sheet_integration.worksheet_title || "Aba"}
+                    {pack.sheet_integration.spreadsheet_name || t("sheetFallback")} • {pack.sheet_integration.worksheet_title || t("tabFallback")}
                   </span>
                   {/* Largura travada: o nome antigo é texto do usuário e pode ser
                       longo — sem isto ele esticaria o menu inteiro. */}
@@ -145,42 +147,46 @@ export function PackActionsMenu({
                 </div>
               </DropdownMenuItem>
               {onEditSheetIntegration && !isSharedGuest && (
-                <DropdownMenuItem onClick={() => onEditSheetIntegration(pack)}>
-                  <IconPencil className="w-4 h-4 mr-2" />
-                  Editar integração
+                <DropdownMenuItem icon={<IconPencil />} onClick={() => onEditSheetIntegration(pack)}>
+                  {t("editIntegration")}
                 </DropdownMenuItem>
               )}
               {onDeleteSheetIntegration && !isSharedGuest && (
-                <DropdownMenuItem onClick={() => onDeleteSheetIntegration(pack)} className="text-destructive focus:text-destructive focus:bg-destructive-10">
-                  <IconTrash className="w-4 h-4 mr-2" />
-                  Desconectar planilha
+                <DropdownMenuItem icon={<IconTrash />} onClick={() => onDeleteSheetIntegration(pack)} className="text-destructive focus:text-destructive focus:bg-destructive-10">
+                  {t("disconnectSheet")}
                 </DropdownMenuItem>
               )}
             </>
           ) : null}
           {!isSharedGuest && (
-            <DropdownMenuItem onClick={() => setIsShareDialogOpen(true)}>
-              <IconUsers className="w-4 h-4 mr-2" />
-              Compartilhar
+            <DropdownMenuItem icon={<IconUsers />} onClick={() => setIsShareDialogOpen(true)}>
+              {t("share")}
             </DropdownMenuItem>
           )}
           {/* Qualquer membro lê o histórico, viewer inclusive: todos já veem os
               EFEITOS das ações, esconder o autor não protegeria nada. */}
-          <DropdownMenuItem onClick={() => setIsActivityDialogOpen(true)}>
-            <IconHistory className="w-4 h-4 mr-2" />
-            Histórico
+          <DropdownMenuItem icon={<IconHistory />} onClick={() => setIsActivityDialogOpen(true)}>
+            {t("history")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {isSharedGuest ? (
+          {isSharedGuest && pack.shared_via_folder && pack.shared_role === "editor" ? (
+            // Editor de uma pasta compartilhada age como o dono (181), inclusive exclui.
+            <DropdownMenuItem icon={<IconTrash />} onClick={() => onRemove(pack.id)} className="text-destructive focus:text-destructive focus:bg-destructive-10">
+              {t("removePack")}
+            </DropdownMenuItem>
+          ) : isSharedGuest && pack.shared_via_folder ? (
+            // Vem pela pasta: sair só deste pack não dá — o acesso voltaria por ela.
+            <DropdownMenuItem icon={<IconLogout />} disabled description={t("leaveViaFolder")}>
+              {t("leavePack")}
+            </DropdownMenuItem>
+          ) : isSharedGuest ? (
             // Convidado não apaga o pack do dono — ele SAI (remove o próprio grant).
-            <DropdownMenuItem onClick={handleLeavePack} disabled={isLeaving} className="text-destructive focus:text-destructive focus:bg-destructive-10">
-              <IconLogout className="w-4 h-4 mr-2" />
-              Sair do pack
+            <DropdownMenuItem icon={<IconLogout />} onClick={handleLeavePack} disabled={isLeaving} className="text-destructive focus:text-destructive focus:bg-destructive-10">
+              {t("leavePack")}
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem onClick={() => onRemove(pack.id)} className="text-destructive focus:text-destructive focus:bg-destructive-10">
-              <IconTrash className="w-4 h-4 mr-2" />
-              Remover pack
+            <DropdownMenuItem icon={<IconTrash />} onClick={() => onRemove(pack.id)} className="text-destructive focus:text-destructive focus:bg-destructive-10">
+              {t("removePack")}
             </DropdownMenuItem>
           )}
         </DropdownMenuContent>

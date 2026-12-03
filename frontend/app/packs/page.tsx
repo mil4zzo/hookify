@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { Fragment, useState, useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { PackCard } from "@/components/packs/PackCard";
@@ -17,13 +18,14 @@ import { useAdAccountsDb, useInvalidatePackAds } from "@/lib/api/hooks";
 import { GoogleSheetIntegrationDialog } from "@/components/ads/GoogleSheetIntegrationDialog";
 import { useClientAuth, useClientPacks } from "@/lib/hooks/useClientSession";
 import { useOnboardingGate } from "@/lib/hooks/useOnboardingGate";
-import { showSuccess, showError } from "@/lib/utils/toast";
+import { showSuccess, showError, showWarning } from "@/lib/utils/toast";
 import { api } from "@/lib/api/endpoints";
-import { IconFilter, IconPlus, IconTrash, IconChartBar, IconSearch, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconRefresh, IconChevronLeft, IconChevronRight, IconPencil, IconFolderPlus, IconFolderSymlink, IconSortAscending, IconSortDescending } from "@tabler/icons-react";
+import { IconFilter, IconPlus, IconTrash, IconChartBar, IconSearch, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconRefresh, IconChevronLeft, IconChevronRight, IconPencil, IconFolderPlus, IconFolderSymlink, IconLogout, IconSortAscending, IconSortDescending, IconTargetArrow } from "@tabler/icons-react";
 
 import { FilterRule, ClearEnrichmentResult } from "@/lib/api/schemas";
 import { AdsPack } from "@/lib/types";
 import { useFormatCurrency } from "@/lib/utils/currency";
+import { findAdAccountCurrency } from "@/lib/utils/packJudgmentForm";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageActions } from "@/components/common/PageActions";
 import { StatePanel, InlineNotice } from "@/components/common/States";
@@ -36,6 +38,7 @@ import { usePackRefresh, type RefreshToggles } from "@/lib/hooks/usePackRefresh"
 import { usePackCreation } from "@/lib/hooks/usePackCreation";
 import { MetaIcon, GoogleSheetsIcon } from "@/components/icons";
 import { logger } from "@/lib/utils/logger";
+import { formatLocaleDate, formatLocaleNumber, getAppLocale } from "@/lib/i18n/locale";
 import { usePackSortStore } from "@/lib/store/packSort";
 import { PACK_SORT_OPTIONS, filterPacksBySearch, sortPacks, type PackSortKey, type PackSortDirection } from "@/lib/utils/packSort";
 import { useMultiSelect } from "@/lib/hooks/useMultiSelect";
@@ -47,14 +50,35 @@ import { cn } from "@/lib/utils/cn";
 import { isPackRefreshingOnServer } from "@/lib/utils/packRefreshState";
 import { useFolders } from "@/lib/hooks/useFolders";
 import { ALL_PACKS_VIEW, PackFolderTree, TreeRowMenuTrigger, type FolderView } from "@/components/packs/PackFolderTree";
-import { FolderActionsMenu } from "@/components/packs/FolderActionsMenu";
+import { FolderActionsMenu, type FolderPackAction } from "@/components/packs/FolderActionsMenu";
 import { PackActionsMenu } from "@/components/packs/PackActionsMenu";
 import { MoveToFolderDialog } from "@/components/packs/MoveToFolderDialog";
 import { FolderCard } from "@/components/packs/FolderCard";
 import { PacksActionsSkeleton, PacksLibrarySkeleton } from "@/components/packs/PacksLibrarySkeleton";
 import { FolderNameDialog } from "@/components/packs/FolderNameDialog";
-import { filterFolderTree, flattenTree, folderPath, subtreeIds } from "@/lib/utils/folderTree";
-import type { PackFolder } from "@/lib/types";
+import { foldersLosingJudgment, judgmentGovernor, packsLosingJudgment } from "@/lib/utils/folderJudgment";
+import { filterFolderTree, flattenTree, folderPath, planFolderMove, subtreeIds, type FolderDropEdge } from "@/lib/utils/folderTree";
+import {
+  absorbedDirect,
+  canEditFolder,
+  canMovePack,
+  canPlaceFolder,
+  canRedefinePack,
+  canRestructureFolder,
+  describePeople,
+  effectiveGrantees,
+  folderDissolveImpact,
+  folderMoveImpact,
+  isEmptyDelta,
+  isOwnFolder,
+  packMoveDelta,
+  returningPacks,
+  type ForeignPlacement,
+  type AbsorbedDirect,
+  type AccessDelta,
+} from "@/lib/utils/folderShares";
+import { FolderShareDialog } from "@/components/packs/FolderShareDialog";
+import type { FolderShareEntry, PackFolder } from "@/lib/types";
 
 const STORAGE_KEY_DATE_RANGE = "hookify-packs-date-range";
 const STORAGE_KEY_REFRESH_TOGGLES = "hookify:refresh-toggles";
@@ -65,13 +89,20 @@ const DEFAULT_REFRESH_TOGGLES: RefreshToggles = {
   transcription: false,
 };
 
+/** "2026-10-31" -> data no formato do idioma (31/10/2026 em pt-BR). */
+const formatIsoDate = (s: string) => {
+  const [y, m, d] = s.split("-");
+  return formatLocaleDate(new Date(Number(y), Number(m) - 1, Number(d)));
+};
+
 // Mesmas props de layout da página real, para o esqueleto ocupar o mesmo lugar.
 function PacksPageSkeleton() {
+  const t = useTranslations("packs.page");
   return (
     <PageContainer
       variant="standard"
-      title="Biblioteca"
-      description="Gerencie seus Packs de anúncios."
+      title={t("title")}
+      description={t("subtitle")}
       contentScroll
       className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
       contentClassName="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
@@ -158,6 +189,11 @@ const FILTER_FIELDS = [
 const FILTER_OPERATORS = ["CONTAIN", "EQUAL", "NOT_EQUAL", "NOT_CONTAIN", "STARTS_WITH", "ENDS_WITH"];
 
 export default function PacksPage() {
+  const t = useTranslations("packs.page");
+  const ta = useTranslations("packs.access");
+  const ts = useTranslations("packs.share");
+  const tc = useTranslations("packs.common");
+  const strong = (c: React.ReactNode) => <strong>{c}</strong>;
   const formatCurrency = useFormatCurrency();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -290,7 +326,7 @@ export default function PacksPage() {
 
   // ── Pastas (migration 168) ────────────────────────────────────────────────
   // O agrupamento é derivado no cliente sobre os packs que a página já carregou.
-  const { rootBuckets, buckets, bucketById, loosePacks, folderIdByPack, isLoading: isLoadingFolders, createFolder, renameFolder, deleteFolder, moveFolder, movePacks, undoMove } = useFolders(packs);
+  const { folders: allFolders, folderShares, directShares, leaveFolder, reload: reloadFolders, rootBuckets, buckets, bucketById, loosePacks, folderIdByPack, isLoading: isLoadingFolders, createFolder, renameFolder, deleteFolder, moveFolder: moveFolderNow, movePacks, undoMove } = useFolders(packs);
   // A Biblioteca só é desenhada com packs E pastas na mão: sem esperar as pastas, a
   // grade mostrava todos os packs soltos por um instante e eles "pulavam" para dentro.
   const isLoadingLibrary = isLoadingPacks || isLoadingFolders;
@@ -302,6 +338,14 @@ export default function PacksPage() {
   // `parentId` só na criação: onde a pasta nova nasce (null = raiz).
   const [folderDialog, setFolderDialog] = useState<{ mode: "create" | "rename"; folder?: PackFolder; packIds: string[]; parentId?: string | null } | null>(null);
   const [folderToDelete, setFolderToDelete] = useState<PackFolder | null>(null);
+  // Pasta compartilhada (migration 181): o diálogo de convidar e o aviso ANTES de um
+  // gesto que concede ou retira acesso (mover pack/pasta para dentro ou fora de uma
+  // pasta compartilhada). Sem o aviso, o pack movido passaria a ser visto por outras
+  // pessoas em silêncio — a razão da Decisão 3 da 168.
+  const [folderShareTarget, setFolderShareTarget] = useState<PackFolder | null>(null);
+  const [accessGuard, setAccessGuard] = useState<{ title: string; message: React.ReactNode; confirmText: string; run: () => void } | null>(null);
+  // Sair de uma pasta compartilhada com o usuário (confirmação antes: os packs dela somem da tela).
+  const [folderToLeave, setFolderToLeave] = useState<PackFolder | null>(null);
 
   const currentBucket = useMemo(() => (folderView && folderView !== ALL_PACKS_VIEW ? bucketById.get(folderView) ?? null : null), [bucketById, folderView]);
 
@@ -315,8 +359,10 @@ export default function PacksPage() {
   // buscando, a grade é a de "Todos os packs"; limpar a busca devolve a vista de antes.
   const gridView: FolderView = isSearching ? ALL_PACKS_VIEW : folderView;
   const isAllView = gridView === ALL_PACKS_VIEW;
-  // Pasta onde um pack criado agora vai parar (a aberta; buscando, nenhuma).
-  const creationFolder = gridView && !isAllView ? currentBucket?.folder ?? null : null;
+  // Pasta onde um pack criado agora vai parar (a aberta; buscando, nenhuma). Pasta
+  // compartilhada só para leitura não recebe: o pack nasce solto.
+  const openFolder = gridView && !isAllView ? currentBucket?.folder ?? null : null;
+  const creationFolder = openFolder && canEditFolder(openFolder) ? openFolder : null;
 
   // O universo da tela: na raiz, os packs SOLTOS (os em pasta estão colapsados nela);
   // dentro de uma pasta, só os dela; em "Todos", todos. A busca filtra por cima.
@@ -389,6 +435,68 @@ export default function PacksPage() {
   const selectedPackIds = useMemo(() => selectedPacksList.map((p) => p.id), [selectedPacksList]);
 
   const selectedPacksWithSheets = useMemo(() => selectedPacksList.filter((p) => !!p.sheet_integration?.id), [selectedPacksList]);
+  // Configurar planilha em massa: só packs do próprio usuário — o vínculo e a credencial
+  // do Google vivem no silo do dono; pack compartilhado com você fica de fora (avisado).
+  const selectedOwnedPacks = useMemo(() => selectedPacksList.filter((p) => !p.shared_role), [selectedPacksList]);
+  const [bulkSheetPackIds, setBulkSheetPackIds] = useState<string[] | null>(null);
+  // As ações em massa recebem a LISTA de packs: a barra passa a seleção, o menu da
+  // pasta passa os packs da pasta e de todas as subpastas.
+  const configureSheetFor = (list: AdsPack[]) => {
+    const owned = list.filter((p) => !p.shared_role);
+    const guests = list.length - owned.length;
+    if (guests > 0) {
+      showWarning(t("warnGuestsSheet", { count: guests }));
+    }
+    if (owned.length > 0) setBulkSheetPackIds(owned.map((p) => p.id));
+  };
+  const handleBulkConfigureSheet = () => configureSheetFor(selectedPacksList);
+
+  // Critérios de julgamento em massa: dono e editor escrevem (o critério é do pack,
+  // não do silo); pack compartilhado só para leitura fica de fora (avisado).
+  const selectedWritablePacks = useMemo(() => selectedPacksList.filter((p) => p.shared_role !== "viewer"), [selectedPacksList]);
+  const [bulkJudgmentPacks, setBulkJudgmentPacks] = useState<AdsPack[] | null>(null);
+  // Vindo do menu de uma pasta: o critério também fica guardado nela (herança de quem entrar).
+  const [bulkJudgmentFolderId, setBulkJudgmentFolderId] = useState<string | null>(null);
+  // Dono único (186/187): o nome da pasta que define critério para o pack, se houver.
+  // Só para o menu dizer de onde vem; quais campos travam o diálogo pergunta ao servidor.
+  // Pack compartilhado com você não é governado pelas SUAS pastas (o critério é do dono).
+  const judgmentGovernorOfPack = (pack: AdsPack): string | null => {
+    if (pack.shared_role) return null;
+    const governor = judgmentGovernor(allFolders, folderIdByPack[pack.id]);
+    return governor ? governor.name : null;
+  };
+  const configureJudgmentFor = (list: AdsPack[], folderId: string | null = null) => {
+    const writable = list.filter((p) => p.shared_role !== "viewer");
+    const viewers = list.length - writable.length;
+    if (viewers > 0) {
+      showWarning(t("warnViewersJudgment", { count: viewers }));
+    }
+    // Seleção com packs sob pasta com critério: eles entram, e o servidor grava neles só
+    // o que a pasta não define (o diálogo avisa quantos).
+    const editable = writable;
+    if (editable.length > 0 || folderId) {
+      setBulkJudgmentFolderId(folderId);
+      setBulkJudgmentPacks(editable);
+    }
+  };
+  const handleBulkConfigureJudgment = () => configureJudgmentFor(selectedPacksList);
+
+  // Pasta com pack compartilhado dentro não define critério (187). Perguntar ANTES de abrir o
+  // formulário: descobrir isso ao salvar, com tudo preenchido, é o pior momento. Se a
+  // pergunta falhar, abre mesmo: o servidor recusa o save do mesmo jeito.
+  const [sharedBlock, setSharedBlock] = useState<{ folder: PackFolder; packs: Array<{ id: string; name: string | null }> } | null>(null);
+  const openFolderJudgment = async (folder: PackFolder, list: AdsPack[]) => {
+    try {
+      const { packs: shared } = await api.folders.getJudgmentBlockers(folder.id);
+      if (shared.length > 0) {
+        setSharedBlock({ folder, packs: shared });
+        return;
+      }
+    } catch (error) {
+      logger.error("Erro ao conferir packs compartilhados da pasta:", error);
+    }
+    configureJudgmentFor(list, folder.id);
+  };
 
   /**
    * Desconecta a planilha de vários packs, um de cada vez. O pack em si fica
@@ -396,7 +504,12 @@ export default function PacksPage() {
    * Limpar ANTES de deletar: a limpeza descobre o pack a partir da integração.
    */
   const handleBulkRemoveSheetIntegration = async () => {
-    const targets = selectedPacksWithSheets;
+    await removeSheetIntegrationsFrom(selectedPacksWithSheets);
+    clearPackSelection();
+  };
+
+  const removeSheetIntegrationsFrom = async (list: AdsPack[]) => {
+    const targets = list.filter((p) => !!p.sheet_integration?.id);
     if (targets.length === 0) return;
 
     const failed: string[] = [];
@@ -414,18 +527,18 @@ export default function PacksPage() {
       }
     }
 
-    clearPackSelection();
     if (totalCleared > 0) {
       invalidateAdPerformance();
       await Promise.all(targets.map((p) => invalidatePackAds(p.id).catch(() => {})));
     }
     if (failed.length === 0) {
       showSuccess(
-        `Planilha desconectada de ${targets.length} ${targets.length === 1 ? "pack" : "packs"}` +
-          (totalCleared > 0 ? `, com o leadscore apagado de ${totalCleared.toLocaleString()} dias.` : "."),
+        totalCleared > 0
+          ? t("sheetsDisconnectedCleared", { count: targets.length, days: formatLocaleNumber(totalCleared) })
+          : t("sheetsDisconnected", { count: targets.length }),
       );
     } else {
-      showError({ message: `Falha ao desconectar a planilha de: ${failed.join(", ")}.` });
+      showError({ message: t("sheetsDisconnectFailed", { names: failed.join(", ") }) });
     }
   };
 
@@ -467,8 +580,14 @@ export default function PacksPage() {
   const levelDropProps = (levelId: string | null) => {
     const key = levelId ?? "__root__";
     const canTake = () => {
-      if (draggingFolderId) return !(levelId && folderDragForbidden.has(levelId)) && (bucketById.get(draggingFolderId)?.folder.parent_id ?? null) !== levelId;
-      return draggingPackIds.length > 0;
+      if (draggingFolderId) {
+        return (
+          !(levelId && folderDragForbidden.has(levelId)) &&
+          (bucketById.get(draggingFolderId)?.folder.parent_id ?? null) !== levelId &&
+          canPlaceFolder(allFolders, draggingFolderId, levelId)
+        );
+      }
+      return canMovePacksTo(draggingPackIds, levelId);
     };
     return {
       onDragOver: (e: React.DragEvent) => {
@@ -499,6 +618,215 @@ export default function PacksPage() {
     };
   };
 
+  // ── Pasta compartilhada (181): o que o usuário pode fazer onde ─────────────
+  // Espelho das RPCs para a tela não oferecer o gesto que o banco recusaria.
+  const folderById = useMemo(() => new Map(allFolders.map((f) => [f.id, f])), [allFolders]);
+  const folderOfPack = (packId: string) => {
+    const id = folderIdByPack[packId];
+    return id ? folderById.get(id) ?? null : null;
+  };
+  const isOwnPack = (packId: string) => !packs.find((p) => p.id === packId)?.shared_role;
+  /**
+   * Pack que OUTRA pessoa pôs numa pasta do usuário (o editor criou o dele lá dentro):
+   * só fica onde quem o criou enxerga — o banco recusa levá-lo para fora (181).
+   */
+  const foreignPlacement = (packId: string): ForeignPlacement | null => {
+    const pack = packs.find((p) => p.id === packId);
+    const folder = folderOfPack(packId);
+    if (!pack?.shared_role || !pack.shared_via_folder || !pack.owner_id || !folder || !isOwnFolder(folder)) return null;
+    return { packId, ownerId: pack.owner_id, folderId: folder.id };
+  };
+  /** Todos os packs podem ir para `folderId` (null = tirar da pasta)? */
+  const canMovePacksTo = (ids: string[], folderId: string | null) => {
+    const target = folderId ? folderById.get(folderId) ?? null : null;
+    if (folderId && !target) return false;
+    return (
+      ids.length > 0 &&
+      ids.every((id) => {
+        if (!canMovePack(isOwnPack(id), folderOfPack(id), target)) return false;
+        const foreign = folderId ? foreignPlacement(id) : null;
+        return !foreign || returningPacks(allFolders, folderShares, [{ ...foreign, folderId }]).length === 0;
+      })
+    );
+  };
+  /** Dono do pack, ou editor da pasta compartilhada onde ele está (age como o dono). */
+  const canDeletePack = canRedefinePack;
+
+  /**
+   * Os packs postos por outras pessoas que VOLTAM para elas se a árvore ficar como
+   * `after` (pasta movida ou desfeita para fora do que elas veem). Vira linha do aviso.
+   */
+  const returningNotice = (placements: ForeignPlacement[], after: PackFolder[], afterShares: FolderShareEntry[]): React.ReactNode => {
+    const ids = returningPacks(after, afterShares, placements);
+    if (ids.length === 0) return null;
+    const owners = [...new Set(ids.map((id) => packs.find((p) => p.id === id)?.shared_owner_name).filter(Boolean))] as string[];
+    const who = owners.length === 1 ? owners[0] : owners.length > 1 ? new Intl.ListFormat(getAppLocale(), { type: "conjunction" }).format(owners) : ta("returningWhoFallback");
+    return <span className="block">{ta.rich("returning", { count: ids.length, who, many: owners.length > 1 ? "yes" : "no", b: strong })}</span>;
+  };
+  /** Packs de outras pessoas que moram nesta pasta ou em alguma subpasta dela. */
+  const foreignPlacementsUnder = (folderId: string) =>
+    (bucketById.get(folderId)?.allPacks ?? []).map((p) => foreignPlacement(p.id)).filter((f): f is ForeignPlacement => f !== null);
+  /** A pasta compartilhada mais alta acima desta (a raiz do que o usuário vê dela). */
+  const sharedRootOf = (folder: PackFolder | null) => {
+    let current = folder;
+    const seen = new Set<string>();
+    while (current && !current.shared_root && current.parent_id && !seen.has(current.id)) {
+      seen.add(current.id);
+      current = folderById.get(current.parent_id) ?? null;
+    }
+    return current?.shared_root ? current : null;
+  };
+
+  /**
+   * Gesto do usuário numa pasta compartilhada COM ele: a lista de quem tem a pasta é do
+   * dono e não vem para cá, então o aviso fala da pasta, não das pessoas.
+   */
+  const sharedTreeNotice = (ids: string[], folderId: string | null): React.ReactNode => {
+    const target = folderId ? folderById.get(folderId) ?? null : null;
+    const toShared = target && !isOwnFolder(target) ? target : null;
+    let entering = 0;
+    let leaving = 0;
+    let losing = 0;
+    let fromRoot: PackFolder | null = null;
+    ids.forEach((id) => {
+      const current = folderOfPack(id);
+      const fromShared = current && !isOwnFolder(current) ? current : null;
+      if (fromShared && toShared && fromShared.owner_id === toShared.owner_id) return;
+      if (toShared) entering += 1;
+      if (fromShared) {
+        leaving += 1;
+        fromRoot = fromRoot ?? sharedRootOf(fromShared);
+        if (!isOwnPack(id)) losing += 1;
+      }
+    });
+    if (entering === 0 && leaving === 0) return null;
+    const toRoot = sharedRootOf(toShared);
+    const of = (root: PackFolder | null) => ta("ofRoot", { hasRoot: root ? "yes" : "no", name: root?.name ?? "", hasOwner: root?.owner_name ? "yes" : "no", owner: root?.owner_name ?? "" });
+    return (
+      <span className="block space-y-2">
+        {entering > 0 && (
+          <span className="block">{ta("entering", { of: of(toRoot), these: ta("thesePacks", { count: entering }), count: entering })}</span>
+        )}
+        {leaving > 0 && (
+          <span className="block">
+            {ta("leaving", { these: ta("thesePacksCap", { count: leaving }), of: of(fromRoot), count: leaving })}
+            {losing > 0 && <> {ta("losing", { count: losing })}</>}
+          </span>
+        )}
+      </span>
+    );
+  };
+
+  /** Packs DIRETOS da pasta que são do usuário: pack compartilhado COM ele não entra em compartilhamento de pasta. */
+  const ownedPacksIn = (folderId: string) => bucketById.get(folderId)?.packs.filter((p) => !p.shared_role).length ?? 0;
+  const shareCountOf = (folderId: string) => effectiveGrantees(allFolders, folderShares, folderId).size;
+
+  /** O texto do aviso: quem ganha e quem perde acesso, com o número de packs. */
+  const describeAccess = (delta: AccessDelta, packCount: number, absorbed: AbsorbedDirect[] = []): React.ReactNode => {
+    const these = ta("thesePacks", { count: packCount });
+    return (
+      <span className="block space-y-2">
+        {/* Dentro da pasta, tudo segue a pasta: o convite direto vira "via pasta" e sai
+            junto quando a pessoa sair dela. */}
+        {absorbed.map((a) => (
+          <span key={a.grantee.grantee_id} className="block">
+            {ta.rich("absorbed", {
+              people: describePeople([a.grantee]),
+              count: a.packCount,
+              roleChanges: a.roleChanges ? "yes" : "no",
+              role: a.grantee.role === "editor" ? ts("roleEditor") : ts("roleViewer"),
+              b: strong,
+            })}
+          </span>
+        ))}
+        {delta.granted.length > 0 && (
+          <span className="block">
+            {ta.rich("granted", { people: describePeople(delta.granted), count: delta.granted.length, these, b: strong })}
+          </span>
+        )}
+        {delta.changed.length > 0 && (
+          <span className="block">
+            {ta.rich("changed", { people: describePeople(delta.changed), count: delta.changed.length, these, b: strong })}
+          </span>
+        )}
+        {delta.revoked.length > 0 && (
+          <span className="block">
+            {ta.rich("revoked", { people: describePeople(delta.revoked), count: delta.revoked.length, these, b: strong })}
+          </span>
+        )}
+      </span>
+    );
+  };
+
+  /**
+   * Efeito de levar estes packs para `toFolderId`, somado: só pack MEU concede/retira
+   * acesso, e cada um tem a sua origem. `affected` = quantos packs mudam de acesso.
+   */
+  const packsMoveImpact = (ids: string[], toFolderId: string | null) => {
+    const merged: AccessDelta = { granted: [], revoked: [], changed: [] };
+    let affected = 0;
+    const owned: string[] = [];
+    ids.forEach((id) => {
+      if (packs.find((p) => p.id === id)?.shared_role) return;
+      owned.push(id);
+      const delta = packMoveDelta(allFolders, folderShares, folderIdByPack[id] ?? null, toFolderId);
+      if (isEmptyDelta(delta)) return;
+      affected += 1;
+      (["granted", "revoked", "changed"] as const).forEach((kind) =>
+        delta[kind].forEach((g) => {
+          if (!merged[kind].some((x) => x.grantee_id === g.grantee_id)) merged[kind].push(g);
+        }),
+      );
+    });
+    // Quem passa a ser coberto pela pasta e já tinha convite direto nestes packs.
+    return { delta: merged, affected, absorbed: absorbedDirect(directShares, owned, merged.granted) };
+  };
+
+  /** Roda `run` já, ou depois da confirmação quando o gesto muda quem enxerga os packs. */
+  const guardAccess = (delta: AccessDelta, packCount: number, title: string, run: () => void, absorbed: AbsorbedDirect[] = [], notice: React.ReactNode = null) => {
+    const ownChange = !isEmptyDelta(delta) && packCount > 0;
+    if (!ownChange && !notice) {
+      run();
+      return;
+    }
+    setAccessGuard({
+      title,
+      message: (
+        <span className="block space-y-2">
+          {ownChange && describeAccess(delta, packCount, absorbed)}
+          {notice}
+        </span>
+      ),
+      confirmText: ta("continue"),
+      run,
+    });
+  };
+
+  const MOVE_FORBIDDEN = ta("moveForbidden");
+
+  /**
+   * Pack que entra numa pasta que manda no critério passa a seguir o dela: o valor próprio que
+   * ele tinha (se diferente) é substituído. Só avisa quando há o que perder — por isso lê o
+   * critério da pasta; se a leitura falhar, segue sem aviso (o movimento em si é seguro).
+   */
+  const judgmentOverwriteNotice = async (ids: string[], folderId: string | null): Promise<React.ReactNode> => {
+    const target = judgmentGovernor(allFolders, folderId);
+    if (!target) return null;
+    const entering = ids
+      .map((id) => packs.find((p) => p.id === id))
+      .filter((p): p is AdsPack => !!p && !p.shared_role && judgmentGovernor(allFolders, folderIdByPack[p.id])?.id !== target.id);
+    if (entering.length === 0) return null;
+    try {
+      const { judgment } = await api.folders.getJudgment(target.id);
+      const losing = packsLosingJudgment(entering, judgment);
+      if (losing.length === 0) return null;
+      return <span className="block">{ta.rich("judgmentOverwrite", { count: losing.length, governor: target.name, b: strong })}</span>;
+    } catch (error) {
+      logger.error("Erro ao ler o critério da pasta de destino:", error);
+      return null;
+    }
+  };
+
   /**
    * O ÚNICO caminho de escrita de "mover": arrastar, a barra de ações e o menu do pack
    * chamam esta função. Ela é que decide o que é movimento, escreve, limpa a seleção e
@@ -510,14 +838,29 @@ export default function PacksPage() {
     // Mover para onde já estava não é movimento — não vale toast nem escrita.
     if (ids.every((id) => (folderIdByPack[id] ?? null) === folderId)) return;
 
+    if (!canMovePacksTo(ids, folderId)) {
+      showError({ message: MOVE_FORBIDDEN });
+      return;
+    }
+    const { delta, affected, absorbed } = packsMoveImpact(ids, folderId);
+    const overwrite = await judgmentOverwriteNotice(ids, folderId);
+    const shared = sharedTreeNotice(ids, folderId);
+    const notice = shared || overwrite ? <span className="block space-y-2">{shared}{overwrite}</span> : null;
+    if (affected > 0 || notice) {
+      const targetName = folderId ? bucketById.get(folderId)?.folder.name : null;
+      guardAccess(delta, affected, targetName ? t("moveTitle", { name: targetName }) : t("takeOutTitle"), () => void performMove(ids, folderId), absorbed, notice);
+      return;
+    }
+    await performMove(ids, folderId);
+  };
+
+  const performMove = async (ids: string[], folderId: string | null) => {
     const result = await movePacks(ids, folderId);
     if (!result) return;
     clearPackSelection();
 
     const targetName = folderId ? bucketById.get(folderId)?.folder.name : null;
-    const label = targetName
-      ? `${ids.length} ${ids.length === 1 ? "pack movido" : "packs movidos"} para “${targetName}”`
-      : `${ids.length} ${ids.length === 1 ? "pack retirado" : "packs retirados"} da pasta`;
+    const label = targetName ? t("moved", { count: ids.length, name: targetName }) : t("takenOut", { count: ids.length });
 
     // Arrasto erra em silêncio — solta na pasta vizinha e ninguém percebe. O
     // "Desfazer" é o que torna o gesto seguro o bastante para existir.
@@ -525,7 +868,7 @@ export default function PacksPage() {
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {label}
         <button type="button" onClick={() => undoMove(result.packIds, result.before)} className="focus-inset rounded-sm font-semibold underline underline-offset-2">
-          Desfazer
+          {t("undo")}
         </button>
       </span>,
     );
@@ -539,6 +882,46 @@ export default function PacksPage() {
   const openMoveDialog = (pack: AdsPack) => {
     const withinSelection = selectedPackKeys.has(pack.id) && selectedPackCount > 1;
     setMoveTarget(withinSelection ? { ids: selectedPackIds, name: null } : { ids: [pack.id], name: pack.name });
+  };
+
+  /**
+   * Mover a pasta leva a subárvore inteira para dentro/fora de pastas compartilhadas:
+   * mesma lógica do pack, somada pasta a pasta.
+   */
+  const moveFolder = (folderId: string, targetId: string, edge: FolderDropEdge) => {
+    const plan = planFolderMove(allFolders, folderId, targetId, edge);
+    if (!plan) return;
+    if (!canPlaceFolder(allFolders, folderId, plan.parentId)) {
+      showError({ message: ta("folderMoveForbidden") });
+      return;
+    }
+    const impact = folderMoveImpact(allFolders, folderShares, folderId, plan.parentId, ownedPacksIn);
+    const name = bucketById.get(folderId)?.folder.name ?? t("folderFallback");
+    const after = allFolders.map((f) => (f.id === folderId ? { ...f, parent_id: plan.parentId } : f));
+    const returningRaw = returningNotice(foreignPlacementsUnder(folderId), after, folderShares);
+    // Entrar numa pasta que já manda APAGA o critério próprio (da pasta e das subpastas): o
+    // banco faz isso calado, então a tela pede confirmação dizendo o que se perde.
+    const losing = foldersLosingJudgment(allFolders, folderId, plan.parentId);
+    const governor = judgmentGovernor(allFolders, plan.parentId);
+    const lossNotice =
+      losing.length > 0 && governor ? (
+        <span className="block">
+          {ta.rich("judgmentLoss", {
+            count: losing.length,
+            folders: new Intl.ListFormat(getAppLocale(), { type: "conjunction" }).format(losing.map((x) => x.name)),
+            governor: governor.name,
+            b: strong,
+          })}
+        </span>
+      ) : null;
+    const returning = returningRaw || lossNotice ? <span className="block space-y-2">{returningRaw}{lossNotice}</span> : null;
+    guardAccess(impact.delta, impact.packCount, t("moveFolderTitle", { name }), () => void moveFolderNow(folderId, targetId, edge), [], returning);
+  };
+
+  /** A pasta arrastada pode cair nesta borda deste alvo? (árvore e tiles) */
+  const canDropFolderAt = (draggedId: string, targetId: string, edge: FolderDropEdge) => {
+    const plan = planFolderMove(allFolders, draggedId, targetId, edge);
+    return !!plan && canPlaceFolder(allFolders, draggedId, plan.parentId);
   };
 
   /** Solta os packs arrastados. `folderId` nulo tira da pasta. */
@@ -572,6 +955,17 @@ export default function PacksPage() {
     setRefreshType("since_last_refresh");
   };
 
+  /** Sai da pasta inteira. Os packs que vinham por ela somem já; o resto vem do reload. */
+  const handleConfirmLeaveFolder = async () => {
+    const folder = folderToLeave;
+    setFolderToLeave(null);
+    if (!folder) return;
+    const lost = (bucketById.get(folder.id)?.allPacks ?? []).filter((p) => p.shared_role && p.shared_via_folder);
+    if (folderView && (folderView === folder.id || folderPath(bucketById, folderView).some((n) => n.folder.id === folder.id))) setFolderView(null);
+    await leaveFolder(folder.id);
+    lost.forEach((p) => removePack(p.id));
+  };
+
   const handleConfirmDeleteFolder = async () => {
     const folder = folderToDelete;
     setFolderToDelete(null);
@@ -582,9 +976,69 @@ export default function PacksPage() {
   };
 
   const handleBulkDeletePacks = async () => {
-    const targets = selectedPacksList.map((p) => ({ id: p.id, name: p.name }));
+    const deletable = selectedPacksList.filter(canDeletePack);
+    const skipped = selectedPacksList.length - deletable.length;
+    if (skipped > 0) {
+      showWarning(t("warnGuestsDelete", { count: skipped }));
+    }
     clearPackSelection();
-    await deletePacks(targets);
+    if (deletable.length > 0) await deletePacks(deletable.map((p) => ({ id: p.id, name: p.name })));
+  };
+
+  // Ações em massa no menu da PASTA: valem para os packs dela e de todas as
+  // subpastas, recursivamente (`allPacks` do bucket já é a árvore inteira).
+  // As destrutivas passam por confirmação com o número e a frase "com as subpastas".
+  const [folderPackConfirm, setFolderPackConfirm] = useState<{ kind: "remove-sheets" | "delete"; folder: PackFolder; packs: AdsPack[] } | null>(null);
+  const folderPackActions = (folder: PackFolder): FolderPackAction[] => {
+    const list = bucketById.get(folder.id)?.allPacks ?? [];
+    const withSheet = list.filter((p) => !!p.sheet_integration?.id);
+    // Uma pasta acima já define critério: esta não pode definir o seu (dono único).
+    const parentGovernor = judgmentGovernor(allFolders, folder.id, { strict: true });
+    return [
+      {
+        id: "judgment",
+        label: t("actJudgment"),
+        icon: <IconTargetArrow />,
+        // Pasta vazia pode ter critério (os packs que entrarem o herdam). Só não pode se um
+        // ancestral já define (dono único) ou se o usuário só lê.
+        disabled: !!parentGovernor || folder.access === "viewer",
+        description: parentGovernor ? t("folderGoverned", { folder: parentGovernor.name }) : undefined,
+        onSelect: () => void openFolderJudgment(folder, list),
+      },
+      {
+        id: "configure-sheets",
+        label: t("actConfigureSheet"),
+        icon: <GoogleSheetsIcon />,
+        disabled: !list.some((p) => !p.shared_role),
+        onSelect: () => configureSheetFor(list),
+      },
+      {
+        id: "remove-sheets",
+        label: t("actDisconnectSheet"),
+        icon: <GoogleSheetsIcon />,
+        description: withSheet.length > 0 ? t("withSheet", { count: withSheet.length }) : t("noneWithSheet"),
+        disabled: withSheet.length === 0,
+        onSelect: () => setFolderPackConfirm({ kind: "remove-sheets", folder, packs: withSheet }),
+      },
+      {
+        id: "delete",
+        label: t("actDeletePacks"),
+        icon: <IconTrash />,
+        description: t("folderStays"),
+        destructive: true,
+        // Só o que o usuário pode excluir: o dele e, numa pasta compartilhada que ele
+        // edita, os que vêm por ela (decisão de produto: o editor age como o dono).
+        disabled: !list.some(canDeletePack),
+        onSelect: () => setFolderPackConfirm({ kind: "delete", folder, packs: list.filter(canDeletePack) }),
+      },
+    ];
+  };
+  const handleConfirmFolderPackAction = async () => {
+    const pending = folderPackConfirm;
+    setFolderPackConfirm(null);
+    if (!pending) return;
+    if (pending.kind === "remove-sheets") await removeSheetIntegrationsFrom(pending.packs);
+    else await deletePacks(pending.packs.map((p) => ({ id: p.id, name: p.name })));
   };
 
   // Sem useMemo: os handlers acima são recriados a cada render de qualquer forma, e a barra
@@ -592,7 +1046,7 @@ export default function PacksPage() {
   const packBulkActions: BulkAction[] = [
     {
       id: "refresh",
-      label: "Atualizar",
+      label: t("bulkRefresh"),
       icon: <IconRefresh className="h-3.5 w-3.5" />,
       // Azul (acento) porque é a ação DIÁRIA da Biblioteca: é o que se faz na maior
       // parte das vezes em que se marca um punhado de packs.
@@ -605,25 +1059,43 @@ export default function PacksPage() {
     },
     {
       id: "move",
-      label: "Mover",
+      label: t("bulkMove"),
       icon: <IconFolderSymlink className="h-3.5 w-3.5" />,
       // Gatilho: abre a lista de pastas para escolher, então ganha o chevron.
       opensList: true,
       onSelect: () => setMoveTarget({ ids: selectedPackIds, name: null }),
     },
     {
+      id: "configure-judgment",
+      label: t("actJudgment"),
+      icon: <IconTargetArrow className="h-3.5 w-3.5" />,
+      // Ocasional (uma vez por lançamento): menu "Mais", ao lado da planilha.
+      secondary: true,
+      disabled: selectedWritablePacks.length === 0,
+      onSelect: handleBulkConfigureJudgment,
+    },
+    {
+      id: "configure-sheets",
+      label: t("actConfigureSheet"),
+      icon: <GoogleSheetsIcon className="h-3.5 w-3.5" />,
+      // Ocasional (uma vez por lançamento), como desconectar: menu "Mais", lado a lado.
+      secondary: true,
+      disabled: selectedOwnedPacks.length === 0,
+      onSelect: handleBulkConfigureSheet,
+    },
+    {
       id: "remove-sheets",
-      label: "Desconectar planilha",
+      label: t("actDisconnectSheet"),
       icon: <GoogleSheetsIcon className="h-3.5 w-3.5" />,
       // Ocasional: vai para o menu "Mais" em vez de ocupar uma fatia da barra.
       secondary: true,
       disabled: selectedPacksWithSheets.length === 0,
       confirm: {
-        title: () => `Desconectar a planilha de ${selectedPacksWithSheets.length} ${selectedPacksWithSheets.length === 1 ? "pack" : "packs"}?`,
+        title: () => t("disconnectTitle", { count: selectedPacksWithSheets.length }),
         // Em massa não há prévia por pack (seriam N idas ao servidor antes de
         // abrir o diálogo): o texto diz o que vai acontecer e o total sai depois.
-        message: () => "Os packs continuam existindo e a planilha no Google não é alterada. O leadscore já importado por essas planilhas é apagado junto, e não há como desfazer.",
-        confirmText: "Desconectar e apagar",
+        message: () => t("disconnectMessage"),
+        confirmText: t("disconnectConfirm"),
         variant: "destructive",
         icon: <GoogleSheetsIcon className="h-5 w-5" />,
       },
@@ -631,15 +1103,14 @@ export default function PacksPage() {
     },
     {
       id: "delete",
-      label: "Deletar",
+      label: t("bulkDelete"),
       icon: <IconTrash className="h-3.5 w-3.5" />,
       tone: "danger",
       showsLoading: true,
       confirm: {
-        title: (count, noun) => `Deletar ${count} ${noun}?`,
-        message: (count, noun) =>
-          `Os anúncios e métricas exclusivos ${count === 1 ? "deste" : "destes"} ${noun} serão apagados, e a integração com o Google Sheets de cada um é removida junto (planilhas de outros packs não são afetadas). Os packs são deletados um de cada vez. Esta ação não pode ser desfeita.`,
-        confirmText: "Deletar",
+        title: (count, noun) => t("deleteTitle", { count, noun }),
+        message: (count, noun) => t("deleteMessage", { count, noun }),
+        confirmText: t("deleteConfirm"),
         variant: "destructive",
         icon: <IconTrash className="h-5 w-5" />,
       },
@@ -727,22 +1198,22 @@ export default function PacksPage() {
 
   const validateForm = (): string | null => {
     if (!formData.name.trim()) {
-      return "Nome do pack é obrigatório";
+      return t("errNameRequired");
     }
     if (!formData.adaccount_id) {
-      return "Selecione uma conta de anúncios";
+      return t("errSelectAccount");
     }
     if (!formData.date_start || !formData.date_stop) {
-      return "Selecione o período de datas";
+      return t("errSelectPeriod");
     }
     if (new Date(formData.date_start) > new Date(formData.date_stop)) {
-      return "Data de início deve ser anterior à data de fim";
+      return t("errStartAfterEnd");
     }
 
     // Validate filters
     for (const filter of formData.filters) {
       if (!filter.value.trim()) {
-        return "Todos os filtros devem ter um valor";
+        return t("errFilterValue");
       }
     }
 
@@ -762,7 +1233,7 @@ export default function PacksPage() {
     const existingPack = packs.find((p) => p.name.trim().toLowerCase() === packName.toLowerCase());
     if (existingPack) {
       setPackNameDuplicateError(true);
-      showError({ message: `Já existe um pack com o nome "${packName}"` });
+      showError({ message: t("nameExists", { name: packName }) });
       return;
     }
 
@@ -828,7 +1299,7 @@ export default function PacksPage() {
       await invalidatePackAds(packToRemove.id);
       invalidateAdPerformance();
 
-      showSuccess(`Pack "${packToRemove.name}" removido com sucesso!`);
+      showSuccess(t("removedOk", { name: packToRemove.name }));
       setPackToRemove(null);
     } catch (error) {
       logger.error("Erro ao deletar pack do Supabase:", error);
@@ -836,7 +1307,7 @@ export default function PacksPage() {
       await invalidatePackAds(packToRemove.id).catch(() => {});
       invalidateAdPerformance();
 
-      showError({ message: `Pack removido localmente, mas houve erro ao deletar do servidor: ${error}` });
+      showError({ message: t("removedLocalError", { error: String(error) }) });
       setPackToRemove(null);
     } finally {
       setIsDeleting(false);
@@ -848,10 +1319,7 @@ export default function PacksPage() {
     setPackToRemove(null);
   };
 
-  const formatDate = (dateString: string) => {
-    const [year, month, day] = dateString.split("-");
-    return `${day}/${month}/${year}`;
-  };
+  const formatDate = formatIsoDate;
 
   const handleRefreshPack = (packId: string) => {
     const pack = packs.find((p) => p.id === packId);
@@ -897,7 +1365,7 @@ export default function PacksPage() {
         auto_refresh: newValue,
       } as Partial<AdsPack>);
 
-      showSuccess(`Auto-refresh ${newValue ? "ativado" : "desativado"} para o pack "${pack.name}"`);
+      showSuccess(t("autoRefreshOk", { enabled: newValue ? "on" : "off", name: pack.name }));
 
       // Fechar modal se estiver aberto
       if (packToDisableAutoRefresh?.id === packId) {
@@ -905,7 +1373,7 @@ export default function PacksPage() {
       }
     } catch (error) {
       logger.error("Erro ao atualizar auto_refresh:", error);
-      showError({ message: `Erro ao ${newValue ? "ativar" : "desativar"} auto-refresh: ${error}` });
+      showError({ message: t("autoRefreshError", { enabled: newValue ? "on" : "off", error: String(error) }) });
     } finally {
       setIsTogglingAutoRefresh(null);
     }
@@ -1010,12 +1478,12 @@ export default function PacksPage() {
         // servindo MQL/CPMQL calculados com o dado que acabou de ser apagado.
         invalidateAdPerformance();
         await invalidatePackAds(pack.id);
-        showSuccess(`Integração removida e leadscore apagado de ${cleared.toLocaleString()} ${cleared === 1 ? "dia" : "dias"}.`);
+        showSuccess(t("integrationRemovedCleared", { days: formatLocaleNumber(cleared), cleared }));
       } else {
-        showSuccess("Integração removida com sucesso!");
+        showSuccess(t("integrationRemoved"));
       }
     } catch (error) {
-      showError(error instanceof Error ? error : new Error("Erro ao remover integração"));
+      showError(error instanceof Error ? error : new Error(t("integrationRemoveError")));
     } finally {
       setIsRemovingIntegration(false);
     }
@@ -1038,8 +1506,8 @@ export default function PacksPage() {
     <>
       <PageContainer
         variant="standard"
-        title="Biblioteca"
-        description="Gerencie seus Packs de anúncios."
+        title={t("title")}
+        description={t("subtitle")}
         // A partir de `lg` quem rola é a grade de packs, não a página: cabeçalho,
         // ações e explorer ficam sempre visíveis. Abaixo disso a página rola normal.
         contentScroll
@@ -1054,12 +1522,12 @@ export default function PacksPage() {
               // inverter", que é o truque do Finder e que ninguém descobre sozinho.
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="icon" aria-label={`Ordenar packs: ${sortLabel}, ${packSortDirection === "asc" ? "crescente" : "decrescente"}`} title={`Ordenar: ${sortLabel}`}>
+                  <Button variant="outline" size="icon" aria-label={t("sortAria", { label: sortLabel, dir: packSortDirection })} title={t("sortTitle", { label: sortLabel })}>
                     {packSortDirection === "asc" ? <IconSortAscending className="h-4 w-4" /> : <IconSortDescending className="h-4 w-4" />}
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-56">
-                  <DropdownMenuLabel>Ordenar por</DropdownMenuLabel>
+                  <DropdownMenuLabel>{t("sortBy")}</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={packSortKey} onValueChange={(value) => setPackSortKey(value as PackSortKey)}>
                     {PACK_SORT_OPTIONS.map((option) => (
                       <DropdownMenuRadioItem key={option.value} value={option.value}>
@@ -1071,23 +1539,28 @@ export default function PacksPage() {
                   <DropdownMenuRadioGroup value={packSortDirection} onValueChange={(value) => setPackSortDirection(value as PackSortDirection)}>
                     <DropdownMenuRadioItem value="asc">
                       <IconSortAscending className="h-4 w-4" />
-                      Crescente
+                      {t("ascending")}
                     </DropdownMenuRadioItem>
                     <DropdownMenuRadioItem value="desc">
                       <IconSortDescending className="h-4 w-4" />
-                      Decrescente
+                      {t("descending")}
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <Button variant="outline" className="flex items-center gap-2" onClick={() => setFolderDialog({ mode: "create", packIds: selectedPackIds, parentId: newFolderParentId })}>
+            <Button
+              variant="outline"
+              className="flex items-center gap-2"
+              disabled={!!currentBucket && !isSearching && !canEditFolder(currentBucket.folder)}
+              onClick={() => setFolderDialog({ mode: "create", packIds: selectedPackIds, parentId: newFolderParentId })}
+            >
               <IconFolderPlus className="w-4 h-4" />
-              Nova pasta
+              {t("newFolder")}
             </Button>
             <Button className="flex items-center gap-2" onClick={() => setIsDialogOpen(true)}>
               <IconPlus className="w-4 h-4" />
-              Novo Pack
+              {t("newPack")}
             </Button>
           </PageActions>
         }
@@ -1134,10 +1607,11 @@ export default function PacksPage() {
                   onEditDateRange={setDateRangePack}
                   onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })}
                   onEditJudgment={setJudgmentPack}
+                  judgmentGovernedBy={judgmentGovernorOfPack(pack)}
                   onEditSheetIntegration={handleEditSheetIntegration}
                   onDeleteSheetIntegration={handleDeleteSheetIntegration}
                 >
-                  <TreeRowMenuTrigger label="Ações do pack" />
+                  <TreeRowMenuTrigger label={t("packActions")} />
                 </PackActionsMenu>
               )}
               // Mesmo menu do tile de pasta. "Atualizar todos" age sobre TODOS os
@@ -1155,12 +1629,20 @@ export default function PacksPage() {
                   onDelete={setFolderToDelete}
                   onRefreshAll={handleRefreshFolder}
                   onCreateSubfolder={(f) => setFolderDialog({ mode: "create", packIds: [], parentId: f.id })}
+                  onShare={setFolderShareTarget}
+                  onLeave={setFolderToLeave}
+                  canRestructure={canRestructureFolder(allFolders, folder)}
+                  sharedWith={shareCountOf(folder.id)}
+                  getPackActions={folderPackActions}
                   hasSubfolders={(bucketById.get(folder.id)?.children.length ?? 0) > 0}
                 >
-                  <TreeRowMenuTrigger label={`Ações da pasta ${folder.name}`} />
+                  <TreeRowMenuTrigger label={t("folderActions", { name: folder.name })} />
                 </FolderActionsMenu>
               )}
               onDropPacks={handleDropPacks}
+              canDropPacks={(folderId) => canMovePacksTo(draggingPackIds, folderId)}
+              canDragFolder={(folder) => canRestructureFolder(allFolders, folder)}
+              canDropFolder={canDropFolderAt}
               isDragging={draggingPackIds.length > 0}
               onMoveFolder={moveFolder}
               onFolderDragChange={setDraggingFolderId}
@@ -1216,19 +1698,19 @@ export default function PacksPage() {
                 className={cn(back.isTarget && "bg-surface ring-1 ring-inset ring-primary")}
               >
                 <IconChevronLeft className="h-4 w-4" />
-                <span className="max-w-40 truncate">{currentPath.length > 1 ? currentPath[currentPath.length - 2].folder.name : "Biblioteca"}</span>
+                <span className="max-w-40 truncate">{currentPath.length > 1 ? currentPath[currentPath.length - 2].folder.name : t("title")}</span>
               </Button>
                 );
               })()}
               <div className="flex min-w-0 flex-col">
                 {/* Caminho completo só quando há de onde vir além da raiz. */}
                 {currentPath.length > 1 && (
-                  <nav aria-label="Caminho da pasta" className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <nav aria-label={t("pathAria")} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
                     {(() => {
                       const root = levelDropProps(null);
                       return (
                         <button type="button" className={cn("focus-inset rounded-sm px-0.5 hover:text-foreground", root.isTarget && "bg-surface text-foreground ring-1 ring-inset ring-primary")} onClick={() => { setFolderView(null); clearPackSelection(); }} onDragOver={root.onDragOver} onDragLeave={root.onDragLeave} onDrop={root.onDrop}>
-                          Biblioteca
+                          {t("title")}
                         </button>
                       );
                     })()}
@@ -1246,24 +1728,41 @@ export default function PacksPage() {
                   </nav>
                 )}
                 <span className="truncate text-sm font-semibold text-foreground">{currentBucket.folder.name}</span>
+                {!isOwnFolder(currentBucket.folder) && (
+                  <span className="text-xs text-muted-foreground">
+                    {(() => {
+                      const root = sharedRootOf(currentBucket.folder);
+                      return t("sharedAccess", { hasOwner: root?.owner_name ? "yes" : "no", owner: root?.owner_name ?? "", access: currentBucket.folder.access === "viewer" ? "viewer" : "editor" });
+                    })()}
+                  </span>
+                )}
                 <span className="text-xs text-muted-foreground tabular-nums">
-                  {currentBucket.allPacks.length} {currentBucket.allPacks.length === 1 ? "pack" : "packs"}
-                  {currentBucket.children.length > 0 && ` em ${flattenTree([currentBucket]).length} pastas`} · {formatCurrency(currentBucket.totalSpend)}
+                  {t("folderSummary", { packs: currentBucket.allPacks.length, folders: currentBucket.children.length > 0 ? flattenTree([currentBucket]).length : 0, spend: formatCurrency(currentBucket.totalSpend) })}
                 </span>
               </div>
               <div className="ml-auto flex flex-wrap items-center gap-3">
                 <Button variant="outline" size="sm" onClick={() => handleRefreshFolder(currentBucket.folder)} disabled={currentBucket.allPacks.length === 0}>
                   <IconRefresh className="h-4 w-4" />
-                  Atualizar todos
+                  {t("refreshAll")}
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => setFolderDialog({ mode: "rename", folder: currentBucket.folder, packIds: [] })}>
-                  <IconPencil className="h-4 w-4" />
-                  Renomear
-                </Button>
-                <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToDelete(currentBucket.folder)}>
-                  <IconTrash className="h-4 w-4" />
-                  Desfazer pasta
-                </Button>
+                {canEditFolder(currentBucket.folder) && (
+                  <Button variant="outline" size="sm" onClick={() => setFolderDialog({ mode: "rename", folder: currentBucket.folder, packIds: [] })}>
+                    <IconPencil className="h-4 w-4" />
+                    {t("rename")}
+                  </Button>
+                )}
+                {canRestructureFolder(allFolders, currentBucket.folder) && (
+                  <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToDelete(currentBucket.folder)}>
+                    <IconTrash className="h-4 w-4" />
+                    {t("dissolve")}
+                  </Button>
+                )}
+                {currentBucket.folder.shared_root && !isOwnFolder(currentBucket.folder) && (
+                  <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToLeave(currentBucket.folder)}>
+                    <IconLogout className="h-4 w-4" />
+                    {t("leave")}
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -1274,7 +1773,7 @@ export default function PacksPage() {
             <section className="flex flex-col gap-4">
               {/* Título de seção, como num gerenciador de arquivos: sem divisor e sem
                   contagem — o número de pastas está à vista logo abaixo. */}
-              <h2 className="text-lg font-semibold text-foreground">Pastas</h2>
+              <h2 className="text-lg font-semibold text-foreground">{t("foldersHeading")}</h2>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
                 {folderTiles.map(({ folder, allPacks, children: subfolders, totalSpend, hasSheet, hasShared }) => (
                   <FolderCard
@@ -1285,6 +1784,7 @@ export default function PacksPage() {
                     totalSpend={totalSpend}
                     hasSheet={hasSheet}
                     hasShared={hasShared}
+                    sharedWith={shareCountOf(folder.id)}
                     isCurrent={false}
                     isDropTarget={dropTargetFolderId === folder.id}
                     formatCurrency={formatCurrency}
@@ -1293,11 +1793,16 @@ export default function PacksPage() {
                     onDelete={setFolderToDelete}
                     onRefreshAll={handleRefreshFolder}
                     onCreateSubfolder={(f) => setFolderDialog({ mode: "create", packIds: [], parentId: f.id })}
+                    onShare={setFolderShareTarget}
+                    onLeave={setFolderToLeave}
+                    canRestructure={canRestructureFolder(allFolders, folder)}
+                    acceptsPackDrop={draggingPackIds.length === 0 || canMovePacksTo(draggingPackIds, folder.id)}
+                    getPackActions={folderPackActions}
                     onDropPacks={handleDropPacks}
                     onDragStateChange={setDropTargetFolderId}
                     onFolderDragStart={setDraggingFolderId}
                     onFolderDragEnd={handleFolderDragEnd}
-                    acceptsFolderDrop={draggingFolderId !== null && !folderDragForbidden.has(folder.id)}
+                    acceptsFolderDrop={draggingFolderId !== null && !folderDragForbidden.has(folder.id) && canDropFolderAt(draggingFolderId, folder.id, "inside")}
                     onDropFolder={(targetId) => {
                       const dragged = draggingFolderId;
                       handleFolderDragEnd();
@@ -1317,12 +1822,12 @@ export default function PacksPage() {
               frame="dashed"
               density="spacious"
               icon={IconChartBar}
-              title="Nenhum pack carregado"
-              message="Um pack reúne os anúncios de uma conta num período. Carregue o primeiro para começar a análise."
+              title={t("emptyTitle")}
+              message={t("emptyMessage")}
               action={
                 <Button onClick={() => setIsDialogOpen(true)}>
                   <IconPlus className="w-4 h-4" />
-                  Novo pack
+                  {t("newPackLower")}
                 </Button>
               }
             />
@@ -1340,16 +1845,16 @@ export default function PacksPage() {
               onDrop={(e) => { if (gridView === null) { e.preventDefault(); handleDropPacks(null); } }}
             >
               {isAllView && !isSearching ? (
-                <h2 className="text-lg font-semibold text-foreground">Todos os packs</h2>
+                <h2 className="text-lg font-semibold text-foreground">{t("allPacksHeading")}</h2>
               ) : (
                 folderTiles.length > 0 && packsInView.length > 0 && (
-                  <h2 className="text-lg font-semibold text-foreground">Packs</h2>
+                  <h2 className="text-lg font-semibold text-foreground">{t("packsHeading")}</h2>
                 )
               )}
 
               {packsInView.length === 0 ? (
                 isSearching ? (
-                  <StatePanel kind="empty" frame="dashed" icon={IconSearch} title="Nenhum pack encontrado" message={`Nenhum pack corresponde a "${packSearch.trim()}".`} action={<Button variant="outline" onClick={() => setPackSearch("")}>Limpar busca</Button>} />
+                  <StatePanel kind="empty" frame="dashed" icon={IconSearch} title={t("searchEmptyTitle")} message={t("searchEmptyMessage", { term: packSearch.trim() })} action={<Button variant="outline" onClick={() => setPackSearch("")}>{t("clearSearch")}</Button>} />
                 ) : (
                   // Só alcançável dentro de uma pasta: na raiz a seção inteira some. A área
                   // não recebe arrasto (daqui não há pack para arrastar) — por isso é
@@ -1357,12 +1862,12 @@ export default function PacksPage() {
                   <StatePanel
                     kind="empty"
                     frame="dashed"
-                    title="Esta pasta está vazia"
-                    message="Crie ou mova packs para cá."
+                    title={t("folderEmptyTitle")}
+                    message={t("folderEmptyMessage")}
                     action={
                       <Button variant="outline" onClick={() => setIsDialogOpen(true)}>
                         <IconPlus className="w-4 h-4" />
-                        Novo pack
+                        {t("newPackLower")}
                       </Button>
                     }
                   />
@@ -1392,11 +1897,11 @@ export default function PacksPage() {
                             onCheckedChange={(v) => togglePack(pack.id, !!v)}
                             onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
                             onClick={(e) => handlePackCheckboxClick(e, pack.id)}
-                            aria-label={`Selecionar ${pack.name}`}
+                            aria-label={t("selectAria", { name: pack.name })}
                           />
                         </div>
                       )}
-                    <PackCard pack={pack} adAccountName={adAccountNameById.get(pack.adaccount_id)} formatCurrency={formatCurrency} formatDate={formatDate} onRefresh={handleRefreshPack} onRemove={handleRemovePack} onMove={openMoveDialog} onToggleAutoRefresh={handleToggleAutoRefresh} onSetSheetIntegration={setSheetIntegrationPack} onEditSheetIntegration={handleEditSheetIntegration} onDeleteSheetIntegration={handleDeleteSheetIntegration} onEditJudgment={setJudgmentPack} onEditDateRange={setDateRangePack} onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })} isSelected={isPackSelected(pack.id)} isUpdating={isPackUpdating(pack.id) || isPackRefreshingOnServer(pack)} updatingByName={isPackRefreshingOnServer(pack) ? pack.refresh_actor_name : null} isTogglingAutoRefresh={isTogglingAutoRefresh} packToDisableAutoRefresh={packToDisableAutoRefresh} />
+                    <PackCard pack={pack} adAccountName={adAccountNameById.get(pack.adaccount_id)} formatCurrency={formatCurrency} formatDate={formatDate} onRefresh={handleRefreshPack} onRemove={handleRemovePack} onMove={openMoveDialog} onToggleAutoRefresh={handleToggleAutoRefresh} onSetSheetIntegration={setSheetIntegrationPack} onEditSheetIntegration={handleEditSheetIntegration} onDeleteSheetIntegration={handleDeleteSheetIntegration} onEditJudgment={setJudgmentPack} judgmentGovernedBy={judgmentGovernorOfPack(pack)} onEditDateRange={setDateRangePack} onTranscribeAds={(packId, packName) => setTranscriptionDialogPack({ id: packId, name: packName })} isSelected={isPackSelected(pack.id)} isUpdating={isPackUpdating(pack.id) || isPackRefreshingOnServer(pack)} updatingByName={isPackRefreshingOnServer(pack) ? pack.refresh_actor_name : null} isTogglingAutoRefresh={isTogglingAutoRefresh} packToDisableAutoRefresh={packToDisableAutoRefresh} />
                     </div>
                   ))}
                 </div>
@@ -1415,7 +1920,7 @@ export default function PacksPage() {
           totalCount={visiblePackIds.length}
           isLoading={isBulkDeleting}
           allSelected={allPacksSelected}
-          entityNoun={{ singular: "pack", plural: "packs" }}
+          entityKind="pack"
           actions={packBulkActions}
           onToggleAll={toggleAllPacks}
           onClear={clearPackSelection}
@@ -1430,14 +1935,28 @@ export default function PacksPage() {
         rootBuckets={rootBuckets}
         folderIdByPack={folderIdByPack}
         onClose={() => setMoveTarget(null)}
+        canMoveTo={(folderId) => canMovePacksTo(moveTarget?.ids ?? [], folderId)}
         onMove={(folderId) => { if (moveTarget) void commitMove(moveTarget.ids, folderId); }}
         onCreateAndMove={async (name) => {
           if (!moveTarget) return;
           // Cria JÁ com os packs dentro: uma chamada só, e nada de pasta vazia se a
           // segunda metade falhasse. Sem "Desfazer" aqui de propósito — desfazer
           // deixaria uma pasta vazia recém-criada, que é pior que o movimento.
-          await createFolder(name, moveTarget.ids, null);
-          clearPackSelection();
+          const ids = moveTarget.ids;
+          const create = async () => {
+            await createFolder(name, ids, null);
+            clearPackSelection();
+          };
+          // A pasta nova nasce na raiz (sem compartilhamento): tirar pack de uma pasta
+          // compartilhada para ela retira o acesso, e isso é avisado como em qualquer mover.
+          // A pasta nova é do usuário: o teste é o de mover para uma pasta dele.
+          const newOwnFolder: PackFolder = { id: "", name, parent_id: null, position: 0, access: "dono" };
+          if (ids.some((id) => !canMovePack(isOwnPack(id), folderOfPack(id), newOwnFolder))) {
+            showError({ message: MOVE_FORBIDDEN });
+            return;
+          }
+          const { delta, affected, absorbed } = packsMoveImpact(ids, null);
+          guardAccess(delta, affected, t("createWithPacks", { name }), () => void create(), absorbed, sharedTreeNotice(ids, null));
         }}
       />
 
@@ -1457,8 +1976,23 @@ export default function PacksPage() {
           if (folderDialog.mode === "rename" && folderDialog.folder) {
             await renameFolder(folderDialog.folder.id, name);
           } else {
-            await createFolder(name, folderDialog.packIds, folderDialog.parentId ?? null);
-            clearPackSelection();
+            const parentId = folderDialog.parentId ?? null;
+            const packIds = folderDialog.packIds;
+            const create = async () => {
+              await createFolder(name, packIds, parentId);
+              clearPackSelection();
+            };
+            // A pasta nova herda o compartilhamento da pasta de cima.
+            if (packIds.length > 0 && !canMovePacksTo(packIds, parentId)) {
+              showError({ message: MOVE_FORBIDDEN });
+              return;
+            }
+            const { delta, affected, absorbed } = packsMoveImpact(packIds, parentId);
+            // Pasta nova sob uma pasta que manda: os packs levados herdam o critério dela.
+            const overwrite = await judgmentOverwriteNotice(packIds, parentId);
+            const shared = sharedTreeNotice(packIds, parentId);
+            const notice = shared || overwrite ? <span className="block space-y-2">{shared}{overwrite}</span> : null;
+            guardAccess(delta, affected, t("createWithPacks", { name }), () => void create(), absorbed, notice);
           }
         }}
       />
@@ -1466,37 +2000,118 @@ export default function PacksPage() {
       <ConfirmDialog
         isOpen={!!folderToDelete}
         onClose={() => setFolderToDelete(null)}
-        title={`Desfazer a pasta "${folderToDelete?.name ?? ""}"?`}
+        title={t("dissolveTitle", { name: folderToDelete?.name ?? "" })}
         message={(() => {
           const parent = folderToDelete?.parent_id ? bucketById.get(folderToDelete.parent_id)?.folder.name : null;
           const hasSubfolders = (folderToDelete && bucketById.get(folderToDelete.id)?.children.length) || 0;
-          const what = hasSubfolders ? "As subpastas e os packs dela" : "Os packs dela";
-          return parent
-            ? `Nada é apagado. ${what} sobem para “${parent}”, no lugar desta pasta. Só este agrupamento desaparece.`
-            : `Nada é apagado. ${what} voltam para a Biblioteca${hasSubfolders ? " (os packs como soltos)" : " como packs soltos"}. Só este agrupamento desaparece.`;
+          const sub = hasSubfolders ? "yes" : "no";
+          const base = parent ? t("dissolveToParent", { sub, parent }) : t("dissolveToRoot", { sub });
+          // A pasta compartilhada deixa de existir: quem tinha acesso por ela perde.
+          const impact = folderToDelete ? folderDissolveImpact(allFolders, folderShares, folderToDelete.id, ownedPacksIn) : null;
+          const lostAccess = !!impact && !isEmptyDelta(impact.delta) && impact.packCount > 0;
+          // E o pack que um editor pôs aqui volta para ele se o lugar novo sair do alcance dele.
+          let returning: React.ReactNode = null;
+          if (folderToDelete) {
+            const parent = folderToDelete.parent_id ?? null;
+            const after = allFolders.filter((f) => f.id !== folderToDelete.id).map((f) => (f.parent_id === folderToDelete.id ? { ...f, parent_id: parent } : f));
+            const afterShares = folderShares.filter((s) => s.folder_id !== folderToDelete.id);
+            const placements = foreignPlacementsUnder(folderToDelete.id).map((p) => (p.folderId === folderToDelete.id ? { ...p, folderId: parent } : p));
+            returning = returningNotice(placements, after, afterShares);
+          }
+          if (!lostAccess && !returning) return base;
+          return (
+            <span className="block space-y-2">
+              <span className="block">{base}</span>
+              {lostAccess && (
+                <span className="block font-medium text-foreground">
+                  {t("dissolveAttention", { people: describePeople(impact!.delta.revoked), n: impact!.delta.revoked.length, packs: impact!.packCount })}
+                </span>
+              )}
+              {returning}
+            </span>
+          );
         })()}
-        confirmText="Desfazer pasta"
+        confirmText={t("dissolve")}
         variant="destructive"
         confirmIcon={<IconTrash className="h-5 w-5" />}
         onConfirm={handleConfirmDeleteFolder}
       />
 
+      <ConfirmDialog
+        isOpen={!!folderToLeave}
+        onClose={() => setFolderToLeave(null)}
+        title={t("leaveTitle", { name: folderToLeave?.name ?? "" })}
+        message={t("leaveMessage", { hasOwner: folderToLeave?.owner_name ? "yes" : "no", owner: folderToLeave?.owner_name ?? "" })}
+        confirmText={t("leave")}
+        variant="destructive"
+        confirmIcon={<IconLogout className="h-5 w-5" />}
+        onConfirm={handleConfirmLeaveFolder}
+      />
+
+      {/* Pasta com pack compartilhado dentro não pode definir critério (187) */}
+      <ConfirmDialog
+        isOpen={!!sharedBlock}
+        onClose={() => setSharedBlock(null)}
+        title={ta("sharedBlockTitle")}
+        message={ta("sharedBlockMessage", { folder: sharedBlock?.folder.name ?? "", count: sharedBlock?.packs.length ?? 0 })}
+        confirmText={ta("understood")}
+        cancelText={ta("close")}
+        onConfirm={() => setSharedBlock(null)}
+      >
+        <ul className="list-disc space-y-1 pl-5 text-sm text-foreground">
+          {(sharedBlock?.packs ?? []).map((p) => (
+            <li key={p.id}>{p.name ?? ta("sharedBlockHidden")}</li>
+          ))}
+        </ul>
+      </ConfirmDialog>
+
+      {/* Aviso antes de um gesto que muda QUEM enxerga os packs (pasta compartilhada) */}
+      <ConfirmDialog
+        isOpen={!!accessGuard}
+        onClose={() => setAccessGuard(null)}
+        title={accessGuard?.title ?? ""}
+        message={accessGuard?.message}
+        confirmText={accessGuard?.confirmText ?? ta("continue")}
+        onConfirm={() => {
+          const pending = accessGuard;
+          setAccessGuard(null);
+          pending?.run();
+        }}
+      />
+
+      <FolderShareDialog
+        folder={folderShareTarget}
+        open={!!folderShareTarget}
+        onOpenChange={(open) => { if (!open) setFolderShareTarget(null); }}
+        onChanged={() => void reloadFolders()}
+      />
+
       {/* Load Pack Modal */}
-      <AppDialog isOpen={isDialogOpen} onClose={() => setIsDialogOpen(false)} title="Carregar Pack de Anúncios" size="2xl" padding="md" closeOnOverlayClick closeOnEscape showCloseButton>
+      <AppDialog isOpen={isDialogOpen} onClose={() => setIsDialogOpen(false)} title={t("loadTitle")} size="2xl" padding="md" closeOnOverlayClick closeOnEscape showCloseButton>
         <div className="space-y-1.5 mb-6">
-          <h2 className="text-lg font-semibold leading-none tracking-tight">Carregar Pack de Anúncios</h2>
+          <h2 className="text-lg font-semibold leading-none tracking-tight">{t("loadTitle")}</h2>
           <p className="text-sm text-muted-foreground">
-            Configure os parâmetros para carregar um novo pack de anúncios
-            {creationFolder && <> · ele vai para a pasta <span className="font-medium text-foreground">{creationFolder.name}</span></>}
+            {t("loadSubtitle")}
+            {creationFolder && (
+              <>
+                {" "}{t.rich("goesToFolder", { name: creationFolder.name, b: (c) => <span className="font-medium text-foreground">{c}</span> })}
+                {shareCountOf(creationFolder.id) > 0 && (
+                  <>{t.rich("sharedWithPeople", { people: describePeople([...effectiveGrantees(allFolders, folderShares, creationFolder.id).values()]), b: (c) => <span className="font-medium text-foreground">{c}</span> })}</>
+                )}
+                {!isOwnFolder(creationFolder) && (
+                  <>{t("sharedWithYou", { hasOwner: sharedRootOf(creationFolder)?.owner_name ? "yes" : "no", owner: sharedRootOf(creationFolder)?.owner_name ?? "" })}</>
+                )}
+              </>
+            )}
           </p>
         </div>
 
         <div className="space-y-6">
           {/* Pack Name */}
           <div className="space-y-2">
-            <label className="text-sm font-medium">Nome do Pack</label>
+            <label className="text-sm font-medium">{t("nameLabel")}</label>
             <Input
-              placeholder="Ex: Black Friday Campaign, Q4 Performance, etc."
+              placeholder={t("namePlaceholder")}
               value={formData.name}
               onChange={(e) => {
                 setPackNameDuplicateError(false);
@@ -1504,16 +2119,16 @@ export default function PacksPage() {
               }}
               className={packNameDuplicateError ? "border-destructive focus-visible:ring-destructive" : undefined}
             />
-            {packNameDuplicateError && <p className="text-xs text-destructive">Já existe um pack com esse nome. Escolha outro.</p>}
+            {packNameDuplicateError && <p className="text-xs text-destructive">{t("nameDuplicate")}</p>}
           </div>
 
           {/* Ad Account */}
           <div className="space-y-2">
             <label className="text-sm font-medium flex items-center gap-2">
-              Conta de Anúncios
+              {t("accountLabel")}
               {Array.isArray(adAccountsData) && adAccountsData.length > 0 && (
                 <span className="text-xs text-muted-foreground font-normal">
-                  ({adAccountsData.length} {adAccountsData.length === 1 ? "conta disponível" : "contas disponíveis"})
+                  {t("accountsAvailable", { count: adAccountsData.length })}
                 </span>
               )}
             </label>
@@ -1522,14 +2137,14 @@ export default function PacksPage() {
                 <SelectTrigger className="w-full">
                   <div className="flex items-center gap-2 text-muted-foreground">
                     <IconLoader2 className="w-4 h-4 animate-spin" />
-                    <span>Carregando contas de anúncios...</span>
+                    <span>{t("loadingAccounts")}</span>
                   </div>
                 </SelectTrigger>
               </Select>
             ) : Array.isArray(adAccountsData) && adAccountsData.length > 0 ? (
               <Select value={formData.adaccount_id} onValueChange={(value) => setFormData((prev) => ({ ...prev, adaccount_id: value }))}>
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Selecione uma conta de anúncios" />
+                  <SelectValue placeholder={t("selectAccountPlaceholder")} />
                 </SelectTrigger>
                 <SelectContent>
                   {[...adAccountsData]
@@ -1593,7 +2208,7 @@ export default function PacksPage() {
             ) : (
               <InlineNotice
                 tone="warning"
-                title="Nenhuma conta de anúncios encontrada"
+                title={t("noAccountsTitle")}
                 action={
                   <Button
                     type="button"
@@ -1604,11 +2219,11 @@ export default function PacksPage() {
                       // Pode redirecionar para página de conexão se necessário
                     }}
                   >
-                    Conectar Facebook
+                    {t("connectFacebook")}
                   </Button>
                 }
               >
-                Conecte sua conta do Facebook primeiro.
+                {t("noAccountsBody")}
               </InlineNotice>
             )}
           </div>
@@ -1616,7 +2231,7 @@ export default function PacksPage() {
           {/* Date Range */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-sm font-medium">Período</label>
+              <label className="text-sm font-medium">{t("periodLabel")}</label>
               <div className="flex items-center gap-2">
                 <ToggleSwitch
                   id="auto-refresh-switch"
@@ -1630,7 +2245,7 @@ export default function PacksPage() {
                     }
                   }}
                   disabled={formData.date_stop !== getTodayLocal()}
-                  labelLeft="Manter atualizado"
+                  labelLeft={t("keepUpdated")}
                   variant="minimal"
                   size="md"
                   labelClassName={formData.date_stop !== getTodayLocal() ? "text-muted-foreground cursor-not-allowed" : "text-xs text-muted-foreground cursor-pointer"}
@@ -1669,11 +2284,11 @@ export default function PacksPage() {
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium flex items-center gap-2">
                 <IconFilter className="w-4 h-4" />
-                Filtros
+                {t("filtersLabel")}
               </label>
               <Button type="button" variant="outline" size="sm" onClick={handleAddFilter}>
                 <IconPlus className="w-4 h-4 mr-1" />
-                Adicionar Filtro
+                {t("addFilter")}
               </Button>
             </div>
 
@@ -1682,7 +2297,7 @@ export default function PacksPage() {
                 <div className="col-span-4">
                   <Select value={filter.field} onValueChange={(value) => handleFilterChange(index, "field", value)}>
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Selecione o campo" />
+                      <SelectValue placeholder={t("selectField")} />
                     </SelectTrigger>
                     <SelectContent>
                       {FILTER_FIELDS.map((field) => (
@@ -1696,7 +2311,7 @@ export default function PacksPage() {
                 <div className="col-span-3">
                   <Select value={filter.operator} onValueChange={(value) => handleFilterChange(index, "operator", value)}>
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Selecione o operador" />
+                      <SelectValue placeholder={t("selectOperator")} />
                     </SelectTrigger>
                     <SelectContent>
                       {FILTER_OPERATORS.map((op) => (
@@ -1708,7 +2323,7 @@ export default function PacksPage() {
                   </Select>
                 </div>
                 <div className="col-span-4">
-                  <Input placeholder="Valor..." value={filter.value} onChange={(e) => handleFilterChange(index, "value", e.target.value)} />
+                  <Input placeholder={t("valuePlaceholder")} value={filter.value} onChange={(e) => handleFilterChange(index, "value", e.target.value)} />
                 </div>
                 <div className="col-span-1 flex">
                   <Button type="button" variant="outline" className="h-full w-full hover:border-destructive hover:text-destructive hover:bg-destructive-10" onClick={() => handleRemoveFilter(index)}>
@@ -1723,27 +2338,19 @@ export default function PacksPage() {
           <div className="flex gap-3">
             <Button onClick={handleLoadPack} disabled={!!validateForm() || isCreating} className="flex-1" size="lg">
               <IconChartBar className="w-4 h-4 mr-2" />
-              Carregar Pack
+              {t("loadPack")}
             </Button>
           </div>
         </div>
       </AppDialog>
 
       {/* Refresh Pack Confirmation Dialog */}
-      <AppDialog isOpen={refreshModalPacks.length > 0} onClose={cancelRefreshPack} title={isBulkRefresh ? "Atualizar Packs" : "Atualizar Pack"} size="md" padding="md" closeOnOverlayClick closeOnEscape showCloseButton>
+      <AppDialog isOpen={refreshModalPacks.length > 0} onClose={cancelRefreshPack} title={isBulkRefresh ? t("refreshTitleBulk") : t("refreshTitle")} size="md" padding="md" closeOnOverlayClick closeOnEscape showCloseButton>
         <div className="flex flex-col gap-5 py-4">
           <div>
-            <h2 className="text-xl font-semibold text-foreground mb-1">{isBulkRefresh ? `Atualizar ${refreshModalPacks.length} packs?` : "Atualizar Pack?"}</h2>
+            <h2 className="text-xl font-semibold text-foreground mb-1">{isBulkRefresh ? t("refreshHeadingBulk", { count: refreshModalPacks.length }) : t("refreshHeading")}</h2>
             <p className="text-sm text-muted-foreground">
-              {isBulkRefresh ? (
-                <>
-                  Os packs serão atualizados <strong>um de cada vez</strong>, na ordem da tela. Escolha o tipo de atualização:
-                </>
-              ) : (
-                <>
-                  Deseja atualizar o pack <strong>"{refreshModalPacks[0]?.name}"</strong>? Escolha o tipo de atualização:
-                </>
-              )}
+              {isBulkRefresh ? t.rich("refreshIntroBulk", { b: strong }) : t.rich("refreshIntro", { name: refreshModalPacks[0]?.name ?? "", b: strong })}
             </p>
           </div>
 
@@ -1755,14 +2362,14 @@ export default function PacksPage() {
                 <div className="flex flex-col gap-3">
                   <ToggleSwitch id="refresh-toggle-meta" checked={refreshToggles.meta} onCheckedChange={(checked) => setRefreshToggles((prev) => ({ ...prev, meta: checked }))} label="Meta" variant="minimal" icon={<MetaIcon className="h-4 w-4 flex-shrink-0" />} />
                   <div className="flex items-center gap-2">
-                    <ToggleSwitch id="refresh-toggle-leadscore" checked={hasSheetIntegration ? refreshToggles.leadscore : false} onCheckedChange={(checked) => setRefreshToggles((prev) => ({ ...prev, leadscore: checked }))} label="Leadscore (Google Sheets)" variant="minimal" icon={<GoogleSheetsIcon className="h-4 w-4 flex-shrink-0" />} disabled={!hasSheetIntegration} />
+                    <ToggleSwitch id="refresh-toggle-leadscore" checked={hasSheetIntegration ? refreshToggles.leadscore : false} onCheckedChange={(checked) => setRefreshToggles((prev) => ({ ...prev, leadscore: checked }))} label={t("leadscoreSheets")} variant="minimal" icon={<GoogleSheetsIcon className="h-4 w-4 flex-shrink-0" />} disabled={!hasSheetIntegration} />
                     {!hasSheetIntegration && (
                       <TooltipProvider>
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <IconInfoCircle className="h-3.5 w-3.5 text-muted-foreground cursor-help flex-shrink-0" />
                           </TooltipTrigger>
-                          <TooltipContent>Ative o leadscore integrando uma planilha.</TooltipContent>
+                          <TooltipContent>{t("leadscoreTip")}</TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
                     )}
@@ -1775,11 +2382,7 @@ export default function PacksPage() {
           {/* Opções de período */}
           {(() => {
             const pack = refreshModalPacks[0];
-            const formatDateDisplay = (s: string) => {
-              if (!s) return "";
-              const [y, m, d] = s.split("-");
-              return `${d}/${m}/${y}`;
-            };
+            const formatDateDisplay = (s: string) => (s ? formatIsoDate(s) : "");
             const today = getTodayLocal();
             // Mesma regra do backend: última atualização menos a janela de atribuição
             // do pack (nunca antes do início). É o que o refresh vai pedir de fato.
@@ -1790,20 +2393,20 @@ export default function PacksPage() {
             const until = refreshUntil(pack, today);
             // Em lote cada pack tem sua própria âncora e seu próprio período — um range
             // concreto seria mentira. Descreve a regra em vez de resumir datas.
-            const sinceLastRange = isBulkRefresh ? "Cada pack a partir da sua última atualização" : sinceLastStart ? `${formatDateDisplay(sinceLastStart)} → ${formatDateDisplay(until)}` : "—";
+            const sinceLastRange = isBulkRefresh ? t("sinceLastBulk") : sinceLastStart ? `${formatDateDisplay(sinceLastStart)} → ${formatDateDisplay(until)}` : "—";
             const sinceLastHint = isBulkRefresh
-              ? "Inclui a janela de atribuição de cada pack, para as conversões tardias entrarem."
+              ? t("sinceLastHintBulk")
               : sinceLastStart
-                ? `Inclui ${lookbackDays} ${lookbackDays === 1 ? "dia" : "dias"} de janela de atribuição, para as conversões tardias entrarem.`
+                ? t("sinceLastHint", { days: lookbackDays })
                 : null;
-            const fullPeriodRange = isBulkRefresh ? "O período completo de cada pack" : pack?.date_start && pack?.date_stop ? `${formatDateDisplay(pack.date_start)} → ${formatDateDisplay(until)}` : "—";
+            const fullPeriodRange = isBulkRefresh ? t("fullPeriodBulk") : pack?.date_start && pack?.date_stop ? `${formatDateDisplay(pack.date_start)} → ${formatDateDisplay(until)}` : "—";
             return (
               <div className="w-full space-y-2">
                 <button type="button" onClick={() => setRefreshType("since_last_refresh")} className={`w-full p-3 rounded-lg border-2 text-left transition-all cursor-pointer ${refreshType === "since_last_refresh" ? "border-primary bg-primary-10" : "border-border bg-surface-2 hover:bg-accent"}`}>
                   <div className="flex items-center gap-3">
                     <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${refreshType === "since_last_refresh" ? "border-primary" : "border-border"}`}>{refreshType === "since_last_refresh" && <div className="w-2 h-2 rounded-full bg-primary" />}</div>
                     <div>
-                      <div className="font-semibold text-foreground text-sm">Dados mais recentes</div>
+                      <div className="font-semibold text-foreground text-sm">{t("latestData")}</div>
                       <div className="text-xs text-muted-foreground mt-0.5">{sinceLastRange}</div>
                       {sinceLastHint && <div className="text-2xs text-muted-foreground mt-0.5">{sinceLastHint}</div>}
                     </div>
@@ -1814,7 +2417,7 @@ export default function PacksPage() {
                   <div className="flex items-center gap-3">
                     <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${refreshType === "full_period" ? "border-primary" : "border-border"}`}>{refreshType === "full_period" && <div className="w-2 h-2 rounded-full bg-primary" />}</div>
                     <div>
-                      <div className="font-semibold text-foreground text-sm">Todo o período</div>
+                      <div className="font-semibold text-foreground text-sm">{t("fullPeriod")}</div>
                       <div className="text-xs text-muted-foreground mt-0.5">{fullPeriodRange}</div>
                     </div>
                   </div>
@@ -1826,12 +2429,12 @@ export default function PacksPage() {
           <div className="flex gap-4 w-full">
             <Button onClick={cancelRefreshPack} variant="destructiveOutline" className="flex-1 flex items-center justify-center gap-2">
               <IconCircleX className="h-5 w-5" />
-              Cancelar
+              {tc("cancel")}
             </Button>
 
             <Button onClick={confirmRefreshPack} variant="success" className="flex-1 flex items-center justify-center gap-2" disabled={!canConfirmRefresh}>
               <IconCircleCheck className="h-5 w-5" />
-              Confirmar
+              {tc("confirm")}
             </Button>
           </div>
         </div>
@@ -1843,13 +2446,13 @@ export default function PacksPage() {
       <ConfirmDialog
         isOpen={!!packToRemoveIntegration}
         onClose={() => !isRemovingIntegration && setPackToRemoveIntegration(null)}
-        title="Desconectar planilha"
-        message={`O pack "${packToRemoveIntegration?.name}" continua existindo, e a planilha no Google não é alterada. O leadscore que veio dela é apagado: sem planilha conectada, o pack não guarda dados enriquecidos.`}
+        title={t("disconnectSheetTitle")}
+        message={t("disconnectSheetMessage", { name: packToRemoveIntegration?.name ?? "" })}
         onConfirm={confirmRemoveSheetIntegration}
         variant="destructive"
-        confirmText="Desconectar e apagar"
+        confirmText={t("disconnectConfirm")}
         isLoading={isRemovingIntegration}
-        loadingText="Desconectando..."
+        loadingText={t("disconnecting")}
         layout="left-aligned"
         confirmIcon={<GoogleSheetsIcon className="w-4 h-4" />}
       >
@@ -1858,19 +2461,19 @@ export default function PacksPage() {
             {isLoadingRemovePreview ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <IconLoader2 className="w-4 h-4 animate-spin" />
-                Conferindo o que foi importado...
+                {t("checkingImport")}
               </div>
             ) : removeIntegrationPreview && removeIntegrationPreview.rows_matched > 0 ? (
               <>
                 <div className="bg-background p-4 rounded-lg border border-border">
-                  <p className="text-sm text-muted-foreground mb-2">O leadscore importado sai junto:</p>
+                  <p className="text-sm text-muted-foreground mb-2">{t("importedLeaves")}</p>
                   <ul className="text-sm space-y-1">
                     <li>
-                      • <strong>{removeIntegrationPreview.rows_with_leadscore.toLocaleString()}</strong> dias com leadscore
+                      {t.rich("daysWithLeadscore", { count: formatLocaleNumber(removeIntegrationPreview.rows_with_leadscore), b: strong })}
                     </li>
                     {removeIntegrationPreview.rows_with_custom > 0 && (
                       <li>
-                        • <strong>{removeIntegrationPreview.rows_with_custom.toLocaleString()}</strong> dias com colunas adicionais
+                        {t.rich("daysWithCustom", { count: formatLocaleNumber(removeIntegrationPreview.rows_with_custom), b: strong })}
                       </li>
                     )}
                   </ul>
@@ -1878,36 +2481,30 @@ export default function PacksPage() {
                 {/* Leadscore é do anúncio-dia, não do pack: dia compartilhado sai dos dois. */}
                 {removeIntegrationPreview.rows_shared_with_other_packs > 0 && (
                   <InlineNotice tone="warning">
-                    <strong>{removeIntegrationPreview.rows_shared_with_other_packs.toLocaleString()}</strong> desses dias também
-                    estão em {removeIntegrationPreview.other_packs_affected === 1 ? "outro pack" : `outros ${removeIntegrationPreview.other_packs_affected} packs`},
-                    que vão perder esse leadscore junto.
+                    {t.rich("sharedDays", { count: formatLocaleNumber(removeIntegrationPreview.rows_shared_with_other_packs), others: removeIntegrationPreview.other_packs_affected, b: strong })}
                   </InlineNotice>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  Não há como desfazer. Conectar a planilha de novo repovoa os dias que ela cobrir.
+                  {t("cannotUndo")}
                 </p>
               </>
             ) : (
-              <p className="text-sm text-muted-foreground">Nenhum leadscore foi importado por esta planilha.</p>
+              <p className="text-sm text-muted-foreground">{t("nothingImported")}</p>
             )}
           </div>
         )}
       </ConfirmDialog>
 
       {/* Confirmation Dialog */}
-      <ConfirmDialog isOpen={!!packToRemove} onClose={() => !isDeleting && setPackToRemove(null)} title={isDeleting ? "Deletando Pack..." : "Confirmar Remoção"} message={isDeleting ? `Excluindo os dados do pack "${packToRemove?.name}..."` : `Tem certeza que deseja remover o pack "${packToRemove?.name}"?`} onConfirm={confirmRemovePack} onCancel={cancelRemovePack} variant="destructive" confirmText="Remover Pack" isLoading={isDeleting} loadingText="Deletando..." layout="left-aligned" confirmIcon={<IconTrash className="w-4 h-4" />}>
+      <ConfirmDialog isOpen={!!packToRemove} onClose={() => !isDeleting && setPackToRemove(null)} title={isDeleting ? t("removeTitleDeleting") : t("removeTitle")} message={isDeleting ? t("removeMessageDeleting", { name: packToRemove?.name ?? "" }) : t("removeMessage", { name: packToRemove?.name ?? "" })} onConfirm={confirmRemovePack} onCancel={cancelRemovePack} variant="destructive" confirmText={t("removeConfirm")} isLoading={isDeleting} loadingText={t("deleting")} layout="left-aligned" confirmIcon={<IconTrash className="w-4 h-4" />}>
         {!isDeleting && (
           <div className="py-4">
             <div className="bg-background p-4 rounded-lg border border-border">
-              <p className="text-sm text-muted-foreground mb-2">Esta ação irá remover:</p>
+              <p className="text-sm text-muted-foreground mb-2">{t("willRemove")}</p>
               <ul className="text-sm space-y-1">
-                <li>
-                  • <strong>{packToRemove?.adsCount}</strong> anúncios
-                </li>
-                <li>• Todos os dados e métricas associados</li>
-                <li>
-                  • Esta ação <strong>não pode ser desfeita</strong>
-                </li>
+                <li>{t.rich("adsCountLine", { count: packToRemove?.adsCount ?? 0, b: strong })}</li>
+                <li>{t("allDataLine")}</li>
+                <li>{t.rich("cannotUndoLine", { b: strong })}</li>
               </ul>
             </div>
           </div>
@@ -1915,29 +2512,61 @@ export default function PacksPage() {
       </ConfirmDialog>
 
       {/* Disable Auto-Refresh Confirmation Dialog */}
-      <ConfirmDialog isOpen={!!packToDisableAutoRefresh} onClose={() => !isTogglingAutoRefresh && cancelDisableAutoRefresh()} title="Desativar atualização automática?" message="Ao desativar você precisará lembrar de atualizá-lo manualmente quando necessário." onConfirm={() => packToDisableAutoRefresh && confirmToggleAutoRefresh(packToDisableAutoRefresh.id, false)} onCancel={cancelDisableAutoRefresh} confirmText="Desativar" isLoading={!!isTogglingAutoRefresh} />
+      <ConfirmDialog isOpen={!!packToDisableAutoRefresh} onClose={() => !isTogglingAutoRefresh && cancelDisableAutoRefresh()} title={t("disableTitle")} message={t("disableMessage")} onConfirm={() => packToDisableAutoRefresh && confirmToggleAutoRefresh(packToDisableAutoRefresh.id, false)} onCancel={cancelDisableAutoRefresh} confirmText={t("disableConfirm")} isLoading={!!isTogglingAutoRefresh} />
 
       {/* Transcription Status Dialog */}
       <TranscriptionStatusDialog isOpen={!!transcriptionDialogPack} onClose={() => setTranscriptionDialogPack(null)} packId={transcriptionDialogPack?.id ?? ""} packName={transcriptionDialogPack?.name ?? ""} onConfirm={handleConfirmTranscription} onForce={handleForceTranscription} />
 
       {/* Booster de planilha por pack (Google Sheets) */}
       <GoogleSheetIntegrationDialog
-        isOpen={!!sheetIntegrationPack}
+        isOpen={!!sheetIntegrationPack || !!bulkSheetPackIds}
         onClose={() => {
           setSheetIntegrationPack(null);
+          setBulkSheetPackIds(null);
           // Packs serão recarregados automaticamente pelo PacksLoader
           // e já virão com sheet_integration atualizado
         }}
         packId={sheetIntegrationPack?.id ?? null}
+        bulkPackIds={bulkSheetPackIds}
+      />
+
+      {/* Ações destrutivas em massa vindas do menu da pasta (com as subpastas) */}
+      <ConfirmDialog
+        isOpen={!!folderPackConfirm}
+        onClose={() => setFolderPackConfirm(null)}
+        title={
+          folderPackConfirm?.kind === "delete"
+            ? t("folderDeleteTitle", { count: folderPackConfirm.packs.length, folder: folderPackConfirm.folder.name })
+            : t("folderDisconnectTitle", { count: folderPackConfirm?.packs.length ?? 0, folder: folderPackConfirm?.folder.name ?? "" })
+        }
+        message={
+          folderPackConfirm?.kind === "delete"
+            ? t("folderDeleteMessage")
+            : t("folderDisconnectMessage")
+        }
+        confirmText={folderPackConfirm?.kind === "delete" ? t("deleteConfirm") : t("disconnectConfirm")}
+        variant="destructive"
+        onConfirm={() => void handleConfirmFolderPackAction()}
       />
 
       {/* Critérios de julgamento por pack (herança com override) */}
       <PackJudgmentDialog
         pack={judgmentPack}
-        open={!!judgmentPack}
+        open={!!judgmentPack || !!bulkJudgmentPacks}
         onOpenChange={(open) => {
-          if (!open) setJudgmentPack(null);
+          if (!open) {
+            setJudgmentPack(null);
+            setBulkJudgmentPacks(null);
+            setBulkJudgmentFolderId(null);
+          }
         }}
+        // Ticket da economia do lead na moeda da CONTA do pack (é com o gasto dela
+        // que ele se compara), não na preferência de quem vê.
+        accountCurrency={findAdAccountCurrency(adAccountsData, judgmentPack?.adaccount_id)}
+        bulkPacks={bulkJudgmentPacks}
+        folderId={bulkJudgmentFolderId}
+        onFolderSaved={reloadFolders}
+        accountCurrencies={bulkJudgmentPacks?.map((p) => findAdAccountCurrency(adAccountsData, p.adaccount_id))}
       />
 
       {/* Edição do período do pack (só ampliar nesta etapa) */}

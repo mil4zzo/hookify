@@ -13,6 +13,7 @@
  *   silêncio é o pior dos mundos; aqui ele está nomeado na regra).
  */
 import type { RuleContext, RuleField } from "./fields";
+import { translate } from "@/lib/i18n/translate";
 import { isCustomColumnKey, parseCustomColumnKey, type CustomColumnDef } from "@/lib/metrics/customColumns";
 import { getActiveCustomColumn, getActiveCustomColumns } from "@/lib/metrics/customColumnsRegistry";
 
@@ -26,7 +27,7 @@ export function buildCustomRuleField(def: CustomColumnDef): RuleField {
   if (def.kind === "category") {
     return {
       id: def.key,
-      label: `${def.mapping.label} (maioria)`,
+      label: translate("rules.fields.customMajority", { label: def.mapping.label }),
       kind: "multiselect",
       group: "Planilha",
       availableIn: CUSTOM_FIELD_CONTEXTS,
@@ -54,12 +55,14 @@ export function getActiveCustomRuleFields(): RuleField[] {
 export function resolveCustomRuleField(fieldId: string): RuleField | undefined {
   if (!isCustomColumnKey(fieldId)) return undefined;
   const def = getActiveCustomColumn(fieldId);
-  if (def) return buildCustomRuleField(def);
+  // Chave antiga (vínculo de um pack) resolve para a coluna do grupo, mas o campo mantém
+  // o id que a regra guarda — senão o construtor não casa a condição com o campo.
+  if (def) return { ...buildCustomRuleField(def), id: fieldId };
   const parsed = parseCustomColumnKey(fieldId);
   if (!parsed) return undefined;
   return {
     id: fieldId,
-    label: "Coluna excluída (planilha)",
+    label: translate("metrics.custom.deleted"),
     kind: parsed.facet === "top" ? "multiselect" : "metric",
     group: "Planilha",
     isRatioPercent: parsed.facet === "mql_rate",

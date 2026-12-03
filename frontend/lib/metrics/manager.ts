@@ -1,10 +1,12 @@
 import { METRIC_DEFINITIONS, type MetricKey } from "./definitions";
+import { translate } from "@/lib/i18n/translate";
 import { formatMetricValueByKind } from "./formatMetricValueCore";
 import { getMetricNumericValueOrNull, getResultsForActionType, type MetricValueContext, type MetricValueSource } from "./calculations";
 import { computeMqlMetricsFromLeadscore, getLeadscoreRaw } from "@/lib/utils/mqlMetrics";
-import { isCustomColumnKey, parseCustomColumnKey, type CustomColumnDef } from "./customColumns";
+import { computeColumnLeadscoreFacets, isCustomColumnKey, mergeColumnHistograms, parseCustomColumnKey, type CustomColumnDef } from "./customColumns";
 import { getActiveCustomColumn } from "./customColumnsRegistry";
-import { computeLeadscoreFacets, histogramStats } from "@/lib/utils/customHistogram";
+import { histogramStats } from "@/lib/utils/customHistogram";
+import { aggregateRowsLeadEconomics } from "@/lib/utils/leadEconomics";
 
 export type ManagerMetricKey = Extract<
   MetricKey,
@@ -34,6 +36,10 @@ export type ManagerMetricKey = Extract<
   | "page_conv"
   | "leadscore_avg"
   | "mql_rate"
+  | "cpl_ceiling"
+  | "cpl_actual"
+  | "leads_scored"
+  | "lead_margin"
 >;
 
 export interface ManagerAverages {
@@ -74,6 +80,28 @@ export interface ManagerAverages {
   sumThruplays: number;
   sumResults: number;
   sumMqls: number;
+  /**
+   * Economia do lead (D27): média do conjunto com a economia de CADA linha, ponderada
+   * pelos leads com nota — ver `aggregateRowsLeadEconomics`. null = sem planilha, sem
+   * cadastro nos packs selecionados, ou nenhuma linha com lead com nota.
+   */
+  cpl_ceiling: number | null;
+  cpl_actual: number | null;
+  /** SOMA dos leads com nota das linhas que entraram na média (não uma média). */
+  leads_scored: number | null;
+  lead_margin: number | null;
+  /** Meta do conjunto (margem desejada ponderada pelo faturamento) — o tooltip da Margem. */
+  lead_margin_target: number | null;
+  /** Quem ficou de fora da média e quantos estão abaixo da meta. null = sem economia no contexto. */
+  lead_economics_rows: {
+    excludedMixed: number;
+    excludedNoEconomics: number;
+    excludedNoPeriodSplit: number;
+    rowsWithMargin: number;
+    rowsBelowTarget: number;
+    leadsScored: number;
+    lowSample: boolean;
+  } | null;
   /**
    * 140: médias das colunas vinculadas, por chave `custom:<id>:<faceta>`. Mesma
    * ponderação do leadscore V1 (por contagem de leads); `mqls` é SOMA (como mqls);
@@ -121,6 +149,12 @@ const EMPTY_MANAGER_AVERAGES: ManagerAverages = {
   sumThruplays: 0,
   sumResults: 0,
   sumMqls: 0,
+  cpl_ceiling: null,
+  cpl_actual: null,
+  leads_scored: null,
+  lead_margin: null,
+  lead_margin_target: null,
+  lead_economics_rows: null,
 };
 
 export const MANAGER_METRIC_KEYS: readonly ManagerMetricKey[] = [
@@ -150,6 +184,10 @@ export const MANAGER_METRIC_KEYS: readonly ManagerMetricKey[] = [
   "page_conv",
   "leadscore_avg",
   "mql_rate",
+  "cpl_ceiling",
+  "cpl_actual",
+  "leads_scored",
+  "lead_margin",
 ] as const;
 
 // Métricas cujo header mostra a SOMA do pack (contagens), não a média por linha
@@ -210,7 +248,7 @@ export function getManagerMetricLabel(metricKey: string): string {
   if (isCustomColumnKey(metricKey)) {
     // Vínculo fora da seleção atual (ou excluído): a coluna nem é construída, mas um
     // rótulo honesto evita um cabeçalho com a chave crua onde a preferência ainda a cita.
-    return getActiveCustomColumn(metricKey)?.label ?? "Coluna excluída (planilha)";
+    return getActiveCustomColumn(metricKey)?.label ?? translate("metrics.custom.deleted");
   }
   return getMetricDisplayLabelLocal(metricKey, { preferShortLabel: true });
 }
@@ -261,42 +299,40 @@ export function computeCustomColumnAverages(
 ): Record<string, number | null> | undefined {
   if (!customColumns.length) return undefined;
   const out: Record<string, number | null> = {};
-  // Por vínculo: somas de gasto, leads, MQLs e (para número) soma ponderada.
-  const byMapping = new Map<string, { spend: number; n: number; mqls: number; weighted: number; hasCut: boolean }>();
-  const defsByMapping = new Map<string, CustomColumnDef[]>();
+  // Por coluna (grupo arquivo + cabeçalho): somas de gasto, leads, MQLs e (para
+  // número) soma ponderada. Os MQLs de cada vínculo usam o corte do próprio pack.
+  const defsByColumn = new Map<string, CustomColumnDef[]>();
   for (const def of customColumns) {
-    const list = defsByMapping.get(def.mappingId) ?? [];
+    const list = defsByColumn.get(def.columnId) ?? [];
     list.push(def);
-    defsByMapping.set(def.mappingId, list);
+    defsByColumn.set(def.columnId, list);
   }
-  for (const [mappingId, defs] of defsByMapping) {
-    const kind = defs[0].kind;
+  for (const defs of defsByColumn.values()) {
+    const { kind, mappings } = defs[0];
     if (kind === "category") {
       for (const def of defs) out[def.key] = null;
       continue;
     }
     const acc = { spend: 0, n: 0, mqls: 0, weighted: 0, hasCut: true };
-    const cut = defs[0].mapping.config?.mql_min ?? null;
-    if (kind === "leadscore" && cut == null) acc.hasCut = false;
+    // Um vínculo sem corte basta para não haver MQL honesto na coluna: corte nulo nunca vira 0.
+    if (kind === "leadscore" && mappings.some((m) => m.config?.mql_min == null)) acc.hasCut = false;
     for (const row of rows) {
-      const hist = (row as { custom_histograms?: Record<string, Record<string, number>> }).custom_histograms?.[mappingId];
-      if (!hist) continue;
+      const all = (row as { custom_histograms?: Record<string, Record<string, number>> }).custom_histograms;
       const spend = Number(row.spend ?? 0);
       if (kind === "leadscore") {
-        const facets = computeLeadscoreFacets(hist, Number.isFinite(spend) ? spend : 0, cut);
-        if (facets.n === 0) continue;
+        const facets = computeColumnLeadscoreFacets(all, mappings, Number.isFinite(spend) ? spend : 0);
+        if (!facets || facets.n === 0) continue;
         acc.n += facets.n;
         acc.weighted += (facets.avg ?? 0) * facets.n;
         acc.spend += Number.isFinite(spend) ? spend : 0;
         acc.mqls += facets.mqls ?? 0;
       } else {
-        const stats = histogramStats(hist);
+        const stats = histogramStats(mergeColumnHistograms(all, mappings));
         if (!stats) continue;
         acc.n += stats.n;
         acc.weighted += stats.avg * stats.n;
       }
     }
-    byMapping.set(mappingId, acc);
     for (const def of defs) {
       switch (def.facet) {
         case "avg":
@@ -349,13 +385,18 @@ export interface ComputeManagerAveragesOptions extends MetricValueContext {
 }
 
 export function computeManagerAverages(rows: MetricValueSource[], options: ComputeManagerAveragesOptions = {}): ManagerAverages {
-  const { actionType, hasSheetIntegration = false, includeScrollStop = true, mqlLeadscoreMin = null, customColumns = [] } = options;
+  const { actionType, hasSheetIntegration = false, includeScrollStop = true, mqlLeadscoreMin = null, customColumns = [], leadEconomicsByPack = null } = options;
 
   if (!Array.isArray(rows) || rows.length === 0) {
     return EMPTY_MANAGER_AVERAGES;
   }
 
   const custom = computeCustomColumnAverages(rows, customColumns);
+  // Sem planilha não há nota; sem o mapa, o chamador não tem a economia; e se nenhum pack
+  // selecionado tem cadastro, as colunas nem existem — não vale percorrer as linhas
+  // (três vezes por render: pack, filtro e seleção) só para concluir isso.
+  const hasAnyEconomics = !!leadEconomicsByPack && Object.values(leadEconomicsByPack).some((config) => config !== null);
+  const leadEconomics = hasSheetIntegration && hasAnyEconomics ? aggregateRowsLeadEconomics(rows, leadEconomicsByPack!) : null;
 
   let sumSpend = 0;
   let sumImpressions = 0;
@@ -494,6 +535,22 @@ export function computeManagerAverages(rows: MetricValueSource[], options: Compu
     sumThruplays,
     sumResults,
     sumMqls,
+    cpl_ceiling: leadEconomics?.aggregate?.cplCeiling ?? null,
+    cpl_actual: leadEconomics?.aggregate?.cplActual ?? null,
+    leads_scored: leadEconomics?.aggregate?.leadsScored ?? null,
+    lead_margin: leadEconomics?.aggregate?.margin ?? null,
+    lead_margin_target: leadEconomics?.aggregate?.targetMargin ?? null,
+    lead_economics_rows: leadEconomics
+      ? {
+          excludedMixed: leadEconomics.excludedMixed,
+          excludedNoEconomics: leadEconomics.excludedNoEconomics,
+          excludedNoPeriodSplit: leadEconomics.excludedNoPeriodSplit,
+          rowsWithMargin: leadEconomics.rowsWithMargin,
+          rowsBelowTarget: leadEconomics.rowsBelowTarget,
+          leadsScored: leadEconomics.aggregate?.leadsScored ?? 0,
+          lowSample: leadEconomics.aggregate?.lowSample ?? false,
+        }
+      : null,
     ...(custom ? { custom } : {}),
   };
 }

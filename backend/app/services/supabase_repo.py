@@ -1197,6 +1197,48 @@ def update_parent_entity_budget(
     )
 
 
+def update_parent_entity_budgets_bulk(
+    user_jwt: Optional[str],
+    user_id: str,
+    *,
+    level: str,
+    budgets: Dict[str, Tuple[Optional[int], Optional[int]]],
+    sb_client: Optional["Client"] = None,
+) -> None:
+    """
+    Versão em lote do `update_parent_entity_budget`: um upsert por até 200 entidades.
+
+    Todas as linhas levam EXATAMENTE as mesmas chaves — num upsert em lote o PostgREST
+    preenche com NULL a chave que faltar numa linha, e isso apagaria account_id/campaign_id
+    já gravados. Por isso account_id fica de fora (a linha existente o mantém).
+    """
+    if not user_id or level not in ("campaign", "adset") or not budgets:
+        return
+    sb = _get_sb(user_jwt, sb_client)
+    now = _now_iso()
+    rows: List[Dict[str, Any]] = []
+    for entity_id, (daily_budget, lifetime_budget) in budgets.items():
+        row: Dict[str, Any] = {
+            "user_id": user_id,
+            "entity_id": str(entity_id),
+            "level": level,
+            "daily_budget": daily_budget,
+            "lifetime_budget": lifetime_budget,
+            "updated_at": now,
+        }
+        # Campanha com budget próprio verificado é, por definição, CBO (sempre verdade aqui:
+        # só entra nesta função quem foi atualizado, e quem não tem budget próprio é pulado).
+        if level == "campaign":
+            row["budget_mode"] = "cbo"
+        rows.append(row)
+    for i in range(0, len(rows), 200):
+        chunk = rows[i : i + 200]
+        with_postgrest_retry(
+            f"update_parent_entity_budgets_bulk[{level}:{len(chunk)}]",
+            lambda c=chunk: sb.table("parent_entities").upsert(c, on_conflict="user_id,entity_id").execute(),
+        )
+
+
 def get_cached_thumbs_by_ad_names(
     user_id: str,
     ad_names: List[str],
@@ -2490,101 +2532,6 @@ def record_job(user_jwt: Optional[str], job_id: str, status: str, user_id: Optio
             )
 
 
-def insert_bulk_ad_items(
-    sb,
-    items_list: List[Dict[str, Any]],
-) -> None:
-    if not items_list:
-        return
-    job_id = str((items_list[0] or {}).get("job_id") or "")
-    logger.info(
-        "[BULK_AD_ITEMS] insert begin rows=%s job_id=%s",
-        len(items_list),
-        job_id or "?",
-    )
-    with_postgrest_retry(
-        "insert_bulk_ad_items",
-        lambda: sb.table("bulk_ad_items").insert(items_list).execute(),
-    )
-    logger.info("[BULK_AD_ITEMS] insert ok job_id=%s", job_id or "?")
-
-
-def update_bulk_ad_item_status(
-    sb,
-    item_id: str,
-    status: str,
-    error_message: Optional[str] = None,
-    meta_ad_id: Optional[str] = None,
-    meta_creative_id: Optional[str] = None,
-    error_code: Optional[str] = None,
-    error_details: Optional[Dict[str, Any]] = None,
-) -> None:
-    update_data: Dict[str, Any] = {
-        "status": status,
-        "updated_at": _now_iso(),
-    }
-    if error_message is not None:
-        update_data["error_message"] = error_message
-    if meta_ad_id is not None:
-        update_data["meta_ad_id"] = meta_ad_id
-    if meta_creative_id is not None:
-        update_data["meta_creative_id"] = meta_creative_id
-    if error_code is not None:
-        update_data["error_code"] = error_code
-    if error_details is not None:
-        update_data["error_details"] = error_details
-    logger.debug(
-        "[BULK_AD_ITEMS] update item_id=%s status=%s error_code=%s",
-        item_id,
-        status,
-        error_code,
-    )
-    with_postgrest_retry(
-        "update_bulk_ad_item_status",
-        lambda: sb.table("bulk_ad_items").update(update_data).eq("id", item_id).execute(),
-    )
-
-
-def fetch_bulk_ad_items_for_job(
-    sb,
-    job_id: str,
-) -> List[Dict[str, Any]]:
-    result = with_postgrest_retry(
-        "fetch_bulk_ad_items_for_job",
-        lambda: sb.table("bulk_ad_items")
-        .select("*")
-        .eq("job_id", job_id)
-        .order("file_index")
-        .order("created_at")
-        .execute(),
-    )
-    rows = result.data or []
-    logger.debug("[BULK_AD_ITEMS] fetch job_id=%s rows=%s", job_id, len(rows))
-    return rows
-
-
-def validate_adsets_ownership(
-    sb,
-    user_id: str,
-    adset_ids: List[str],
-) -> bool:
-    if not adset_ids:
-        return False
-    unique_ids = sorted({str(adset_id).strip() for adset_id in adset_ids if str(adset_id).strip()})
-    if not unique_ids:
-        return False
-    result = (
-        sb.table("ads")
-        .select("adset_id")
-        .eq("user_id", user_id)
-        .in_("adset_id", unique_ids)
-        .execute()
-    )
-    found_ids = {str(row.get("adset_id")).strip() for row in (result.data or []) if row.get("adset_id")}
-    return found_ids == set(unique_ids)
-
-
-
 def get_ad_account_connection_id(
     user_jwt: str,
     user_id: Optional[str],
@@ -3075,13 +3022,15 @@ def list_shared_packs(actor_id: str) -> List[Dict[str, Any]]:
 
     sb = get_supabase_service()
     grants = _fetch_all_paginated(
-        sb, "pack_shares", "pack_id, owner_id, role",
+        sb, "pack_shares", "pack_id, owner_id, role, source_folder_id",
         lambda q: q.eq("grantee_id", str(actor_id)),
     )
     if not grants:
         return []
 
     role_by_pack = {str(g["pack_id"]): str(g.get("role") or "viewer") for g in grants}
+    # Acesso por pasta compartilhada (181): o editor da pasta age como o dono (exclui o pack).
+    via_folder = {str(g["pack_id"]) for g in grants if g.get("source_folder_id")}
     owner_by_pack = {str(g["pack_id"]): str(g["owner_id"]) for g in grants}
     pack_ids = sorted(role_by_pack.keys())
 
@@ -3121,6 +3070,7 @@ def list_shared_packs(actor_id: str) -> List[Dict[str, Any]]:
     for pack in packs:
         pid = str(pack.get("id"))
         pack["shared_role"] = role_by_pack.get(pid, "viewer")
+        pack["shared_via_folder"] = pid in via_folder
         owner_id = owner_by_pack.get(pid, "")
         pack["shared_owner_name"] = owner_names.get(owner_id) or None
         sid = pack.get("sheet_integration_id")
@@ -3739,7 +3689,9 @@ def update_pack_judgment(
         return {}
 
     # diagnostic_cost_metric saiu: e controle de visualizacao, vive so no usuario.
-    allowed = {"mql_leadscore_min", "target_cpr"}
+    # lead_economics (179) chega aqui ja CANONICO: a rota valida e troca o JSON
+    # do cliente pelo documento de services/lead_economics.py antes de chamar.
+    allowed = {"mql_leadscore_min", "target_cpr", "lead_economics"}
     update_data = {k: v for k, v in (fields or {}).items() if k in allowed}
     if not update_data:
         return {}
@@ -3766,6 +3718,31 @@ def update_pack_judgment(
     except Exception as e:
         logger.exception(f"[UPDATE_PACK_JUDGMENT] Erro ao atualizar pack {pack_id}: {e}")
         raise
+
+
+def get_packs_target_cpr(pack_ids: List[str]) -> Dict[str, Any]:
+    """CPR alvo atual de cada pack (service role, sem filtro de dono).
+
+    So para a acao em MASSA, que precisa do mapa atual para aplicar um patch por
+    evento; a autorizacao ja foi feita por quem chama (papel por pack). Pack sem
+    linha ou sem meta nao aparece.
+    """
+    ids = [str(p) for p in (pack_ids or []) if p]
+    if not ids:
+        return {}
+    sb = get_supabase_service()
+    out: Dict[str, Any] = {}
+    # Lotes de 200: o `in_` vai na URL (ver supabase_in_clause_url_limit).
+    for start in range(0, len(ids), 200):
+        chunk = ids[start:start + 200]
+        res = with_postgrest_retry(
+            f"get_packs_target_cpr[{len(chunk)}]",
+            lambda chunk=chunk: sb.table("packs").select("id,target_cpr").in_("id", chunk).execute(),
+        )
+        for row in (res.data or []):
+            if isinstance(row, dict) and row.get("id") is not None:
+                out[str(row["id"])] = row.get("target_cpr")
+    return out
 
 
 def check_pack_name_exists(
@@ -3821,10 +3798,9 @@ def update_pack_name(
     """Atualiza o campo name de um pack.
 
     ATENCAO: escreve com SERVICE ROLE e sem filtro de dono. A autorizacao NAO
-    acontece aqui: quem chama e obrigado a ter passado por
-    `assert_pack_role(..., roles=("dono",))` antes — renomear e SO do dono
-    (nome e identidade do pack, nao conteudo). Com isso, ator == dono por
-    construcao, e a unicidade de nome e checada contra o silo do proprio ator.
+    acontece aqui: quem chama e obrigado a ter passado por `assert_owner_powers`
+    antes (o dono, ou o editor da pasta compartilhada — 181). `actor_id` e o DONO
+    do pack (o silo): a unicidade de nome e checada contra ele.
 
     Raises:
         ValueError / PackNameConflictError

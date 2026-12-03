@@ -5,6 +5,7 @@ import { useClientAuth, useClientPacks } from '@/lib/hooks/useClientSession'
 import { api } from '@/lib/api/endpoints'
 import { getAdStatistics } from '@/lib/utils/adCounting'
 import { logger } from '@/lib/utils/logger'
+import { buildJudgmentSyncPatch } from '@/lib/utils/packJudgmentSync'
 
 /**
  * Carrega packs do Supabase na inicialização da sessão
@@ -22,18 +23,23 @@ export function useLoadPacks() {
 
   useEffect(() => {
     // Handler para recarregar packs quando integração for atualizada
+    // `packIds` (lista) existe para o sync em massa: N packs, UMA recarga da lista — um
+    // evento por pack recarregaria a lista inteira N vezes.
     const handleIntegrationUpdate = async (event: CustomEvent) => {
-      const { packId } = event.detail
-      if (packId) {
+      const { packId, packIds } = event.detail ?? {}
+      const ids: string[] = Array.isArray(packIds) ? packIds : packId ? [packId] : []
+      if (ids.length > 0) {
         try {
           const response = await api.analytics.listPacks(false)
           if (response.success && response.packs) {
-            const updatedPack = response.packs.find((p: any) => p.id === packId)
-            if (updatedPack) {
-              updatePack(packId, { sheet_integration: updatedPack.sheet_integration } as any)
+            for (const id of ids) {
+              const updatedPack = response.packs.find((p: any) => p.id === id)
+              if (updatedPack) {
+                updatePack(id, { sheet_integration: updatedPack.sheet_integration } as any)
+              }
             }
           } else if (!response.success) {
-            logger.error('useLoadPacks: listPacks retornou success:false no handler de integração', { packId, response })
+            logger.error('useLoadPacks: listPacks retornou success:false no handler de integração', { packIds: ids, response })
           }
         } catch (error) {
           logger.error('Erro ao atualizar pack após integração:', error)
@@ -128,9 +134,18 @@ export function useLoadPacks() {
                 // null = NÃO DEFINIDO (MQL/CPMQL indisponíveis), nunca zero.
                 mql_leadscore_min: pack.mql_leadscore_min ?? null,
                 target_cpr: pack.target_cpr ?? null,
+                // Economia do lead (migration 179) — mesma postura: null = não
+                // configurado (CPL Max e Margem indisponíveis), nunca zero.
+                // Antes da migration o backend nem manda a chave: undefined → null.
+                lead_economics: pack.lead_economics ?? null,
                 // Compartilhamento (P3.7): ausente = pack próprio
                 shared_role: pack.shared_role ?? null,
                 shared_owner_name: pack.shared_owner_name ?? null,
+                // Pasta compartilhada (181): o editor da pasta age como o dono (exclui).
+                shared_via_folder: !!pack.shared_via_folder,
+                // O pack posto pelo editor na sua pasta só fica onde ele vê: a tela
+                // precisa saber de quem é para avisar antes de levá-lo para fora.
+                owner_id: pack.user_id ?? undefined,
               }
             })
           )
@@ -177,18 +192,20 @@ export function useLoadPacks() {
               if ((pack.attribution_setting ?? null) !== ((existing as any).attribution_setting ?? null)) {
                 patch.attribution_setting = pack.attribution_setting ?? null
               }
-              // Overrides de julgamento: campos mutáveis — sem isto, o store persistido
-              // reidrata o valor antigo e a tela julga por um critério já alterado.
-              if (pack.mql_leadscore_min !== ((existing as any).mql_leadscore_min ?? null)) {
-                patch.mql_leadscore_min = pack.mql_leadscore_min
-              }
+              // Critérios de julgamento (corte de MQL, CPR alvo, economia do lead):
+              // campos mutáveis — sem isto, o store persistido reidrata o valor
+              // antigo e a tela julga por um critério já alterado. A lista mora numa
+              // função pura com teste (packJudgmentSync.ts).
+              Object.assign(patch, buildJudgmentSyncPatch(existing, pack))
               // Papel pode mudar (dono promove/demove) — o store persistido não
               // pode reidratar um papel antigo e liberar/esconder ação errada.
               if ((pack.shared_role ?? null) !== ((existing as any).shared_role ?? null)) {
                 patch.shared_role = pack.shared_role ?? null
               }
-              if (JSON.stringify(pack.target_cpr ?? null) !== JSON.stringify((existing as any).target_cpr ?? null)) {
-                patch.target_cpr = pack.target_cpr
+              // Mesma razão: o pack pode passar a vir pela pasta (ou deixar de vir), e
+              // com isso ganhar ou perder o "Remover pack" do editor da pasta.
+              if (pack.shared_via_folder !== !!(existing as any).shared_via_folder) {
+                patch.shared_via_folder = pack.shared_via_folder
               }
               if (Object.keys(patch).length > 0) {
                 updatePack(pack.id, patch as any)

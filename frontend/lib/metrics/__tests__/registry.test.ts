@@ -25,8 +25,8 @@ import { formatCurrency, formatLocaleRatioPercent } from "@/lib/utils/currency";
 
 test("resolve aliases and preserve canonical labels", () => {
   assert.equal(resolveMetricKey("link_ctr"), "website_ctr");
-  assert.equal(getMetricDisplayLabel("link_ctr"), "Link CTR");
-  assert.equal(getMetricAverageTooltip("link_ctr"), "Link CTR medio");
+  assert.equal(getMetricDisplayLabel("link_ctr"), "CTR do link");
+  assert.equal(getMetricAverageTooltip("link_ctr"), "CTR do link medio");
 });
 
 test("exposes polarity, descriptions and context requirements from registry", () => {
@@ -39,9 +39,9 @@ test("exposes polarity, descriptions and context requirements from registry", ()
 
   const tooltip = getMetricTooltipContent("page_conv");
   assert.deepEqual(tooltip, {
-    title: "Page Conv",
+    title: "Conv. da página",
     description: "Mostra a eficiência da página em converter visitas em resultado.",
-    technicalDescription: "Results dividido por LPV.",
+    technicalDescription: "Resultados divididos por LPV.",
   });
 });
 
@@ -144,7 +144,7 @@ test("computes manager averages and short labels from the registry", () => {
   );
 
   assert.equal(getManagerMetricLabel("connect_rate"), "Connect");
-  assert.equal(getManagerMetricLabel("page_conv"), "Page");
+  assert.equal(getManagerMetricLabel("page_conv"), "Página");
   assert.equal(averages.sumImpressions, 1500);
   assert.equal(averages.sumResults, 6);
   assert.equal(averages.cpr, 25);
@@ -298,19 +298,34 @@ test("derives manager presentation metadata from metric semantics", () => {
     sumThruplays: 40,
     sumResults: 5,
     sumMqls: 2,
+    cpl_ceiling: null,
+    cpl_actual: null,
+    leads_scored: null,
+    lead_margin: null,
+    lead_margin_target: null,
+    lead_economics_rows: null,
   };
 
   assert.deepEqual(getManagerMetricTrendPresentation("spend", averages), {
     useTrendMode: true,
     packAverage: null,
     inverseColors: false,
+    colorless: false,
   });
 
   assert.deepEqual(getManagerMetricTrendPresentation("cpr", averages), {
     useTrendMode: false,
     packAverage: 20,
     inverseColors: true,
+    colorless: false,
   });
+
+  // Volumes e frequência não medem qualidade: sem média de comparação, nem cor.
+  for (const volume of ["impressions", "clicks", "reach", "lpv", "plays", "thruplays", "results", "mqls", "frequency"] as const) {
+    const presentation = getManagerMetricTrendPresentation(volume, { ...averages, [volume]: 50 });
+    assert.equal(presentation.colorless, true, volume);
+    assert.equal(presentation.packAverage, null, `${volume}: sem média de comparação`);
+  }
 
   assert.equal(
     getManagerMetricCurrentValue({ spend: 80, mqls: 3 }, "mqls", { hasSheetIntegration: false }),
@@ -408,4 +423,24 @@ test("compares manager child rows with centralized sort rules", () => {
     ),
     -50,
   );
+});
+
+test("métricas sem qualidade (volume, frequência) têm UMA regra, lida por todas as telas", async () => {
+  const { isColorlessMetricKey, METRIC_DEFINITIONS } = await import("../definitions");
+  const { isManagerSummaryMetric } = await import("../manager");
+  const { buildShareAverages } = await import("@/lib/share/buildShareItem");
+
+  const expected = ["frequency", "mqls", "results", "impressions", "clicks", "lpv", "plays", "thruplays", "reach", "leads_scored"];
+  for (const key of expected) assert.equal(isColorlessMetricKey(key), true, key);
+  for (const key of ["spend", "cpr", "cpm", "ctr", "hook", "cpl_actual", "cpl_ceiling", "lead_margin"]) assert.equal(isColorlessMetricKey(key), false, key);
+
+  // Toda soma do cabeçalho (menos o gasto, que tem modo de tendência) é colorless: as duas
+  // listas não podem andar separadas.
+  for (const key of Object.keys(METRIC_DEFINITIONS)) {
+    if (key !== "spend" && isManagerSummaryMetric(key)) assert.equal(isColorlessMetricKey(key), true, `${key}: soma sem a flag colorless`);
+  }
+
+  // O link público nunca carrega média de métrica sem qualidade.
+  const shared = buildShareAverages({ ...({} as any), ...Object.fromEntries(Object.keys(METRIC_DEFINITIONS).map((key) => [key, 10])) });
+  for (const key of Object.keys(shared)) assert.equal(isColorlessMetricKey(key), false, `${key}: média no link público`);
 });

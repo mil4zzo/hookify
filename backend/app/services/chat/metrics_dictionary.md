@@ -148,6 +148,11 @@ Formato de cada entrada: **rótulo da tela** — o que significa. `Fórmula` (SQ
 melhor, ↔ neutro. Marcas: `vídeo` só se aplica a vídeo; `evento` depende do evento da
 conversa; `planilha` depende de leadscore importado.
 
+**Fora do seu alcance:** CPL Max, CPL Real, Margem e Leads com nota (a economia do lead)
+existem na tela, mas dependem do cadastro de produtos de cada pack, que você não enxerga.
+Se a pergunta for sobre elas, diga que o chat ainda não as calcula e aponte a coluna no
+Manager. Nunca as aproxime com outra conta.
+
 ### spend
 **Spend** — quanto foi investido no período. `Fórmula: sum(spend)`. ↔ Em `moeda`.
 

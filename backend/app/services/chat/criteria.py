@@ -96,6 +96,17 @@ DIMENSION_FIELD_LABELS: dict[str, str] = {
 # (getResultsForActionType devolve null sem actionType) e a view le 0.
 _EVENT_METRICS = frozenset({"results", "cpr", "page_conv"})
 
+# Metricas da tela que o chat AINDA nao calcula: a economia do lead (179/184) roda no
+# navegador sobre o cadastro de cada pack, sem view no schema chat. Condicao sobre elas
+# deixa o criterio inteiro "nao aplicavel" (dito ao usuario), nunca ignorada calada.
+# Metrica nova na tela entra aqui ou no dicionario — test_chat_criteria cobra.
+NOT_IN_CHAT_METRICS: dict[str, str] = {
+    "leads_scored": "leads com nota",
+    "cpl_ceiling": "CPL Max",
+    "cpl_actual": "CPL Real",
+    "lead_margin": "margem do lead",
+}
+
 _SECTION = re.compile(r"^### ([a-z0-9_]+)\s*$", re.M)
 _FORMULA = re.compile(r"`Fórmula:\s*([^`]+)`")
 _LABEL = re.compile(r"\*\*([^*]+)\*\*")
@@ -489,6 +500,9 @@ def _leaf(node: dict, ctx: _Ctx) -> _Part:
 
 
 def _metric_leaf(field_id: str, node: dict, ctx: _Ctx) -> tuple[str, Optional[str]]:
+    if field_id in NOT_IN_CHAT_METRICS:
+        ctx.unsupported.append(NOT_IN_CHAT_METRICS[field_id])
+        return "true", None
     spec = metric_specs().get(field_id)
     if spec is None:
         return "true", None              # fora do registro: a tela ignora a condicao

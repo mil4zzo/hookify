@@ -115,6 +115,151 @@ Enriquecer os dados dos anúncios com informações de **leadscore** e **CPR má
    - A configuração é salva na tabela `ad_sheet_integrations`
    - O pack é vinculado à integração através do campo `sheet_integration_id`
 
+### Configurar planilha em massa
+
+Na Biblioteca, com vários packs marcados: **Mais → Configurar planilha**. É o mesmo diálogo, que
+grava a mesma planilha, aba, colunas e corte de MQL em todos os packs: cria o vínculo onde o
+pack não tem e substitui onde tem. Cada pack continua dono do próprio vínculo, e pack que
+entra depois não herda nada. Junto com **Desconectar planilha**, completa o trio em massa.
+
+- **Só packs seus.** O vínculo e a conta Google vivem no espaço do dono, então pack
+  compartilhado com você fica de fora, com aviso.
+- **Prévia antes de salvar.** O diálogo diz quantos packs serão conectados, quantos terão a
+  configuração substituída e quantos apontam hoje para outro arquivo. A configuração inicial
+  vem do primeiro pack selecionado que já tem planilha.
+- **Confirmação quando algo é sobrescrito.** Antes de gravar, se algum pack perderia o que
+  tem (troca de arquivo ou de aba, colunas base diferentes, coluna adicional que some, corte
+  de MQL diferente), abre um resumo "Aplicar igual aos N packs?" com cada caso e os packs
+  afetados. Se nada é sobrescrito (packs sem planilha, ou já com esta mesma configuração),
+  grava direto. Ver "Critérios de julgamento em massa" para a regra.
+- **Uma chamada para salvar e um job para sincronizar.** O job sincroniza os packs um depois
+  do outro e **lê o arquivo uma vez só**. Antes eram N leituras simultâneas do arquivo inteiro.
+- **Resumo por desfecho:** atualizados, sem linhas correspondentes e falhas. "Sem linhas
+  correspondentes" é o caso típico de pack de lançamento antigo: a planilha é um arquivo
+  único, renomeado a cada lançamento e com o conteúdo trocado.
+- Rotas: `POST /integrations/google/ad-sheet-integrations/bulk` e `.../bulk-sync-job`. O
+  acompanhamento usa o `GET /sync-jobs/{id}` de sempre, com o resultado por pack em
+  `details.bulk_results`.
+
+### Ações em massa pelo menu da pasta
+
+O menu `⋯` de uma pasta (no card e na árvore da Biblioteca) traz as mesmas ações da barra
+de seleção: **Atualizar todos**, **Critérios de julgamento**, **Configurar planilha**,
+**Desconectar planilha** e **Deletar os packs**. Todas valem para os packs da pasta **e de
+todas as subpastas, recursivamente** — aplicar na pasta mãe é aplicar em tudo que está
+debaixo dela. O menu mostra o número de packs atingidos no topo do grupo, as regras de
+papel são as da barra (planilha só nos seus packs; critérios com dono e editor), e
+desconectar e deletar pedem confirmação dizendo "esta pasta e todas as subpastas".
+Deletar os packs não apaga as pastas; desfazer a pasta continua sendo a outra ação.
+
+### Compartilhar a pasta inteira (como no Google Drive)
+
+No `⋯` da pasta → **Compartilhar pasta**. A pessoa convidada (por e-mail exato, como no pack)
+passa a ver **a mesma pasta que você**: as subpastas e todos os packs, os de hoje e os que
+entrarem depois, no papel que você escolher.
+
+- **Editor mexe na pasta como você.** Renomeia, cria e desfaz subpastas, move packs e pastas
+  dentro dela, cria packs lá dentro e, nos packs da pasta (inclusive os seus), **renomeia,
+  muda o período e exclui** — decisão de produto; fica registrado no histórico quem fez. Só
+  não convida outras pessoas, não move nem desfaz a própria pasta que você compartilhou, e não
+  leva nada seu para fora dela. Editor por convite **direto** num pack (fora de pasta) continua
+  só calibrando. **Leitura** só consulta.
+- **Dentro da pasta, tudo segue a pasta.** Se a pessoa já tinha recebido um pack direto e
+  esse pack está (ou entra) na pasta compartilhada com ela, o convite direto vira "via pasta",
+  com o papel da pasta. Tirar a pessoa da pasta tira de **todos** os packs dela de uma vez —
+  nada fica esquecido num pack. O convite direto continua servindo para quem não está na
+  pasta e para packs fora de pastas.
+- **Entrou na pasta, ganhou; saiu, perdeu.** Mover um pack para dentro de uma pasta
+  compartilhada abre um aviso antes ("Ana passa a ver este pack"; "Ana já via 1 destes packs
+  por convite direto: passa a valer pela pasta"). Tirar de lá avisa o contrário.
+- **Pack criado pelo editor dentro da pasta continua DELE** (é a conexão Meta e a conta de
+  anúncio dele). Você e quem tem a pasta passam a vê-lo **enquanto ele estiver na pasta**: se
+  ele sair (ou for tirado), ou se a pasta for levada para fora do que ele vê, o pack volta para
+  a Biblioteca dele e vocês deixam de vê-lo. Motivo: o pack só atualiza com o token Meta de quem
+  o criou — deixá-lo lá seguiria puxando a conta de anúncio de quem já saiu. Transferir o pack
+  para outro membro não existe: os dados moram na conta de quem o criou, e a conta de anúncio
+  pode nem estar no Meta de quem receberia. Por isso o banco também recusa mover um pack desses
+  para uma pasta que quem o criou não vê, e o aviso antes de mover/desfazer uma pasta diz
+  quantos packs voltam para quem os criou.
+- **Subpasta aperta ou afrouxa.** Se a mesma pessoa está na pasta de cima e numa subpasta,
+  vale a mais próxima do pack (ex.: Editor em cima, Leitura na subpasta).
+- **O que fica de fora.** Pack que outra pessoa compartilhou com você não é repassado pela
+  sua pasta: ninguém compartilha o que não é seu. O diálogo diz quantos ficam de fora.
+- **Do lado de quem recebe**, a pasta aparece na Biblioteca depois das pastas dele, com o
+  selo de compartilhada e "de {dono}". No `⋯` dela há **Sair da pasta** (sai da pasta
+  inteira; de um pack só dela não dá, o acesso voltaria pela pasta).
+- No **Compartilhar pack**, o acesso por pasta aparece como "Editor · via pasta «Cliente A»",
+  sem botão de revogar: tirar é pela pasta. O histórico do pack registra "via pasta
+  compartilhada".
+
+### Critérios de julgamento do pack (o diálogo)
+
+Menu do pack → **Critérios de julgamento**. Três abas: **Leadscore** (corte de MQL), **CPR
+alvo** e **Economia do lead**. Um ponto na aba marca alteração ainda não salva; o botão salva
+as três de uma vez, e um erro de validação leva para a aba dele. O CPR alvo é uma lista de
+linhas "evento + meta", como as condições dos filtros: só aparecem os eventos com meta (ou
+uma linha em branco), e **+ Meta** acrescenta outra. Remover a linha tira a meta do evento.
+
+### Critérios de julgamento em massa
+
+Na Biblioteca, com vários packs marcados: **Mais → Critérios de julgamento**. É o mesmo
+diálogo da configuração do pack (corte de MQL, CPR alvo por evento e economia do lead), para
+N packs de uma vez — o caso típico é cadastrar a economia do lead uma vez para todos os packs
+do mesmo lançamento, em vez de repetir produtos e faixas pack a pack.
+
+- **Só muda o que você alterar.** O diálogo abre pré-preenchido onde todos os packs concordam
+  e vazio onde discordam (com a frase "os packs discordam" e, no corte, os valores de hoje).
+  Campo igual ao que abriu fica como está em cada pack; alterado e com valor, define em todos;
+  um valor comum apagado **limpa em todos**. Num campo que abriu vazio por divergência,
+  digitar e apagar volta a "não mexe" — limpar um critério que os packs não compartilham se
+  faz pack a pack.
+- **CPR alvo é por evento.** O seletor traz a união dos eventos dos packs; só os eventos que
+  você mexer mudam, e os outros ficam como estão em cada pack (os packs não têm os mesmos
+  eventos — mandar o mapa inteiro apagaria a meta dos eventos que só alguns têm). Evento com
+  metas diferentes entre os packs não aparece como linha: é avisado, e para definir igual em
+  todos basta adicioná-lo.
+- **Economia do lead:** com o mesmo cadastro em todos, abre para editar; com cadastros
+  diferentes (ou só alguns com cadastro), oferece "Configurar para todos" e "Remover de
+  todos". Packs em contas de moedas diferentes recebem um aviso: o ticket é um número só.
+- **Dono e editor.** O critério é do pack, não do espaço do dono — por isso, ao contrário da
+  planilha, pack compartilhado em que você é editor entra. Pack só de leitura fica de fora,
+  com aviso. Packs sem planilha também recebem o critério; ele passa a valer quando a
+  planilha for conectada.
+- **Confirmação quando algo é sobrescrito.** A configuração em massa não adapta nada por
+  pack: o mesmo valor vai para todos. Quando isso substitui ou apaga algo que algum pack tinha
+  (corte diferente, meta diferente, cadastro de economia com outros produtos ou nomes), abre um
+  resumo antes de gravar, com cada mudança e os packs afetados. O que é só informativo (meta
+  de um evento que o pack não tem, critério de leadscore em pack sem planilha) aparece junto,
+  mas sozinho não abre o resumo: pack que não tinha nada não tem o que perder, e um resumo a
+  cada save viraria clique automático. Lógica em `frontend/lib/utils/bulkApplyReview.ts`.
+- Rota: `POST /analytics/packs/bulk-judgment`, uma chamada para todos os packs; resultado por
+  pack (`updated`, `skipped` por papel, `failed`), e uma linha no histórico por dono.
+
+### Coluna vinculada = arquivo + nome do cabeçalho
+
+Duas regras valem desde 2026-10-14:
+
+- **No Manager, Boards e regras, a coluna é identificada pelo arquivo e pelo cabeçalho,
+  não pelo pack.** Sete packs ligados à mesma "IDADE" do mesmo arquivo são **uma** coluna, com
+  os valores dos sete somados. Antes eram sete colunas, cada uma preenchida só para os
+  anúncios do seu pack.
+  - O cabeçalho é comparado sem diferença de caixa, acento e espaço ("IDADE" = "Idade";
+    "IDADE EXATA" é outra coluna).
+  - Arquivo diferente nunca junta: "IDADE" de outro arquivo pode ser outra coisa.
+  - Tipo diferente nunca junta.
+  - Nenhum dado é reescrito: contagens somam exato. O corte de MQL continua por pack;
+    quando os cortes divergem, cada pack conta os MQLs com o próprio corte.
+  - Regras, preferências e Boards salvos antes, com a chave do vínculo de um pack
+    (`custom:<id>:faceta`), continuam valendo para a coluna do grupo.
+  - Código: `lib/metrics/customColumns.ts` (`sheetColumnGroupId`).
+- **O sync acha a coluna vinculada pelo nome do cabeçalho**, não pela posição gravada.
+  - Antes, reordenar a planilha fazia "IDADE" ler a coluna vizinha sem erro nenhum.
+  - A posição só desempata cabeçalhos repetidos.
+  - Cabeçalho que sumiu deixa a coluna fora daquele sync, com o motivo no relatório. Ela
+    nunca é lida na posição antiga.
+  - Pela mesma razão, a edição aceita a mudança de posição quando o cabeçalho é o mesmo.
+  - Código: `sheet_column_mappings.resolve_column_index`.
+
 ### Processo de Sincronização (Importação)
 
 1. **Leitura da Planilha**
@@ -164,6 +309,8 @@ Enriquecer os dados dos anúncios com informações de **leadscore** e **CPR má
 
 - Armazena metadados dos packs (nome, período, filtros, stats agregadas)
 - Vinculado a `ad_sheet_integrations` via `sheet_integration_id`
+- Critérios de julgamento do pack: `mql_leadscore_min`, `target_cpr` e `lead_economics`
+  (economia do lead — produtos e faixas de nota; ver "CPL Max e Margem")
 
 ### Tabela `ads`
 
@@ -364,24 +511,24 @@ participam da decisão.
 
 ### Métricas Básicas
 
-- **Spend**: Investimento total
-- **Impressions**: Impressões
-- **Clicks**: Cliques
+- **Gasto**: Investimento total
+- **Impressões**
+- **Cliques**
 - **CTR**: Taxa de cliques
 - **CPM**: Custo por mil impressões
 - **CPC**: Custo por clique
 
 ### Métricas de Vídeo
 
-- **Hook Rate**: Taxa de retenção inicial (primeiros 3 segundos)
-- **Hold Rate**: Taxa de retenção geral
+- **Hook**: Taxa de retenção inicial (primeiros 3 segundos)
+- **Hold Rate**: retenção geral
 - **Plays**: Reproduções
 - **ThruPlays**: Reproduções completas
 
 ### Métricas de Conversão
 
 - **CPR**: Custo por resultado/conversão
-- **Page Conversion**: Taxa de conversão na página
+- **Conv. da página**: Taxa de conversão na página
 - **Connect Rate**: Taxa de conexão (cliques no link → landing page)
 
 ### Métricas Enriquecidas (via Planilha)
@@ -390,6 +537,81 @@ participam da decisão.
 - **CPR Max**: Valor máximo de CPR aceitável
 - **MQL Count**: Contagem de Marketing Qualified Leads
 - **CPMQL**: Custo por MQL
+
+### CPL Max e Margem (economia do lead)
+
+Respondem "quanto eu posso pagar por um lead deste anúncio?" a partir de **quem** o
+anúncio traz: um anúncio que traz leads de nota alta pode pagar mais caro por lead que
+um que traz leads frios. Exigem planilha integrada (é dela que vem a nota de cada lead).
+
+**Onde se cadastra:** na configuração do pack (Packs → menu do pack → Critérios de
+julgamento → "Configurar economia do lead"), ou para vários packs de uma vez (Biblioteca →
+marcar os packs → Mais → Critérios de julgamento; ver "Critérios de julgamento em massa").
+O cadastro é do pack e vale para todos que têm acesso a ele; dono e editor configuram,
+leitor só vê o resultado.
+
+- **O que você vende** — um ou mais produtos, cada um com nome, **ticket**, **"de cada
+  venda, quanto sobra?"** (preço menos produto, imposto, comissão e taxas — tudo, menos o
+  anúncio) e **margem de lucro desejada** (sobre o preço de venda).
+- **Quem compra** — faixas de nota do lead ("abaixo de 60", "60 a menos de 80", "80 ou
+  mais"), cada uma com o produto que essa faixa compra e a **conversão** (de cada 100
+  leads da faixa, quantos viram venda). A nota exata do corte entra na faixa de cima.
+  Ao lado de cada faixa, o **teto por lead** daquela faixa aparece enquanto se digita.
+- **Importar faixas de um CSV** ("Importar CSV", ao lado de "Quem compra"; "Baixar modelo"
+  traz um exemplo). Colunas: nota, conversão e, opcional, produto — com ou sem cabeçalho,
+  separadas por `;`, tab ou vírgula. A nota pode ser o piso ("60"), um intervalo ("60 a
+  79", "80+", "80 ou mais") ou a faixa de baixo ("abaixo de 60", vazio). A conversão é em
+  porcentagem, como na tela ("4" ou "4%" = 4%). O arquivo **substitui as faixas** da tela;
+  os produtos ficam, e produto que o arquivo nomeia e o cadastro não tem entra em branco
+  para preencher. Nada é gravado até salvar, e "Desfazer" volta ao que estava. Avisos:
+  conversões que parecem fração (nenhuma passa de 1%) e faixa mais baixa com piso acima de
+  zero (a primeira faixa não tem piso, então passa a cobrir as notas abaixo dela).
+  Conversão e margem desejada precisam estar na mesma régua: se a margem é depois do
+  reembolso, a conversão também é.
+- **Ajustes do cálculo** (opcional, fechado por padrão; abre sozinho quando há ajuste):
+  - **"Este pack é quanto do seu investimento em tráfego?"** — campanhas que existem por
+    causa destes leads mas estão fora do pack (aquecimento, remarketing, vendas) também
+    custam. Padrão 100%.
+  - **"Imposto sobre o anúncio"** — o que a plataforma cobra por fora do valor gasto (no
+    Brasil, o Meta cobra cerca de 13,8%). Padrão 0%.
+  - **"Quantos % das suas vendas têm leadscore?"** — quem comprou com outro e-mail ou não
+    respondeu a pesquisa fica fora da conversão das faixas, mas a venda existe. Padrão 100%.
+
+  Embaixo, a conferência: "Cada R$ 1 gasto neste pack custa R$ X no total" e "As faixas
+  veem N% das vendas; o Hookify completa o resto". O teto continua na moeda do gasto do
+  Meta, comparável direto com o CPL Real.
+
+**A conta, por anúncio** (com a fatia de leads com nota em cada faixa):
+
+- **CPL Max** = soma, faixa a faixa, de fatia × conversão × ticket × (quanto sobra −
+  margem desejada), × o fator dos ajustes (fatia do pack ÷ (vendas com leadscore × (1 +
+  imposto)); 1 sem ajuste). É o CPL que deixa o anúncio exatamente na margem desejada.
+- **CPL Real** = gasto ÷ leads com nota da planilha. É ele que se compara com o CPL Max
+  — **não** com o CPR, que divide o gasto pelos resultados que a Meta contou.
+- **Leads com nota** = quantos leads da planilha casaram com o anúncio e têm nota: o divisor
+  do CPL Real. Serve para conferir a conta e comparar com a sua planilha.
+- **Margem** = (contribuição esperada por lead − CPL Real) ÷ faturamento esperado por
+  lead. Sempre vale: **margem na meta ⇔ CPL no
+  teto ou abaixo**.
+
+**Onde aparece:**
+
+- **Manager** — colunas opcionais "CPL Max", "CPL Real", "Leads com nota" e "Margem" (desligadas por padrão; só
+  existem com planilha e cadastro). A Margem tem três cores: verde (na meta ou acima),
+  amarelo (lucrando, abaixo da meta), vermelho (prejuízo). Menos de 20 leads com nota:
+  número esmaecido com um triângulo de alerta. Célula sem número mostra o motivo: ícone
+  quando falta cadastro no pack ou os packs do anúncio têm cadastros diferentes; "—"
+  quando o período não tem lead com nota ou gasto. A média do cabeçalho é ponderada pelos
+  leads com nota e avisa quando deixou anúncios de fora.
+- **"N de M abaixo da meta de margem"** na barra de filtros — clicar filtra só esses
+  (condição "Margem vs meta" nos Filtros, que também dá para montar à mão).
+- **Modal do anúncio** — bloco "Economia do lead" na aba Geral, com "Ver a conta por
+  faixa": a tabela mostra quanto cada faixa entra no teto, e a soma é o número da coluna.
+- **Link público de compartilhamento** — teto e margem vão como qualquer outra métrica;
+  em destaque só se marcadas. O cadastro em si (ticket, margens) nunca vai.
+
+**Vários packs na tela:** cada anúncio usa o cadastro dos packs de onde vêm os leads
+dele. Só o anúncio que junta packs com cadastros **diferentes** fica sem número.
 
 ---
 

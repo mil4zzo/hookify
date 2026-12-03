@@ -16,5 +16,6 @@ if git -c core.quotePath=false diff --cached --name-only | grep '^frontend/' | g
   fi
   cd frontend
   npm run check:design-system
+  npm run check:i18n
   npx tsc --noEmit
 fi

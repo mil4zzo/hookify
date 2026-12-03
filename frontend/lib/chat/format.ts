@@ -5,6 +5,7 @@
  */
 import type { ChatErrorDetail, ChatMessage } from '@/lib/api/schemas'
 import { ChatErrorDetailSchema } from '@/lib/api/schemas'
+import { formatLocaleNumber } from '@/lib/i18n/locale'
 
 // ── Rótulos ───────────────────────────────────────────────────────────────────
 
@@ -153,7 +154,7 @@ export function summarizeProgress(message: Pick<ChatMessage, 'progress' | 'usage
 export function formatCostUsd(message: Pick<ChatMessage, 'usage'>): string | null {
   const v = message.usage?.cost_usd
   if (typeof v !== 'number' || !Number.isFinite(v)) return null
-  return `US$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
+  return `US$ ${formatLocaleNumber(v, { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
 }
 
 /** Id do modelo que respondeu (gravado em `usage.model`), ou null. */

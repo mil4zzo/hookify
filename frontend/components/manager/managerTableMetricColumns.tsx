@@ -1,16 +1,18 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import React from "react";
 import type { ColumnDef, Column } from "@tanstack/react-table";
 import { IconAlertTriangle, IconArrowNarrowDown, IconArrowNarrowUp, IconSquareCheck } from "@tabler/icons-react";
 import { IconFilter } from "@tabler/icons-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { MetricCell } from "@/components/manager/MetricCell";
+import { LeadEconomicsCell, type LeadEconomicsMetric } from "@/components/manager/LeadEconomicsCell";
 import type { RankingsItem } from "@/lib/api/schemas";
 import type { CreateManagerTableColumnsParams } from "@/components/manager/managerTableColumns";
 import type { ManagerColumnType } from "@/components/common/ManagerColumnFilter";
 import { formatMetricValue, getManagerMetricLabel, getMetricNumericValue, getMetricNumericValueOrNull, type ManagerMetricKey } from "@/lib/metrics";
-import { getCustomTopValue } from "@/lib/metrics/customColumns";
+import { getCustomHistogram, getCustomTopValue } from "@/lib/metrics/customColumns";
 import { histogramEntries } from "@/lib/utils/customHistogram";
 import { isManagerMetricColumnVisible } from "@/components/manager/managerColumnPreferences";
 
@@ -30,12 +32,14 @@ export const SortIcon = ({
 
 
 /** Funil do header: alguma condição da regra cita este campo. */
-const ActiveFilterIcon = ({ onReveal, field }: { onReveal: (fieldId: string) => void; field: string }) => (
+const ActiveFilterIcon = ({ onReveal, field }: { onReveal: (fieldId: string) => void; field: string }) => {
+  const t = useTranslations("manager.columns");
+  return (
   <button
     type="button"
     className="shrink-0 rounded-sm text-primary hover:bg-primary-10 focus-inset focus-visible:outline-none"
-    title="Ver onde esta coluna está sendo filtrada"
-    aria-label="Ver o filtro desta coluna"
+    title={t("revealFilter")}
+    aria-label={t("revealFilterAria")}
     onClick={(e) => {
       // O header ordena no clique: sem parar a propagação, revelar reordenaria junto.
       e.stopPropagation();
@@ -44,13 +48,14 @@ const ActiveFilterIcon = ({ onReveal, field }: { onReveal: (fieldId: string) => 
   >
     <IconFilter className="h-3.5 w-3.5 fill-current" />
   </button>
-);
+  );
+};
 
 export function buildMetricColumns(params: CreateManagerTableColumnsParams): ColumnDef<RankingsItem, unknown>[] {
-  const { columnHelper, activeColumns, byKey, endDate, cellMode, averagesRef, formatAverageRef, filteredAveragesRef, formatFilteredAverageRef, selectionAveragesRef, formatSelectionAverageRef, formatCurrencyRef, formatPct, globalFilterRef, filteredFieldIdsRef, onRevealField, viewMode, colorMetricValue, hasSheetIntegration, mqlLeadscoreMin, actionTypeRef, getRowKey, openSettings, customColumns } = params;
+  const { t, columnHelper, activeColumns, byKey, endDate, cellMode, averagesRef, formatAverageRef, filteredAveragesRef, formatFilteredAverageRef, selectionAveragesRef, formatSelectionAverageRef, formatCurrencyRef, formatPct, globalFilterRef, filteredFieldIdsRef, onRevealField, viewMode, colorMetricValue, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, hasLeadEconomics, actionTypeRef, getRowKey, openSettings, customColumns } = params;
 
   const customColumnIds = new Set<string>((customColumns ?? []).map((def) => def.key));
-  const shouldShow = (id: ManagerColumnType) => isManagerMetricColumnVisible(id, { activeColumns, hasSheetIntegration, customColumnIds });
+  const shouldShow = (id: ManagerColumnType) => isManagerMetricColumnVisible(id, { activeColumns, hasSheetIntegration, hasLeadEconomics, customColumnIds });
 
   const isMinimal = viewMode === "minimal";
 
@@ -80,7 +85,7 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
     const value = kind === "selection" ? formatSelectionAverageRef.current(metricId) : formatFilteredAverageRef.current(metricId);
     if (!value) return null;
 
-    const tooltip = kind === "selection" ? `${isSum ? "Soma" : "Média"} dos ${selectionCount} selecionados` : isSum ? "Soma total dos filtrados" : "Média dos anúncios filtrados";
+    const tooltip = kind === "selection" ? t(isSum ? "averages.selectionSum" : "averages.selectionAvg", { count: selectionCount }) : isSum ? t("averages.filteredSum") : t("averages.filteredAvg");
     const textSize = isMinimal ? "text-2xs" : "text-xs";
     const avgLeading = isMinimal ? "leading-none" : "";
 
@@ -125,7 +130,7 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
                 <span className={`${textSize} text-muted-foreground font-normal cursor-help ${avgLeading}`}>{formatAverageRef.current(metricId)}</span>
               </TooltipTrigger>
               <TooltipContent side="bottom">
-                <p className="text-xs">{isSum ? "Soma total do pack" : "Média dos anúncios validáveis do pack"}</p>
+                <p className="text-xs">{isSum ? t("averages.packSum") : t("averages.packAvg")}</p>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -138,6 +143,7 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
   const getMetricContext = () => ({
     actionType: actionTypeRef.current,
     mqlLeadscoreMin,
+    leadEconomicsByPack,
   });
 
   const getMetricValueOrNull = (row: RankingsItem, metricId: string) => getMetricNumericValueOrNull(row, metricId, getMetricContext());
@@ -377,7 +383,7 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
                         <span className={`${textSize} text-muted-foreground font-normal cursor-help ${avgLeading}`}>{formatAverageRef.current("cpmql")}</span>
                       </TooltipTrigger>
                       <TooltipContent side="bottom">
-                        <p className="text-xs">Média dos anúncios validáveis do pack</p>
+                        <p className="text-xs">{t("averages.packAvg")}</p>
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
@@ -397,6 +403,114 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
       ) as any,
     );
   }
+
+  // ── Economia do lead: CPL Max e Margem (plano-economia-do-lead.md) ─────
+  // Cada linha usa o cadastro dos packs dela (D27). A média do cabeçalho pondera pelos
+  // leads com nota de cada anúncio e avisa quando deixou anúncios de fora — os que
+  // juntam packs com cadastros diferentes, de packs sem cadastro ou sem os leads por vigência.
+  const describeExcludedRows = (rows: { excludedMixed: number; excludedNoEconomics: number; excludedNoPeriodSplit: number }): string | null => {
+    const total = rows.excludedMixed + rows.excludedNoEconomics + rows.excludedNoPeriodSplit;
+    if (total === 0) return null;
+    const parts: string[] = [];
+    if (rows.excludedMixed > 0) parts.push(t("averages.excludedMixed", { count: rows.excludedMixed }));
+    if (rows.excludedNoEconomics > 0) parts.push(t("averages.excludedNoEconomics", { count: rows.excludedNoEconomics }));
+    if (rows.excludedNoPeriodSplit > 0) parts.push(t("averages.excludedNoPeriodSplit", { count: rows.excludedNoPeriodSplit }));
+    return t("averages.excluded", { total, details: parts.join("; ") });
+  };
+
+  const renderLeadEconomicsHeader = (metricId: LeadEconomicsMetric, column: Column<RankingsItem, unknown>) => {
+    const textSize = isMinimal ? "text-2xs" : "text-xs";
+    const avgLeading = isMinimal ? "leading-none" : "";
+    const averages = averagesRef.current;
+    const rowsSummary = averages?.lead_economics_rows ?? null;
+    const excludedText = rowsSummary ? describeExcludedRows(rowsSummary) : null;
+    const average = formatAverageRef.current(metricId);
+    const averageTooltip = [
+      metricId === "leads_scored" ? t("averages.scoredSum") : t("averages.scoredAvg"),
+      metricId === "lead_margin" && averages?.lead_margin_target != null ? t("averages.target", { value: formatMetricValue("lead_margin", averages.lead_margin_target) }) : null,
+      rowsSummary?.lowSample ? t("averages.unstable", { count: rowsSummary.leadsScored }) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    return (
+      <div className={`flex flex-col items-center ${isMinimal ? "gap-1" : "gap-0.5"}`}>
+        <div className={`flex items-center ${isMinimal ? "gap-0.5" : "gap-1"}`}>
+          {excludedText && (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="shrink-0 rounded-sm text-warning focus-inset focus-visible:outline-none"
+                    aria-label={excludedText}
+                    // O header ordena no clique: o aviso só explica, não reordena.
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <IconAlertTriangle className={isMinimal ? "h-3 w-3" : "h-4 w-4"} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <p className="text-xs">{excludedText}</p>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+          <SortIcon column={column} />
+          <span className={isMinimal ? "text-xs" : ""}>{getManagerMetricLabel(metricId)}</span>
+          {filteredFieldIdsRef.current.has(metricId) && <ActiveFilterIcon onReveal={onRevealField} field={metricId} />}
+        </div>
+        {average && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className={`${textSize} text-muted-foreground font-normal cursor-help inline-flex items-center gap-0.5 ${avgLeading}`}>
+                  <span className={rowsSummary?.lowSample ? "opacity-50" : ""}>{average}</span>
+                  {/* Mesmo sinal da célula: esmaecido + triângulo de alerta = número instável (poucos leads com nota). */}
+                  {rowsSummary?.lowSample && <IconAlertTriangle className="h-3 w-3 shrink-0" aria-label={t("averages.unstableLabel")} role="img" />}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                <p className="text-xs">{averageTooltip}</p>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {renderSubsetAverage(metricId)}
+      </div>
+    );
+  };
+
+  const pushLeadEconomicsColumn = (metricId: LeadEconomicsMetric) => {
+    if (!shouldShow(metricId)) return;
+    cols.push(
+      columnHelper.accessor(
+        // null atravessa: sem cadastro, packs misturados ou sem lead com nota não é teto zero.
+        (row) => getMetricValueOrNull(row as RankingsItem, metricId),
+        {
+          id: metricId,
+          header: ({ column }) => renderLeadEconomicsHeader(metricId, column),
+          sortingFn: "auto",
+          cell: (info) => (
+            <LeadEconomicsCell
+              row={info.row.original as RankingsItem}
+              metric={metricId}
+              byPack={leadEconomicsByPack}
+              formatCurrency={formatCurrencyRef.current}
+              minimal={isMinimal}
+              colorMetricValue={colorMetricValue}
+              average={metricId === "cpl_actual" ? (averagesRef.current?.cpl_actual ?? null) : (averagesRef.current?.cpl_ceiling ?? null)}
+            />
+          ),
+        },
+      ) as any,
+    );
+  };
+
+  pushLeadEconomicsColumn("cpl_ceiling");
+  pushLeadEconomicsColumn("cpl_actual");
+  pushLeadEconomicsColumn("leads_scored");
+  pushLeadEconomicsColumn("lead_margin");
 
   // CPM
   if (shouldShow("cpm")) {
@@ -504,15 +618,15 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
     if (def.facet === "top") {
       cols.push(
         columnHelper.accessor(
-          (row) => getCustomTopValue(row as RankingsItem, def.mappingId)?.share ?? null,
+          (row) => getCustomTopValue(row as RankingsItem, def)?.share ?? null,
           {
             id: def.key,
             header: ({ column }) => renderMetricHeader(def.key, def.label, column),
             sortingFn: "auto",
             cell: (info) => {
               const row = info.row.original as RankingsItem;
-              const hist = row.custom_histograms?.[def.mappingId];
-              const top = getCustomTopValue(row, def.mappingId);
+              const hist = getCustomHistogram(row, def);
+              const top = getCustomTopValue(row, def);
               if (!top) return <span className="text-center inline-block w-full text-muted-foreground">—</span>;
               const entries = histogramEntries(hist, false);
               const total = entries.reduce((acc, [, qty]) => acc + qty, 0);

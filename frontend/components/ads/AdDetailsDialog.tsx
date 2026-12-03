@@ -1,5 +1,7 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+import { getAppLocale } from "@/lib/i18n/locale";
 import { EMPTY_RULE_TREE, type RuleTree } from "@/lib/rules/types";
 
 import { useMemo, useState, useEffect, useRef } from "react";
@@ -25,17 +27,24 @@ import { loadManagerColumnPreferences } from "@/components/manager/managerColumn
 import { SurveyPanel } from "@/components/ads/SurveyPanel";
 import { getActiveCustomColumns, getActiveCustomColumnsVersion } from "@/lib/metrics/customColumnsRegistry";
 import type { SheetColumnMapping } from "@/lib/api/schemas";
-import { IconAlignLeft, IconBrandParsinta, IconChartAreaLine, IconChartFunnel, IconCheck, IconCopy, IconCurrencyDollar, IconLayoutGrid, IconMicrophone, IconWorld } from "@tabler/icons-react";
+import { mergeColumnHistograms, type CustomColumnDef } from "@/lib/metrics/customColumns";
+import { IconAlignLeft, IconBrandParsinta, IconChartAreaLine, IconChartFunnel, IconCheck, IconCopy, IconCurrencyDollar, IconLayoutGrid, IconMicrophone, IconRocket, IconWorld } from "@tabler/icons-react";
 import { retentionToColor, findHookBoundary, secondToRetentionIndex } from "@/lib/utils/retentionColor";
 import type { TimestampedWord } from "@/lib/api/schemas";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { useSharedAdNameDetail } from "@/lib/ads/sharedAdDetail";
+import { modalLeadEconomicsOutcome, useSharedAdNameDetail } from "@/lib/ads/sharedAdDetail";
 import { useAdAccountsDb } from "@/lib/api/hooks";
+import Link from "next/link";
+import { useUserTier } from "@/lib/hooks/useUserTier";
+import { canAccess } from "@/lib/config/tierConfig";
 import { getRowAccountNames, getRowPackNames, useProvenanceIndex } from "@/lib/manager/provenance";
 import { ProvenanceBadge } from "@/components/common/ProvenanceBadge";
 import { extractActorIdFromCreative, extractInstagramMediaId, normalizeMediaType, resolvePrimaryVideoId } from "@/lib/ads/mediaDetection";
 import { RetentionVideoPlayer, RetentionVideoPlayerSkeleton } from "@/components/common/RetentionVideoPlayer";
 import { ThumbnailImage } from "@/components/common/ThumbnailImage";
+import { LeadEconomicsBreakdown } from "@/components/ads/LeadEconomicsBreakdown";
+import { useLeadEconomicsByPack } from "@/lib/hooks/useLeadEconomics";
+import { leadEconomicsHasPeriods } from "@/lib/utils/leadEconomics";
 import { showProgressToast, finishProgressToast, buildTranscriptionToastContent } from "@/lib/utils/toast";
 
 interface AdDetailsDialogProps {
@@ -71,16 +80,30 @@ interface AdDetailsDialogProps {
 }
 
 export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, actionType, packIds = [], availableConversionTypes = [], initialTab = "video", averages }: AdDetailsDialogProps) {
+  const t = useTranslations("ads.details");
   const [activeTab, setActiveTab] = useState<"variations" | "video" | "copy" | "history" | "survey">(initialTab);
   // 140: colunas vinculadas da planilha dos packs selecionados (registro publicado pela
   // página). Com alguma, a aba "Pesquisa" existe.
   const customColumnsVersion = getActiveCustomColumnsVersion();
-  const surveyMappings = useMemo(() => {
-    const seen = new Map<string, SheetColumnMapping>();
-    for (const def of getActiveCustomColumns()) if (!seen.has(def.mappingId)) seen.set(def.mappingId, def.mapping);
+  // Uma entrada por COLUNA (grupo arquivo + cabeçalho), não por vínculo: sete packs com
+  // a mesma "IDADE" são um cartão só, com o histograma somado (`surveyHistograms`).
+  const surveyColumns = useMemo(() => {
+    const seen = new Map<string, CustomColumnDef>();
+    for (const def of getActiveCustomColumns()) if (!seen.has(def.columnId)) seen.set(def.columnId, def);
     return Array.from(seen.values());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- customColumnsVersion é o gatilho do registro
   }, [customColumnsVersion]);
+  const surveyMappings = useMemo<SheetColumnMapping[]>(
+    () =>
+      surveyColumns.map((def) => {
+        // Corte que o cartão mostra: o do grupo quando todos os packs concordam; senão
+        // nenhum (o painel calcula MQL sobre o histograma somado, com UM corte).
+        const cut = def.mapping.config?.mql_min ?? null;
+        const sameCut = def.mappings.every((m) => (m.config?.mql_min ?? null) === cut);
+        return { ...def.mapping, id: def.columnId, config: { ...def.mapping.config, mql_min: sameCut ? cut : null } };
+      }),
+    [surveyColumns],
+  );
   const [shouldAutoplay, setShouldAutoplay] = useState(false);
   const [initialVideoTime, setInitialVideoTime] = useState<number | null>(null);
   const [retentionViewMode, setRetentionViewMode] = useState<"chart" | "metrics">("metrics");
@@ -147,7 +170,15 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   const detailDateStart = historyDateRange.start || dateStart || "";
   const detailDateStop = historyDateRange.end || dateStop || "";
   const shouldLoadVariations = groupByAdName && activeTab === "variations" && !!adName && !!dateStart && !!dateStop;
-  const shouldLoadDetails = !groupByAdName && activeTab === "video" && !!adId && !!dateStart && !!dateStop;
+  const { byPack: leadEconomicsByPack, hasLeadEconomics } = useLeadEconomicsByPack();
+  // Pack com vigências (D33) e linha sem os leads por data (o modal aberto pelos Boards,
+  // Insights ou Plano, que não pedem as datas): o detalhe do mesmo período os traz.
+  const needsPeriodDetail =
+    !groupByAdName &&
+    hasLeadEconomics &&
+    !(ad as any)?.leadscore_by_period &&
+    Object.values(leadEconomicsByPack).some((config) => !!config && leadEconomicsHasPeriods(config));
+  const shouldLoadDetails = !groupByAdName && (activeTab === "video" || needsPeriodDetail) && !!adId && !!dateStart && !!dateStop;
   const shouldLoadCreative = !groupByAdName && (activeTab === "video" || activeTab === "copy") && !!adId;
   const shouldLoadTranscription = activeTab === "copy" && !!adName;
   const shouldLoadHistoryById = activeTab === "history" && !groupByAdName && !!adId && !!dateStart && !!dateStop;
@@ -201,6 +232,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
       conversions: src.conversions ?? {},
       leadscore_values: src.leadscore_values ?? null,
       leadscore_histogram: src.leadscore_histogram ?? null,
+      leadscore_by_period: src.leadscore_by_period ?? null,
       custom_histograms: src.custom_histograms ?? null,
       series: src.series ?? null,
     };
@@ -211,8 +243,16 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   // senão do detalhe por anúncio.
   const surveyHistograms = useMemo(() => {
     const fromOverride = isDateRangeOverridden ? (overriddenDetails as any)?.custom_histograms : undefined;
-    return (fromOverride ?? (ad as any)?.custom_histograms ?? (adDetails as any)?.custom_histograms ?? null) as Record<string, Record<string, number>> | null;
-  }, [isDateRangeOverridden, overriddenDetails, ad, adDetails]);
+    const raw = (fromOverride ?? (ad as any)?.custom_histograms ?? (adDetails as any)?.custom_histograms ?? null) as Record<string, Record<string, number>> | null;
+    if (!raw) return null;
+    // Por coluna (id do grupo), somando os vínculos — é a chave que `surveyMappings` usa.
+    const byColumn: Record<string, Record<string, number>> = {};
+    for (const def of surveyColumns) {
+      const hist = mergeColumnHistograms(raw, def.mappings);
+      if (hist) byColumn[def.columnId] = hist;
+    }
+    return byColumn;
+  }, [isDateRangeOverridden, overriddenDetails, ad, adDetails, surveyColumns]);
   const surveySpend = Number((isDateRangeOverridden ? (overriddenDetails as any)?.spend : undefined) ?? (ad as any)?.spend ?? 0);
 
   // Buscar creative e video_ids quando a tab de vídeo estiver ativa
@@ -301,16 +341,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
     return `${sign}${(diff * 100).toFixed(1)}%`;
   }
 
-  function MetricSection({ title, children, contentBeforeChildren, headerAction, disabled }: { title: string; children: React.ReactNode; contentBeforeChildren?: React.ReactNode; headerAction?: React.ReactNode; disabled?: boolean }) {
-    const sectionIconMap = {
-      Retenção: IconBrandParsinta,
-      Funil: IconChartFunnel,
-      Resultados: IconCurrencyDollar,
-      Visibilidade: IconWorld,
-    } as const;
-
-    const SectionIcon = sectionIconMap[title as keyof typeof sectionIconMap];
-
+  function MetricSection({ title, icon: SectionIcon, children, contentBeforeChildren, headerAction, disabled }: { title: string; icon?: React.ComponentType<{ className?: string }>; children: React.ReactNode; contentBeforeChildren?: React.ReactNode; headerAction?: React.ReactNode; disabled?: boolean }) {
     return (
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-3 text-sm font-semibold text-muted-foreground">
@@ -561,7 +592,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   const cpmqlValue =
     resolvedMqlMetrics.cpmql != null && resolvedMqlMetrics.cpmql > 0 ? resolvedMqlMetrics.cpmql : null;
   const mqlCountSubtitle =
-    resolvedMqlMetrics.mqlCount != null ? `${resolvedMqlMetrics.mqlCount} MQLs` : "sem critério de MQL";
+    resolvedMqlMetrics.mqlCount != null ? t("mqlCount", { count: resolvedMqlMetrics.mqlCount }) : t("noMqlCriterion");
   const resolvedSeries = groupByAdName ? ((resolvedDetailModel?.series as any) ?? null) : series;
   const resolvedSpend = groupByAdName ? Number((resolvedDetailModel?.source?.spend ?? ad?.spend) || 0) : _spend;
   const resolvedClicks = groupByAdName ? Number((resolvedDetailModel?.source?.clicks ?? ad?.clicks) || 0) : _clicks;
@@ -585,6 +616,21 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
         return value != null ? Number(value) : null;
       })();
   const resolvedHasSheetIntegration = groupByAdName ? (resolvedDetailModel?.hasSheetIntegration ?? false) : hasSheetIntegration;
+
+  // Economia do lead (F3): a MESMA conta da coluna do Manager (`getRowLeadEconomics`,
+  // cadastro dos packs da linha — D27), com os números do período do modal: o período
+  // trocado aqui dentro vale, como para o MQL. Agrupado: o detalhe do criativo.
+  const leadEconomicsSource = groupByAdName ? resolvedDetailModel?.source : effectiveAd;
+  const leadEconomicsOutcome = useMemo(() => {
+    if (!hasLeadEconomics) return null;
+    return modalLeadEconomicsOutcome({
+      ad,
+      source: leadEconomicsSource,
+      detail: needsPeriodDetail ? { data: adDetails, loading: loadingAdDetails } : null,
+      spend: resolvedSpend,
+      byPack: leadEconomicsByPack,
+    });
+  }, [hasLeadEconomics, ad, resolvedSpend, leadEconomicsSource, leadEconomicsByPack, needsPeriodDetail, adDetails, loadingAdDetails]);
   const isRetentionLoadingForResolvedVideo = activeTab === "video" && (groupByAdName ? groupedSharedDetail.isLoadingDetail && resolvedRetentionSeries.length === 0 : loadingAdDetails && resolvedRetentionSeries.length === 0);
 
   const isCreativeLoading = (!groupByAdName && loadingCreative) || (groupByAdName && groupedSharedDetail.isLoadingMedia);
@@ -644,7 +690,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
     setTranscriptionPending(true);
     transcribeAdMutation(adName, {
       onError: () => {
-        finishProgressToast(toastId, false, "Falha ao iniciar transcrição");
+        finishProgressToast(toastId, false, t("transcribeStartFailed"));
         setTranscriptionPending(false);
       },
     });
@@ -653,17 +699,17 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   useEffect(() => {
     if (!transcriptionPending || !transcriptionToastId.current) return;
     if (transcriptionData?.status === "completed") {
-      finishProgressToast(transcriptionToastId.current, true, "Transcrição concluída", {
+      finishProgressToast(transcriptionToastId.current, true, t("transcribeDone"), {
         context: "transcription",
         packName: adName,
         durationSeconds: 5,
       });
       setTranscriptionPending(false);
     } else if (transcriptionData?.status === "failed") {
-      finishProgressToast(transcriptionToastId.current, false, "Transcrição falhou");
+      finishProgressToast(transcriptionToastId.current, false, t("transcribeFailed"));
       setTranscriptionPending(false);
     }
-  }, [transcriptionData, transcriptionPending, adName]);
+  }, [transcriptionData, transcriptionPending, adName, t]);
 
   const statusDotClass = groupByAdName ? (activeVariations > 0 ? "bg-success" : "bg-border") : isAdActive ? "bg-success" : "bg-border";
   const detailsTabContentGapClassName = "gap-4 md:gap-8";
@@ -675,6 +721,9 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   const provenanceIndex = useProvenanceIndex();
   const accountNames = getRowAccountNames(ad, provenanceIndex);
   const packNames = getRowPackNames(ad, provenanceIndex);
+  // Atalho para a duplicação de campanha (/upload, tier insider): este anúncio vira o modelo.
+  const { data: userTier } = useUserTier();
+  const canUseAsTemplate = !groupByAdName && Boolean(adId) && canAccess(userTier ?? "standard", "insider");
 
   return (
     <div className="h-full flex flex-col gap-4">
@@ -687,25 +736,32 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
             {groupByAdName ? (
               <div className="flex items-center gap-1.5">
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`} aria-hidden />
-                <span>{`Status: ${activeVariations} / ${totalVariations} ativos`}</span>
+                <span>{t("statusGrouped", { active: activeVariations, total: totalVariations })}</span>
               </div>
             ) : (
               <>
                 <div>{`Ad ID: ${adId || "—"}`}</div>
                 <div className="flex items-center gap-1.5">
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`} aria-hidden />
-                  <span>{`Status: ${adStatus}`}</span>
+                  <span>{t("status", { status: adStatus })}</span>
                 </div>
               </>
             )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <span className="text-xs px-2 py-0.5 rounded-sm bg-surface-2 text-muted-foreground">{groupByAdName ? "Agrupado" : "Individual"}</span>
+            <span className="text-xs px-2 py-0.5 rounded-sm bg-surface-2 text-muted-foreground">{groupByAdName ? t("grouped") : t("individual")}</span>
             <ProvenanceBadge names={packNames} noun="Pack" pluralNoun="Packs" />
-            <ProvenanceBadge names={accountNames} noun="Conta" pluralNoun="Ad Accounts" />
+            <ProvenanceBadge names={accountNames} noun={t("accountNoun")} pluralNoun="Ad Accounts" />
           </div>
         </div>
-        <DateRangeFilter label="Período do histórico" value={historyDateRange} onChange={setHistoryDateRange} className="w-auto shrink-0" showLabel={false} requireConfirmation={true} usePackDates={usePackDates} onUsePackDatesChange={setUsePackDates} showPackDatesSwitch={true} packDatesRange={{ start: dateStart, end: dateStop }} />
+        {canUseAsTemplate && (
+          <Button asChild variant="outline" className="shrink-0">
+            <Link href={`/upload?ad=${encodeURIComponent(adId)}`}>
+              <IconRocket className="h-4 w-4" /> {t("useAsTemplate")}
+            </Link>
+          </Button>
+        )}
+        <DateRangeFilter label={t("historyPeriod")} value={historyDateRange} onChange={setHistoryDateRange} className="w-auto shrink-0" showLabel={false} requireConfirmation={true} usePackDates={usePackDates} onUsePackDatesChange={setUsePackDates} showPackDatesSwitch={true} packDatesRange={{ start: dateStart, end: dateStop }} />
       </div>
 
       {/* Tabs */}
@@ -714,19 +770,19 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
         onValueChange={(value) => setActiveTab(value as typeof activeTab)}
         variant="with-controls"
         tabs={[
-          { value: "video", label: "Geral" },
+          { value: "video", label: t("tabGeneral") },
           { value: "copy", label: "Copy" },
-          { value: "history", label: "Histórico" },
-          ...(groupByAdName ? [{ value: "variations", label: "Variações" }] : []),
+          { value: "history", label: t("tabHistory") },
+          ...(groupByAdName ? [{ value: "variations", label: t("tabVariations") }] : []),
           // 140: só quando algum pack selecionado tem coluna vinculada
-          ...(surveyMappings.length > 0 ? [{ value: "survey", label: "Pesquisa" }] : []),
+          ...(surveyMappings.length > 0 ? [{ value: "survey", label: t("tabSurvey") }] : []),
         ]}
         controls={
           allConversionTypes.length > 0 ? (
             <div className="flex items-center gap-2 min-w-0">
-              <div className="text-sm font-semibold text-muted-foreground whitespace-nowrap">Evento de conversão</div>
+              <div className="text-sm font-semibold text-muted-foreground whitespace-nowrap">{t("conversionEvent")}</div>
               <div className="w-full max-w-xs min-w-[220px]">
-                <ActionTypeFilter label="" value={localActionType} onChange={setLocalActionType} options={allConversionTypes} placeholder="Evento de Conversão" />
+                <ActionTypeFilter label="" value={localActionType} onChange={setLocalActionType} options={allConversionTypes} placeholder={t("conversionEventPlaceholder")} />
               </div>
             </div>
           ) : null
@@ -745,7 +801,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
               mappings={surveyMappings}
               spend={surveySpend}
               isLoading={isDateRangeOverridden && loadingOverridden}
-              subjectLabel={groupByAdName ? "este criativo" : "este anúncio"}
+              subjectLabel={groupByAdName ? t("thisCreative") : t("thisAd")}
             />
           </TabbedContentItem>
         )}
@@ -755,7 +811,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
           {isCreativeLoading ? (
             <VideoTabSkeleton />
           ) : !isImageAd && (!resolvedVideoId || !resolvedActorId) && !resolvedIgMediaId ? (
-            <StatePanel kind="empty" message="Mídia não disponível para este anúncio." fill />
+            <StatePanel kind="empty" message={t("noMedia")} fill />
           ) : (
             <div className={`flex-1 flex flex-col md:flex-row min-h-0 ${detailsTabContentGapClassName}`}>
               {/* Player de vídeo ou imagem (compartilhado — nunca desmonta ao trocar entre Geral e Copy) */}
@@ -766,14 +822,14 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                   ) : resolvedCreativeImageUrl ? (
                     <img src={resolvedCreativeImageUrl} alt={adName} className="w-full h-full object-contain rounded-lg" />
                   ) : (
-                    <StatePanel kind="empty" message="Imagem não disponível." fill />
+                    <StatePanel kind="empty" message={t("noImage")} fill />
                   )
                 ) : (
                   <>
                     {resolvedLoadingVideo && <RetentionVideoPlayerSkeleton />}
-                    {resolvedVideoError && <StatePanel kind="error" message="Falha ao carregar o vídeo. Tente novamente mais tarde." fill />}
+                    {resolvedVideoError && <StatePanel kind="error" message={t("videoError")} fill />}
                     {!resolvedLoadingVideo && !resolvedVideoError && resolvedVideoSourceUrl && <RetentionVideoPlayer src={resolvedVideoSourceUrl} autoplay={shouldAutoplay} initialTime={initialVideoTime} onTimeSet={() => setInitialVideoTime(null)} retentionCurve={resolvedRetentionSeries} showRetentionLoadingOverlay={isRetentionLoadingForResolvedVideo} />}
-                    {!resolvedLoadingVideo && !resolvedVideoError && !resolvedVideoSourceUrl && <StatePanel kind="empty" message="URL do vídeo não disponível." fill />}
+                    {!resolvedLoadingVideo && !resolvedVideoError && !resolvedVideoSourceUrl && <StatePanel kind="empty" message={t("noVideoUrl")} fill />}
                   </>
                 )}
               </div>
@@ -782,15 +838,20 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
               {activeTab === "video" && (
                 <div className={`flex-1 overflow-y-auto min-h-0 flex flex-col gap-4 justify-between transition-opacity duration-200 ${loadingOverridden ? "opacity-50 pointer-events-none" : ""}`}>
                   {/* Resultados */}
-                  <MetricSection title="Resultados">
+                  <MetricSection title={t("sectionResults")} icon={IconCurrencyDollar}>
                     <VideoMetricCell label={getMetricLabel("cpmql")} value={cpmqlValue != null ? formatCurrency(cpmqlValue) : "—"} deltaDisplay={getDeltaDisplay({ valueRaw: cpmqlValue, avgRaw: averages?.cpmql ?? null })} subtitle={mqlCountSubtitle} subtitleInLabelRow averageDisplay={averages?.cpmql != null ? formatCurrency(averages.cpmql) : undefined} averageTooltip={getMetricAverageTooltip("cpmql")} series={resolvedSeries?.cpmql} inverse formatFn={(n: number) => formatCurrency(n)} valueRaw={cpmqlValue} avgRaw={averages?.cpmql ?? null} better={getMetricBetterDirection("cpmql")} packAverage={averages?.cpmql ?? null} />
                     <VideoMetricCell label={getMetricLabel("cpr")} value={resolvedHasCpr ? formatCurrency(resolvedCpr) : "—"} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedHasCpr ? resolvedCpr : null, avgRaw: averages?.cpr ?? null })} subtitle={`${resolvedResultsForActionType} results`} subtitleInLabelRow averageDisplay={averages?.cpr != null ? formatCurrency(averages.cpr) : undefined} averageTooltip={getMetricAverageTooltip("cpr")} series={resolvedSeries?.cpr} inverse formatFn={(n: number) => formatCurrency(n)} valueRaw={resolvedHasCpr ? resolvedCpr : null} avgRaw={averages?.cpr ?? null} better={getMetricBetterDirection("cpr")} packAverage={averages?.cpr ?? null} />
-                    <VideoMetricCell label={getMetricLabel("cpc")} value={resolvedHasCpc ? formatCurrency(resolvedCpc) : "—"} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedHasCpc ? resolvedCpc : null, avgRaw: averages?.cpc ?? null })} subtitle={`${resolvedClicks.toLocaleString("pt-BR")} clicks`} subtitleInLabelRow averageDisplay={averages?.cpc != null ? formatCurrency(averages.cpc) : undefined} averageTooltip={getMetricAverageTooltip("cpc")} series={resolvedSeries?.cpc} inverse formatFn={(n: number) => formatCurrency(n)} valueRaw={resolvedHasCpc ? resolvedCpc : null} avgRaw={averages?.cpc ?? null} better={getMetricBetterDirection("cpc")} packAverage={averages?.cpc ?? null} />
+                    <VideoMetricCell label={getMetricLabel("cpc")} value={resolvedHasCpc ? formatCurrency(resolvedCpc) : "—"} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedHasCpc ? resolvedCpc : null, avgRaw: averages?.cpc ?? null })} subtitle={`${resolvedClicks.toLocaleString(getAppLocale())} clicks`} subtitleInLabelRow averageDisplay={averages?.cpc != null ? formatCurrency(averages.cpc) : undefined} averageTooltip={getMetricAverageTooltip("cpc")} series={resolvedSeries?.cpc} inverse formatFn={(n: number) => formatCurrency(n)} valueRaw={resolvedHasCpc ? resolvedCpc : null} avgRaw={averages?.cpc ?? null} better={getMetricBetterDirection("cpc")} packAverage={averages?.cpc ?? null} />
                     <VideoMetricCell label={getMetricLabel("cpm")} value={formatCurrency(resolvedCpm)} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedCpm, avgRaw: averages?.cpm ?? null })} averageDisplay={averages?.cpm != null ? formatCurrency(averages.cpm) : undefined} averageTooltip={getMetricAverageTooltip("cpm")} series={resolvedSeries?.cpm} inverse formatFn={(n: number) => formatCurrency(n)} valueRaw={resolvedCpm} avgRaw={averages?.cpm ?? null} better={getMetricBetterDirection("cpm")} packAverage={averages?.cpm ?? null} />
                   </MetricSection>
 
+                  {/* Economia do lead: só com cadastro em algum pack selecionado e planilha */}
+                  {leadEconomicsOutcome && resolvedHasSheetIntegration && (
+                    <LeadEconomicsBreakdown outcome={leadEconomicsOutcome} formatCurrency={formatCurrency} />
+                  )}
+
                   {/* Funil */}
-                  <MetricSection title="Funil">
+                  <MetricSection title={t("sectionFunnel")} icon={IconChartFunnel}>
                     <VideoMetricCell label={getMetricLabel("ctr")} value={formatPct(resolvedCtrValue * 100)} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedCtrValue, avgRaw: averages?.ctr ?? null })} averageDisplay={averages?.ctr != null ? formatPct(averages.ctr * 100) : undefined} averageTooltip={getMetricAverageTooltip("ctr")} series={resolvedSeries?.ctr} formatFn={(n: number) => formatPct(n * 100)} valueRaw={resolvedCtrValue} avgRaw={averages?.ctr ?? null} better={getMetricBetterDirection("ctr")} packAverage={averages?.ctr ?? null} />
                     <VideoMetricCell label={getMetricLabel("website_ctr")} value={formatPct(Number(resolvedWebsiteCtr * 100))} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedWebsiteCtr, avgRaw: averages?.website_ctr ?? null })} averageDisplay={averages?.website_ctr != null ? formatPct(averages.website_ctr * 100) : undefined} averageTooltip={getMetricAverageTooltip("website_ctr")} series={resolvedSeries?.website_ctr} formatFn={(n: number) => formatPct(n * 100)} valueRaw={resolvedWebsiteCtr} avgRaw={averages?.website_ctr ?? null} better={getMetricBetterDirection("website_ctr")} packAverage={averages?.website_ctr ?? null} />
                     <VideoMetricCell label={getMetricLabel("connect_rate")} value={formatPct(resolvedConnectRate * 100)} deltaDisplay={getDeltaDisplay({ valueRaw: resolvedConnectRate, avgRaw: averages?.connect_rate ?? null })} averageDisplay={averages?.connect_rate != null ? formatPct(averages.connect_rate * 100) : undefined} averageTooltip={getMetricAverageTooltip("connect_rate")} series={resolvedSeries?.connect_rate} formatFn={(n: number) => formatPct(n * 100)} valueRaw={resolvedConnectRate} avgRaw={averages?.connect_rate ?? null} better={getMetricBetterDirection("connect_rate")} packAverage={averages?.connect_rate ?? null} />
@@ -799,29 +860,30 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
 
                   {/* Retenção */}
                   <MetricSection
-                    title="Retenção"
+                    title={t("sectionRetention")}
+                    icon={IconBrandParsinta}
                     disabled={isImageAd}
                     headerAction={isImageAd ? undefined : (
                       <TooltipProvider>
-                        <div className="flex rounded-lg border border-border bg-background" role="group" aria-label="Modo de visualização da retenção">
+                        <div className="flex rounded-lg border border-border bg-background" role="group" aria-label={t("retentionViewMode")}>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Button variant={retentionViewMode === "chart" ? "secondary" : "ghost"} size="sm" onClick={() => setRetentionViewMode("chart")} className="h-8 px-2.5 rounded-md" aria-label="Visualização do gráfico de retenção" aria-pressed={retentionViewMode === "chart"}>
+                              <Button variant={retentionViewMode === "chart" ? "secondary" : "ghost"} size="sm" onClick={() => setRetentionViewMode("chart")} className="h-8 px-2.5 rounded-md" aria-label={t("chartViewAria")} aria-pressed={retentionViewMode === "chart"}>
                                 <IconChartAreaLine className="h-4 w-4" />
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              <p className="text-xs">Visualização do gráfico</p>
+                              <p className="text-xs">{t("chartView")}</p>
                             </TooltipContent>
                           </Tooltip>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Button variant={retentionViewMode === "metrics" ? "secondary" : "ghost"} size="sm" onClick={() => setRetentionViewMode("metrics")} className="h-8 px-2.5 rounded-md" aria-label="Visualização dos cards de retenção" aria-pressed={retentionViewMode === "metrics"}>
+                              <Button variant={retentionViewMode === "metrics" ? "secondary" : "ghost"} size="sm" onClick={() => setRetentionViewMode("metrics")} className="h-8 px-2.5 rounded-md" aria-label={t("cardsViewAria")} aria-pressed={retentionViewMode === "metrics"}>
                                 <IconLayoutGrid className="h-4 w-4" />
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              <p className="text-xs">Visualização dos cards</p>
+                              <p className="text-xs">{t("cardsView")}</p>
                             </TooltipContent>
                           </Tooltip>
                         </div>
@@ -847,11 +909,11 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                   </MetricSection>
 
                   {/* Absolutas (sem sparklines) */}
-                  <MetricSection title="Visibilidade">
-                    <VideoMetricCell label="Spend" value={formatCurrency(resolvedSpend)} series={resolvedSeries?.spend} formatFn={(n: number) => formatCurrency(n)} colorMode="series" disableSeriesFallback />
-                    <VideoMetricCell label="Frequency" value={resolvedFrequency != null ? resolvedFrequency.toFixed(2) : "—"} />
-                    <VideoMetricCell label="Impressions" value={resolvedImpressions.toLocaleString("pt-BR")} />
-                    <VideoMetricCell label="Reach" value={resolvedReach != null ? resolvedReach.toLocaleString("pt-BR") : "—"} />
+                  <MetricSection title={t("sectionVisibility")} icon={IconWorld}>
+                    <VideoMetricCell label={getMetricLabel("spend")} value={formatCurrency(resolvedSpend)} series={resolvedSeries?.spend} formatFn={(n: number) => formatCurrency(n)} colorMode="series" disableSeriesFallback />
+                    <VideoMetricCell metricKey="frequency" label={getMetricLabel("frequency")} value={resolvedFrequency != null ? resolvedFrequency.toFixed(2) : "—"} />
+                    <VideoMetricCell metricKey="impressions" label={getMetricLabel("impressions")} value={resolvedImpressions.toLocaleString(getAppLocale())} />
+                    <VideoMetricCell metricKey="reach" label={getMetricLabel("reach")} value={resolvedReach != null ? resolvedReach.toLocaleString(getAppLocale()) : "—"} />
                   </MetricSection>
                 </div>
               )}
@@ -862,37 +924,37 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                   <div className="flex items-center justify-between gap-3 text-sm font-semibold text-muted-foreground flex-shrink-0">
                     <div className="flex items-center gap-1.5">
                       <IconMicrophone className="h-4 w-4 flex-shrink-0" />
-                      <span>Transcrição</span>
+                      <span>{t("transcription")}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       {transcriptionData?.timestamped_text && resolvedRetentionSeries.length > 0 && (
                         <TooltipProvider>
-                          <div className="flex rounded-lg border border-border bg-background" role="group" aria-label="Modo de visualização da transcrição">
+                          <div className="flex rounded-lg border border-border bg-background" role="group" aria-label={t("transcriptionViewMode")}>
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <Button variant={transcriptionViewMode === "plain" ? "secondary" : "ghost"} size="sm" onClick={() => setTranscriptionViewMode("plain")} className="h-8 px-2.5 rounded-md" aria-label="Texto simples" aria-pressed={transcriptionViewMode === "plain"}>
+                                <Button variant={transcriptionViewMode === "plain" ? "secondary" : "ghost"} size="sm" onClick={() => setTranscriptionViewMode("plain")} className="h-8 px-2.5 rounded-md" aria-label={t("plainText")} aria-pressed={transcriptionViewMode === "plain"}>
                                   <IconAlignLeft className="h-4 w-4" />
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent>
-                                <p className="text-xs">Texto simples</p>
+                                <p className="text-xs">{t("plainText")}</p>
                               </TooltipContent>
                             </Tooltip>
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <Button variant={transcriptionViewMode === "retention" ? "secondary" : "ghost"} size="sm" onClick={() => setTranscriptionViewMode("retention")} className="h-8 px-2.5 rounded-md" aria-label="Mapa de retenção" aria-pressed={transcriptionViewMode === "retention"}>
+                                <Button variant={transcriptionViewMode === "retention" ? "secondary" : "ghost"} size="sm" onClick={() => setTranscriptionViewMode("retention")} className="h-8 px-2.5 rounded-md" aria-label={t("retentionMap")} aria-pressed={transcriptionViewMode === "retention"}>
                                   <IconBrandParsinta className="h-4 w-4" />
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent>
-                                <p className="text-xs">Mapa de retenção</p>
+                                <p className="text-xs">{t("retentionMap")}</p>
                               </TooltipContent>
                             </Tooltip>
                           </div>
                         </TooltipProvider>
                       )}
                       {transcriptionData?.full_text && (
-                        <Button variant="ghost" size="sm" onClick={handleCopyTranscription} aria-label="Copiar transcrição" className={`px-2.5 rounded-md transition-colors duration-200 ${copiedTranscription ? "bg-success-10 hover:bg-success-20 text-success" : ""}`}>
+                        <Button variant="ghost" size="sm" onClick={handleCopyTranscription} aria-label={t("copyTranscription")} className={`px-2.5 rounded-md transition-colors duration-200 ${copiedTranscription ? "bg-success-10 hover:bg-success-20 text-success" : ""}`}>
                           {copiedTranscription ? <IconCheck className="h-4 w-4 text-success animate-in zoom-in-50 duration-150" /> : <IconCopy className="h-4 w-4" />}
                         </Button>
                       )}
@@ -913,16 +975,16 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                       <Skeleton className="h-4 w-4/5" />
                     </div>
                   ) : isTranscribing || transcriptionPending || transcriptionData?.status === "processing" ? (
-                    <StatePanel kind="loading" icon={IconMicrophone} message="Transcrevendo..." fill />
+                    <StatePanel kind="loading" icon={IconMicrophone} message={t("transcribing")} fill />
                   ) : transcriptionError ? (
                     <StatePanel
                       kind="error"
                       icon={IconMicrophone}
-                      message="Erro ao carregar transcrição."
+                      message={t("transcriptionLoadError")}
                       fill
                       action={
                         <Button variant="outline" size="sm" disabled={isTranscribing || transcriptionPending} onClick={handleTranscribeAd}>
-                          Transcrever
+                          {t("transcribe")}
                         </Button>
                       }
                     />
@@ -930,11 +992,11 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                     <StatePanel
                       kind="empty"
                       icon={IconMicrophone}
-                      message="Esse anúncio ainda não foi transcrito."
+                      message={t("notTranscribed")}
                       fill
                       action={
                         <Button variant="outline" size="sm" disabled={isTranscribing || transcriptionPending} onClick={handleTranscribeAd}>
-                          Transcrever
+                          {t("transcribe")}
                         </Button>
                       }
                     />
@@ -942,11 +1004,11 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                     <StatePanel
                       kind="error"
                       icon={IconMicrophone}
-                      message="A transcrição falhou para este anúncio."
+                      message={t("transcriptionAdFailed")}
                       fill
                       action={
                         <Button variant="outline" size="sm" disabled={isTranscribing || transcriptionPending} onClick={handleTranscribeAd}>
-                          Tentar novamente
+                          {t("tryAgain")}
                         </Button>
                       }
                     />
@@ -970,7 +1032,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                               const mm = Math.floor(second / 60);
                               const ss = String(second % 60).padStart(2, "0");
                               return (
-                                <span key={i} style={{ color: retentionToColor(pct) }} title={`${mm}:${ss} — ${pct.toFixed(0)}% retenção`}>
+                                <span key={i} style={{ color: retentionToColor(pct) }} title={t("wordRetention", { time: `${mm}:${ss}`, pct: pct.toFixed(0) })}>
                                   {w.text}{" "}
                                 </span>
                               );
@@ -1020,7 +1082,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
                 </div>
               </div>
             ) : !historyData?.data || historyData.data.length === 0 ? (
-              <StatePanel kind="empty" message="Sem dados históricos disponíveis para o período selecionado." fill />
+              <StatePanel kind="empty" message={t("noHistory")} fill />
             ) : (
               <div className="flex-1 min-h-0">
                 <MetricHistoryChart data={historyData.data} dateStart={historyDateRange.start || dateStart || ""} dateStop={historyDateRange.end || dateStop || ""} actionType={localActionType} availableMetrics={AVAILABLE_METRICS} selectedMetrics={selectedMetrics} onMetricsChange={handleMetricsChange} layoutGapClassName={detailsTabContentGapClassName} />

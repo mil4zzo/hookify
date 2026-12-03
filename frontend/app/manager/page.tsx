@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useMemo, useState, useEffect, useLayoutEffect, useCallback, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { ManagerTable } from "@/components/manager/ManagerTable";
@@ -7,7 +8,7 @@ import { MANAGER_CELL_MODE_STORAGE_KEY, readManagerCellMode, type ManagerCellMod
 import { PackConflictGuard } from "@/components/common/PackConflictGuard";
 import { ManagerTableSkeleton } from "@/components/manager/ManagerTableSkeleton";
 import { RankingsItem, RankingsRequest } from "@/lib/api/schemas";
-import { useAdPerformance, useAdPerformanceSeries } from "@/lib/api/hooks";
+import { useAdPerformance, useAdPerformanceSeries, useLeadPeriodCuts } from "@/lib/api/hooks";
 import { useAppAuthReady } from "@/lib/hooks/useAppAuthReady";
 import { PageContainer } from "@/components/common/PageContainer";
 import { AnalyticsWorkspace } from "@/components/common/layout";
@@ -32,12 +33,13 @@ const GROUP_BY_BY_TAB: Record<ManagerTab, "ad_name" | "ad_id" | "adset_id" | "ca
 };
 
 function ManagerPageFallback() {
+  const t = useTranslations("manager");
   // Mesmos title/description/variant do render real para o cabeçalho não "piscar" ao
   // sair do fallback; ManagerTableSkeleton reproduz a cromo do ManagerTable em loading.
   return (
     <PageContainer
-      title="Otimize"
-      description="Dados de performance dos seus anúncios"
+      title={t("title")}
+      description={t("subtitle")}
       variant="analytics"
       className="min-h-0"
     >
@@ -49,6 +51,7 @@ function ManagerPageFallback() {
 }
 
 function ManagerPageContent() {
+  const t = useTranslations("manager");
   const searchParams = useSearchParams();
   const [activeManagerTab, setActiveManagerTab] = useState<ManagerTab>("por-anuncio");
   const { isClient, authStatus, onboardingStatus, isAuthorized } = useAppAuthReady();
@@ -225,6 +228,8 @@ function ManagerPageContent() {
   }, []);
 
   // ── API request ────────────────────────────────────────────────────────────
+  // Vigências da economia do lead (D33): sem elas, `undefined` e a consulta é a de antes.
+  const leadPeriodCuts = useLeadPeriodCuts(Array.from(selectedPackIds));
   const managerRequest: RankingsRequest = useMemo(
     () => ({
       date_start: dateRange.start || "",
@@ -246,8 +251,10 @@ function ManagerPageContent() {
       // available_conversion_types vem do metadado packs.conversion_types (union no refresh),
       // não do rankings — manter false pra não pagar o CTE extra que ~dobra o custo da query.
       include_available_conversion_types: false,
+      // Os trechos vêm junto com os leads: sem planilha não há o que separar.
+      lead_period_starts: hasSheetIntegration ? leadPeriodCuts : undefined,
     }),
-    [dateRange.start, dateRange.end, activeGroupBy, selectedPackIds, actionType, hasSheetIntegration, hasCustomColumns],
+    [dateRange.start, dateRange.end, activeGroupBy, selectedPackIds, actionType, hasSheetIntegration, hasCustomColumns, leadPeriodCuts],
   );
 
   const { data: managerData, isLoading: loading, error: managerError } = useAdPerformance(
@@ -322,7 +329,7 @@ function ManagerPageContent() {
     const TOAST_ID = "manager-data-error";
     if (managerError) {
       logger.error("Erro ao buscar manager:", managerError);
-      toast.error("Erro ao carregar dados. Tente reduzir o período ou selecionar menos packs.", {
+      toast.error(t("loadError"), {
         id: TOAST_ID,
         duration: Infinity,
       });
@@ -366,8 +373,8 @@ function ManagerPageContent() {
 
   return (
     <PageContainer
-      title="Otimize"
-      description="Dados de performance dos seus anúncios"
+      title={t("title")}
+      description={t("subtitle")}
       variant="analytics"
       className="min-h-0"
     >

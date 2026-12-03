@@ -420,6 +420,7 @@ AUX
 *.json
 !package.json
 !package-lock.json
+!frontend/messages/*.json
 !tsconfig.json
 !next.config.ts
 !tailwind.config.ts
@@ -428,3 +429,10 @@ AUX
 # Fixtures de teste versionados (dados sintéticos ou anonimizados — nunca dado de cliente)
 !**/__tests__/fixtures/*.json
 certificates
+
+# ===========================================
+# CUSTOM (v1000)
+# ===========================================
+.agent/skills
+# Snapshot do contrato com a Meta (tests/test_meta_api_contract.py) precisa ir para o git
+!backend/tests/fixtures/*.json

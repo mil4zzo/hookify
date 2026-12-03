@@ -18,6 +18,7 @@ import { useInvalidatePackAds } from "@/lib/api/hooks";
 import { useUpdatingPacksStore } from "@/lib/store/updatingPacks";
 import { useRefreshQueueStore } from "@/lib/store/refreshQueue";
 import { useActiveJobsStore } from "@/lib/store/activeJobs";
+import { mergeQueuedTranscription, waitForTranscriptionJobEnd, type QueuedTranscription } from "@/lib/utils/transcriptionQueue";
 import { usePausedSheetJobsStore } from "@/lib/store/pausedSheetJobs";
 import { useGoogleOAuthConnect } from "@/lib/hooks/useGoogleOAuthConnect";
 import { useSessionStore } from "@/lib/store/session";
@@ -40,6 +41,7 @@ import {
   buildMetaToastContent,
 } from "@/lib/utils/toast";
 import { parseError, normalizeJobErrorMessage } from "@/lib/utils/errors";
+import { translate } from "@/lib/i18n/translate";
 import { AdsPack } from "@/lib/types";
 import { MetaIcon } from "@/components/icons/MetaIcon";
 import { GoogleSheetsIcon } from "@/components/icons/GoogleSheetsIcon";
@@ -139,7 +141,7 @@ export interface UsePackRefreshReturn {
   /** Cancel an in-progress refresh */
   cancelRefresh: (packId: string) => Promise<void>;
   /** Inicia apenas a transcrição dos vídeos do pack (sem refresh). adNames filtra quais ads transcrever. */
-  startTranscriptionOnly: (packId: string, packName: string, adNames?: string[], options?: { forceNoAudio?: boolean }) => Promise<void>;
+  startTranscriptionOnly: (packId: string, packName: string, adNames?: string[], options?: StartTranscriptionOptions) => Promise<void>;
   /** Check if a specific pack is currently refreshing */
   isRefreshing: (packId: string) => boolean;
   /** Get all currently refreshing pack IDs */
@@ -176,6 +178,21 @@ const BACKGROUND_JOB_IS_MOUNTED = () => true;
 // Re-attach de jobs ativos: 1 tentativa por carregamento de página, independente
 // de quantas instâncias do hook montarem (Topbar, /packs, etc.).
 let jobReattachAttempted = false;
+
+// Qual toast acompanha cada job de transcrição. O backend devolve o job vivo quando o pack
+// já está sendo transcrito; sem este mapa não dá para saber se o toast recém-aberto é
+// duplicata de outro (some) ou o próprio dono do job (fica, o polling o atualiza).
+const transcriptionToastByJob = new Map<string, string>();
+
+export interface StartTranscriptionOptions {
+  forceNoAudio?: boolean;
+  /** Uso interno: reexecução da fila depois que o job vivo terminou. */
+  fromQueue?: boolean;
+}
+
+// Pedidos de transcrição que esbarraram num job vivo do mesmo pack e esperam a vez.
+// No máximo UM por pack: pedidos novos se juntam ao que já está na fila.
+const queuedTranscriptions = new Map<string, QueuedTranscription>();
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -218,9 +235,7 @@ export function cancelQueuedPackRefreshes(): number {
   }
 
   showWarning(
-    dropped.length === 1
-      ? `Atualização de "${dropped[0].packName}" cancelada antes de começar.`
-      : `${dropped.length} atualizações canceladas antes de começar.`
+    translate("packs.refresh.cancelledBeforeStart", { count: dropped.length, name: dropped[0]?.packName ?? "" })
   );
   return dropped.length;
 }
@@ -407,14 +422,14 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             // Batch 100% sem-áudio: constatação, não falha — mensagem dedicada.
             let summary: string;
             if (successCount === 0 && failCount === 0 && noAudioCount > 0) {
-              summary = `Transcrição de "${packName}" concluída: ${noAudioCount === 1 ? "1 vídeo não tem" : `${noAudioCount} vídeos não têm`} áudio detectável para transcrever.`;
+              summary = translate("packs.refresh.transcriptionNoAudio", { name: packName, count: noAudioCount });
             } else {
               const summaryParts: string[] = [];
-              summaryParts.push(`${successCount} sucesso(s)`);
-              if (failCount > 0) summaryParts.push(`${failCount} falha(s)`);
-              if (noAudioCount > 0) summaryParts.push(`${noAudioCount} sem áudio`);
-              if (skippedExisting > 0) summaryParts.push(`${skippedExisting} já existente(s)`);
-              summary = `Transcrição de "${packName}" concluída (${summaryParts.join(", ")}).`;
+              summaryParts.push(translate("packs.refresh.successCount", { count: successCount }));
+              if (failCount > 0) summaryParts.push(translate("packs.refresh.failCount", { count: failCount }));
+              if (noAudioCount > 0) summaryParts.push(translate("packs.refresh.noAudioCount", { count: noAudioCount }));
+              if (skippedExisting > 0) summaryParts.push(translate("packs.refresh.skippedCount", { count: skippedExisting }));
+              summary = translate("packs.refresh.transcriptionDone", { name: packName, parts: summaryParts.join(", ") });
             }
 
             finishProgressToast(
@@ -435,17 +450,17 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
 
           if (progress.status === "cancelled") {
             if (getCancelled()) {
-              return { done: true, result: { success: false, error: progress.message || "Cancelado pelo usuário" } };
+              return { done: true, result: { success: false, error: progress.message || translate("packs.refresh.cancelledByUser") } };
             }
             dismissToast(toastId);
             showProcessCancelledWarning("transcription", packName);
-            return { done: true, result: { success: false, error: progress.message || "Cancelado pelo usuário" } };
+            return { done: true, result: { success: false, error: progress.message || translate("packs.refresh.cancelledByUser") } };
           }
 
           if (progress.status === "failed") {
             const { message: userMessage, diagnostic } = normalizeJobErrorMessage(
               progress.message,
-              `Não foi possível concluir a transcrição de "${packName}".`,
+              translate("packs.refresh.transcriptionCouldNotFinish", { name: packName }),
             );
             logger.error(new Error(`Transcrição falhou: ${progress.message || "sem mensagem"}`));
             const lastError = (details as any)?.last_error_message;
@@ -457,7 +472,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
               packName,
               diagnosticLine,
             });
-            return { done: true, result: { success: false, error: progress.message || "Falha na transcrição" } };
+            return { done: true, result: { success: false, error: progress.message || translate("packs.refresh.transcriptionFailed") } };
           }
 
           return {
@@ -472,7 +487,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
           updateProgressToast(
             toastId, packName, 1, TRANSCRIPTION_TOAST_TOTAL_STEPS,
             undefined, onCancel, metaToastIcon,
-            buildTranscriptionToastContent("processing", {}, `Erro ao verificar progresso (tentativa ${consecutiveErrors})...`),
+            buildTranscriptionToastContent("processing", {}, translate("packs.creation.checkError", { attempt: consecutiveErrors })),
             lastPercent,
             true,
           );
@@ -483,19 +498,19 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
           // morte real do processo (restart/crash), não lentidão.
           finishProgressToast(
             toastId, false,
-            `A transcrição de "${packName}" foi interrompida no servidor.`,
+            translate("packs.refresh.transcriptionInterrupted", { name: packName }),
             {
               context: "transcription",
               packName,
-              diagnosticLine: "Transcrições já concluídas estão salvas. Rode novamente para retomar as pendentes.",
+              diagnosticLine: translate("packs.refresh.transcriptionInterruptedHint"),
             }
           );
           return { success: false, error: "Backend sem resposta (sem heartbeat por 5 min)" };
         },
-        onCancelled: () => ({ success: false, error: "Cancelado pelo usuário" }),
+        onCancelled: () => ({ success: false, error: translate("packs.refresh.cancelledByUser") }),
         onUnmounted: () => ({ success: false, error: "Componente desmontado" }),
         onMaxConsecutiveErrors: () => {
-          finishProgressToast(toastId, false, `Erro persistente ao transcrever vídeos. Tente novamente.`, { context: "transcription", packName });
+          finishProgressToast(toastId, false, translate("packs.refresh.transcriptionPersistentError"), { context: "transcription", packName });
           return { success: false, error: "Erros consecutivos" };
         },
       });
@@ -562,15 +577,15 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             // técnico (repr de exceção) vai para a linha de diagnóstico.
             const normalized = normalizeJobErrorMessage(
               progress.message,
-              `Não foi possível concluir a atualização de "${packName}".`,
+              translate("packs.refresh.refreshCouldNotFinish", { name: packName }),
             );
             // GK transitório (classificado no backend pelos scopes concedidos):
             // as tentativas esgotaram — é instabilidade da Meta, não permissão.
             const transientMeta = metaError?.transient === true;
             const userMessage = scopeError
-              ? `Esta conta de anúncios exige uma permissão que não está autorizada na conexão Facebook. Vá em "Configurações → Conexões" e clique em "Atualizar permissões".`
+              ? translate("packs.refresh.scopeMissing")
               : transientMeta
-                ? "Instabilidade na Meta. Tente de novo em alguns minutos."
+                ? translate("packs.refresh.metaUnstable")
                 : normalized.message;
             const diagnosticLine = buildMetaErrorDiagnosticLine(metaError) ?? normalized.diagnostic;
 
@@ -596,9 +611,9 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             toastId, packName, 1, 5,
             undefined, onCancel, metaToastIcon,
             {
-              stageLabel: "Etapa 1 de 5",
-              stageTitle: "Verificando...",
-              dynamicLine: `Erro ao verificar progresso (tentativa ${consecutiveErrors})...`,
+              stageLabel: translate("packs.creation.stageLabel"),
+              stageTitle: translate("packs.creation.verifying"),
+              dynamicLine: translate("packs.creation.checkError", { attempt: consecutiveErrors }),
             },
             lastPercent,
             true,
@@ -608,11 +623,11 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         onTimeout: () => {
           finishProgressToast(
             toastId, false,
-            `A atualização de "${packName}" passou de 15 minutos e o acompanhamento foi encerrado.`,
+            translate("packs.refresh.refreshTimeout", { name: packName }),
             {
               context: "meta",
               packName,
-              diagnosticLine: "O processamento pode continuar no servidor. Recarregue a página para reacompanhar.",
+              diagnosticLine: translate("packs.refresh.keepsOnServer"),
             }
           );
           if (mountedRef.current) {
@@ -625,11 +640,11 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         onMaxConsecutiveErrors: () => {
           finishProgressToast(
             toastId, false,
-            "Não foi possível verificar o progresso da atualização. Verifique sua conexão e tente novamente.",
+            translate("packs.refresh.progressCheckFailed"),
             {
               context: "meta",
               packName,
-              diagnosticLine: "O processamento pode continuar no servidor. Recarregue a página para reacompanhar.",
+              diagnosticLine: translate("packs.refresh.keepsOnServer"),
             }
           );
           if (mountedRef.current) {
@@ -645,13 +660,13 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
 
         const elapsedSec = Math.round((Date.now() - startTime) / 1000);
         const elapsedStr = elapsedSec >= 60
-          ? `${Math.floor(elapsedSec / 60)}min e ${elapsedSec % 60}s`
+          ? translate("packs.refresh.elapsedMin", { min: Math.floor(elapsedSec / 60), sec: elapsedSec % 60 })
           : `${elapsedSec}s`;
         const metaSuccessMessage = windowEdit
-          ? `Período de "${packName}" alterado (${elapsedStr}).`
+          ? translate("packs.refresh.periodChangedIn", { name: packName, elapsed: elapsedStr })
           : metaResult.adsCount > 0
-            ? `Pack "${packName}" atualizado com ${metaResult.adsCount} anúncios (${elapsedStr}).`
-            : `Pack "${packName}" atualizado com sucesso (${elapsedStr}).`;
+            ? translate("packs.refresh.refreshedWithAds", { name: packName, count: metaResult.adsCount, elapsed: elapsedStr })
+            : translate("packs.refresh.refreshedOk", { name: packName, elapsed: elapsedStr });
         finishProgressToast(
           toastId, true, metaSuccessMessage,
           { durationSeconds: 5, context: "meta", packName }
@@ -698,8 +713,62 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
   // START TRANSCRIPTION ONLY (manual, standalone)
   // ============================================================================
 
+  // Ref porque a fila reexecuta o próprio startTranscriptionOnly (dependência circular).
+  const startTranscriptionOnlyRef = useRef<
+    ((packId: string, packName: string, adNames?: string[], options?: StartTranscriptionOptions) => Promise<void>) | null
+  >(null);
+
+  const enqueueTranscription = useCallback(
+    (packId: string, packName: string, runningJobId: string, adNames?: string[], options?: StartTranscriptionOptions) => {
+      const queued = queuedTranscriptions.get(packId);
+      if (queued) {
+        queuedTranscriptions.set(packId, mergeQueuedTranscription(queued, { adNames, forceNoAudio: options?.forceNoAudio }));
+        return;
+      }
+      queuedTranscriptions.set(packId, { adNames, forceNoAudio: !!options?.forceNoAudio });
+
+      const queuedToastId = `transcription-queued-${packId}`;
+      let cancelled = false;
+      const handleCancelQueued = () => {
+        cancelled = true;
+        queuedTranscriptions.delete(packId);
+        dismissToast(queuedToastId);
+      };
+
+      showProgressToast(
+        queuedToastId, packName, 1, TRANSCRIPTION_TOAST_TOTAL_STEPS,
+        undefined, handleCancelQueued, metaToastIcon,
+        {
+          stageLabel: translate("packs.refresh.queuedLabel"),
+          stageTitle: translate("packs.refresh.queuedTitle"),
+          dynamicLine: translate("packs.refresh.queuedLine"),
+          stageContext: translate("packs.refresh.ctxTranscribing"),
+        }, 0
+      );
+
+      // Sem await: quem chamou (ex.: export, que dispara um pack após o outro) não pode
+      // ficar preso esperando o job de outro pack.
+      void (async () => {
+        await waitForTranscriptionJobEnd({
+          fetchStatus: () => api.facebook.getTranscriptionProgress(runningJobId),
+          isCancelled: () => cancelled,
+        });
+        if (cancelled) return;
+        const request = queuedTranscriptions.get(packId);
+        queuedTranscriptions.delete(packId);
+        dismissToast(queuedToastId);
+        if (!request) return;
+        await startTranscriptionOnlyRef.current?.(packId, packName, request.adNames, {
+          forceNoAudio: request.forceNoAudio,
+          fromQueue: true,
+        });
+      })().catch((err) => logger.error("Erro na fila de transcrição:", err));
+    },
+    []
+  );
+
   const startTranscriptionOnly = useCallback(
-    async (packId: string, packName: string, adNames?: string[], options?: { forceNoAudio?: boolean }): Promise<void> => {
+    async (packId: string, packName: string, adNames?: string[], options?: StartTranscriptionOptions): Promise<void> => {
       const toastId = `transcription-only-${packId}`;
       let cancelled = false;
       let cancelWarningShown = false;
@@ -738,7 +807,10 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
       try {
         const res = await api.facebook.startPackTranscription(packId, adNames, options?.forceNoAudio);
         if (cancelled) {
-          if (res.transcription_job_id) {
+          // `already_running`: o id é de um job de OUTRO pedido (outro clique, refresh, um
+          // co-editor do pack compartilhado). Este pedido nunca criou job — não há o que
+          // cancelar, e cancelar o id devolvido derrubaria o trabalho alheio.
+          if (res.transcription_job_id && !res.already_running) {
             try {
               await api.facebook.cancelJobsBatch([res.transcription_job_id], "Transcrição cancelada pelo usuário");
             } catch (err) {
@@ -746,35 +818,58 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             }
             dismissToast(toastId);
             showCancelledWarningOnce();
+          } else if (res.already_running && res.transcription_job_id) {
+            // Mesma regra do ramo da fila: se este id de toast é o do job vivo, ele fica.
+            if (transcriptionToastByJob.get(res.transcription_job_id) !== toastId) dismissToast(toastId);
+            showCancelledWarningOnce();
           }
           return;
         }
+        if (res.transcription_job_id && res.already_running) {
+          // O pack já tem um job vivo (de outro clique, do refresh ou de um re-attach).
+          // O job vivo transcreve só a lista que calculou na largada, então este pedido
+          // pode cobrir anúncios que ele não alcança: entra numa fila e roda quando o
+          // job vivo terminar. O backend recalcula os pendentes nessa hora — só o que
+          // sobrou vira job, e se não sobrou nada, nada acontece.
+          //
+          // O toast do job vivo já existe. Se for este mesmo id (segundo clique no mesmo
+          // card), ele é do job e fica — o polling o repõe no próximo tick; senão é duplicata.
+          if (transcriptionToastByJob.get(res.transcription_job_id) !== toastId) dismissToast(toastId);
+          enqueueTranscription(packId, packName, res.transcription_job_id, adNames, options);
+          return;
+        }
         if (res.transcription_job_id) {
-          jobIdRef.current = res.transcription_job_id;
+          const jobId = res.transcription_job_id;
+          transcriptionToastByJob.set(jobId, toastId);
+          jobIdRef.current = jobId;
           updateProgressToast(
             toastId, packName, 1, TRANSCRIPTION_TOAST_TOTAL_STEPS,
             undefined, handleCancelTranscriptionOnly, metaToastIcon,
             buildTranscriptionToastContent("processing", {}), 0
           );
-          pollTranscriptionJob(res.transcription_job_id, toastId, packName, () => cancelled, handleCancelTranscriptionOnly).catch((err) => {
-            logger.error("Erro no polling da transcrição:", err);
-          });
+          pollTranscriptionJob(jobId, toastId, packName, () => cancelled, handleCancelTranscriptionOnly)
+            .catch((err) => {
+              logger.error("Erro no polling da transcrição:", err);
+            })
+            .finally(() => transcriptionToastByJob.delete(jobId));
         } else {
-          // Não é sucesso nem falha: nada para transcrever. Toast neutro informativo.
+          // Não é sucesso nem falha: nada para transcrever. Toast neutro informativo
+          // (calado quando é a reexecução da fila: o job anterior já terminou o trabalho).
           dismissToast(toastId);
-          showInfo(res.message || "Todos anúncios já estão transcritos.");
+          if (!options?.fromQueue) showInfo(res.message || translate("packs.refresh.allTranscribed"));
         }
       } catch (error) {
         logger.error("Erro ao iniciar transcrição:", error);
         const { message, diagnostic } = normalizeJobErrorMessage(
           parseError(error).message,
-          "Não foi possível iniciar a transcrição.",
+          translate("packs.refresh.couldNotStartTranscription"),
         );
         finishProgressToast(toastId, false, message, { context: "transcription", packName, diagnosticLine: diagnostic });
       }
     },
-    [pollTranscriptionJob]
+    [pollTranscriptionJob, enqueueTranscription]
   );
+  startTranscriptionOnlyRef.current = startTranscriptionOnly;
 
   // ============================================================================
   // RE-ATTACH DE JOBS ATIVOS (após reload/login)
@@ -807,16 +902,20 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         toastId, packName, 1, TRANSCRIPTION_TOAST_TOTAL_STEPS,
         undefined, handleCancel, metaToastIcon,
         {
-          stageLabel: "Reconectando",
-          stageTitle: "Transcrição em andamento",
-          dynamicLine: "Verificando progresso atual…",
-          stageContext: "Transcrevendo",
+          stageLabel: translate("packs.refresh.reconnecting"),
+          stageTitle: translate("packs.refresh.transcriptionRunning"),
+          dynamicLine: translate("packs.refresh.checkingProgress"),
+          stageContext: translate("packs.refresh.ctxTranscribing"),
         }, initialProgress
       );
 
+      transcriptionToastByJob.set(jobId, toastId);
       pollTranscriptionJob(jobId, toastId, packName, () => cancelled, handleCancel)
         .catch((err) => logger.error("Erro no polling re-anexado da transcrição:", err))
-        .finally(() => removeActiveJob(jobId));
+        .finally(() => {
+          removeActiveJob(jobId);
+          transcriptionToastByJob.delete(jobId);
+        });
     },
     [addActiveJob, removeActiveJob, pollTranscriptionJob]
   );
@@ -850,10 +949,10 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         toastId, packName, 1, SHEETS_TOAST_TOTAL_STEPS,
         undefined, handleCancel, sheetsToastIcon,
         {
-          stageLabel: "Reconectando",
-          stageTitle: "Sincronização em andamento",
-          dynamicLine: "Verificando progresso atual…",
-          stageContext: "Leadscore",
+          stageLabel: translate("packs.refresh.reconnecting"),
+          stageTitle: translate("packs.refresh.syncRunning"),
+          dynamicLine: translate("packs.refresh.checkingProgress"),
+          stageContext: translate("packs.refresh.ctxLeadscore"),
         }, 0
       );
 
@@ -891,7 +990,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
           logger.error("Erro ao cancelar refresh re-anexado:", error);
           finishProgressToast(
             toastId, false,
-            "Não foi possível cancelar a atualização. Ela pode continuar rodando no servidor.",
+            translate("packs.refresh.couldNotCancelRefresh"),
             { context: "meta", packName }
           );
         }
@@ -903,10 +1002,10 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         toastId, packName, 1, 5,
         undefined, handleCancel, metaToastIcon,
         {
-          stageLabel: "Reconectando",
-          stageTitle: "Atualização em andamento",
-          dynamicLine: "Verificando progresso atual…",
-          stageContext: "Meta",
+          stageLabel: translate("packs.refresh.reconnecting"),
+          stageTitle: translate("packs.refresh.refreshRunning"),
+          dynamicLine: translate("packs.refresh.checkingProgress"),
+          stageContext: translate("packs.refresh.ctxMeta"),
         }, 0
       );
 
@@ -1057,7 +1156,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             // Falha real ao chamar a API de cancelamento — mostra erro persistente.
             finishProgressToast(
               ar.toastId, false,
-              "Não foi possível cancelar a atualização. Ela pode continuar rodando no servidor.",
+              translate("packs.refresh.couldNotCancelRefresh"),
               { context: "meta", packName: ar.packName }
             );
           }
@@ -1110,7 +1209,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
       // do pack, como se o Meta tivesse concluído.
       if (refreshResult.status === "completed" && !refreshResult.job_id) {
         finishProgressToast(
-          toastId, true, `Período de "${packName}" alterado.`,
+          toastId, true, translate("packs.refresh.periodChanged", { name: packName }),
           { durationSeconds: 5, context: "meta", packName }
         );
         try {
@@ -1149,7 +1248,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
       if (!jobId) {
         finishProgressToast(
           toastId, false,
-          `Não foi possível iniciar a atualização de "${packName}". Tente novamente.`,
+          translate("packs.refresh.couldNotStartRefresh", { name: packName }),
           { context: "meta", packName }
         );
         return { completed: false, adsCount: 0 };
@@ -1172,7 +1271,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
       if (!dateRange) {
         finishProgressToast(
           toastId, false,
-          `Intervalo de datas não disponível para "${packName}".`,
+          translate("packs.refresh.dateRangeUnavailable", { name: packName }),
           { context: "meta", packName }
         );
         return { completed: false, adsCount: 0 };
@@ -1224,7 +1323,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
             // Falha real ao chamar a API de cancelamento — mostra erro persistente.
             finishProgressToast(
               ar.sheetSyncToastId, false,
-              "Não foi possível cancelar a importação. Ela pode continuar rodando no servidor.",
+              translate("packs.refresh.couldNotCancelImport"),
               { context: "sheets", packName: ar.packName }
             );
           }
@@ -1249,7 +1348,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         if (!syncJobId) {
           finishProgressToast(
             toastId, false,
-            "Não foi possível iniciar a importação da planilha. Tente novamente.",
+            translate("packs.refresh.couldNotStartImportRetry"),
             { context: "sheets", packName }
           );
           return { success: false };
@@ -1279,7 +1378,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         logger.error("Erro ao iniciar sync do Leadscore:", error);
         const { message, diagnostic } = normalizeJobErrorMessage(
           parseError(error).message,
-          "Não foi possível iniciar a importação da planilha.",
+          translate("packs.refresh.couldNotStartImport"),
         );
         finishProgressToast(toastId, false, message, {
           context: "sheets",
@@ -1331,16 +1430,48 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
       );
 
       try {
-        const res = await api.facebook.startPackTranscription(packId);
+        let res = await api.facebook.startPackTranscription(packId);
+
+        // Pack com job vivo (tela de packs, re-attach, co-editor): o id devolvido NÃO é deste
+        // refresh — adotá-lo faria o cancelar daqui derrubar o job alheio, e os anúncios novos
+        // que o refresh trouxe (que o job vivo não alcança) ficariam sem transcrição. Espera
+        // o job vivo terminar e refaz o pedido; o backend recalcula os pendentes.
+        for (let attempt = 0; attempt < 3 && res.already_running && res.transcription_job_id && !activeRefresh.transcriptionCancelled; attempt++) {
+          const runningJobId = res.transcription_job_id;
+          updateProgressToast(
+            toastId, packName, 1, TRANSCRIPTION_TOAST_TOTAL_STEPS,
+            undefined, handleCancelTranscription, metaToastIcon,
+            {
+              stageLabel: translate("packs.refresh.queuedLabel"),
+              stageTitle: translate("packs.refresh.queuedTitle"),
+              dynamicLine: translate("packs.refresh.queuedLine"),
+              stageContext: translate("packs.refresh.ctxTranscribing"),
+            }, 0
+          );
+          await waitForTranscriptionJobEnd({
+            fetchStatus: () => api.facebook.getTranscriptionProgress(runningJobId),
+            isCancelled: () => activeRefresh.transcriptionCancelled === true,
+          });
+          if (activeRefresh.transcriptionCancelled) break;
+          res = await api.facebook.startPackTranscription(packId);
+        }
 
         if (activeRefresh.transcriptionCancelled) {
-          if (res.transcription_job_id) {
+          // Só cancela job CRIADO por este pedido; `already_running` é de outro.
+          if (res.transcription_job_id && !res.already_running) {
             try {
               await api.facebook.cancelJobsBatch([res.transcription_job_id], "Transcrição cancelada pelo usuário");
             } catch {}
           }
           dismissToast(toastId);
           return { success: false };
+        }
+
+        if (res.already_running) {
+          // Job vivo persistente depois das tentativas: segue por conta dele.
+          dismissToast(toastId);
+          showInfo(translate("packs.refresh.alreadyTranscribing"));
+          return { success: true };
         }
 
         if (res.transcription_job_id) {
@@ -1355,14 +1486,14 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
         } else {
           // Não é sucesso nem falha: nada para transcrever. Toast neutro informativo.
           dismissToast(toastId);
-          showInfo(res.message || "Todos anúncios já estão transcritos.");
+          showInfo(res.message || translate("packs.refresh.allTranscribed"));
           return { success: true };
         }
       } catch (error) {
         logger.error("Erro ao iniciar transcrição:", error);
         const { message, diagnostic } = normalizeJobErrorMessage(
           parseError(error).message,
-          "Não foi possível iniciar a transcrição.",
+          translate("packs.refresh.couldNotStartTranscription"),
         );
         finishProgressToast(toastId, false, message, { context: "transcription", packName, diagnosticLine: diagnostic });
         return { success: false };
@@ -1424,7 +1555,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
 
       const promises: Promise<any>[] = [];
       let leadscoreStarted = false;
-      let leadscoreResult: { success: boolean; paused?: boolean; error?: string } = { success: false, error: "Leadscore não executado" };
+      let leadscoreResult: { success: boolean; paused?: boolean; error?: string } = { success: false, error: translate("packs.refresh.leadscoreNotRun") };
 
       // Quem espera na fila NÃO emite toast: N cards repetindo "Aguardando outras
       // atualizações · 0%" enchiam a tela sem informar nada, e com a pilha fechada
@@ -1490,7 +1621,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
                 logger.error(`Erro ao atualizar pack ${packId} (Meta): ${message}`, error);
                 finishProgressToast(
                   toastId, false,
-                  `Erro ao atualizar "${packName}": ${message}`
+                  translate("packs.refresh.refreshError", { name: packName, message })
                 );
                 if (mountedRef.current) {
                   optionsRef.current?.onError?.(error instanceof Error ? error : new Error(message));
@@ -1524,10 +1655,10 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
               });
               dependents.push(
                 reattachSheetSyncJob(syncJobId, packId, packName, sheetIntegrationId).then((result) => {
-                  leadscoreResult = result ?? { success: false, error: "Sync encadeado não pôde ser acompanhado" };
+                  leadscoreResult = result ?? { success: false, error: translate("packs.refresh.chainedSyncUnwatched") };
                   if (result && !result.success && !result.paused && !activeRefresh.sheetsCancelled && mountedRef.current) {
                     optionsRef.current?.onError?.(
-                      new Error(result.error || `Falha na sincronização de Leadscore para "${packName}"`)
+                      new Error(result.error || translate("packs.refresh.leadscoreSyncFailed", { name: packName }))
                     );
                   }
                 })
@@ -1545,7 +1676,7 @@ export function usePackRefresh(options?: PackRefreshOptions): UsePackRefreshRetu
                     leadscoreResult = result;
                     if (!result.success && !result.paused && !activeRefresh.sheetsCancelled && mountedRef.current) {
                       optionsRef.current?.onError?.(
-                        new Error(result.error || `Falha na sincronização de Leadscore para "${packName}"`)
+                        new Error(result.error || translate("packs.refresh.leadscoreSyncFailed", { name: packName }))
                       );
                     }
                   })

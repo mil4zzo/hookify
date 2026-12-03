@@ -251,6 +251,26 @@ export const UpdateEntityBudgetResponseSchema = z.object({
   lifetime_budget: z.number().nullable(),
 })
 
+export const BatchBudgetItemSchema = z.object({
+  id: z.string(),
+  outcome: z.enum(["updated", "unchanged", "skipped", "failed"]),
+  // skipped: no_own_budget | type_mismatch · failed: read_failed | invalid_value | meta_error | unconfirmed | not_found
+  reason: z.string().nullable().optional(),
+  // Já em português (mensagem da Meta quando houver).
+  message: z.string().nullable().optional(),
+  before_daily: z.number().nullable().optional(),
+  before_lifetime: z.number().nullable().optional(),
+  // Verdade RELIDA do Meta; null quando verified=false (write aceito, releitura falhou).
+  daily_budget: z.number().nullable().optional(),
+  lifetime_budget: z.number().nullable().optional(),
+  verified: z.boolean(),
+})
+
+export const BatchBudgetResponseSchema = z.object({
+  total: z.number(),
+  items: z.array(BatchBudgetItemSchema),
+})
+
 // Type exports
 export type FacebookUser = z.infer<typeof FacebookUserSchema>
 export type FacebookAdAccount = z.infer<typeof FacebookAdAccountSchema>
@@ -275,6 +295,8 @@ export type UpdateEntityStatusResponse = z.infer<typeof UpdateEntityStatusRespon
 export type BatchStatusResponse = z.infer<typeof BatchStatusResponseSchema>
 export type StatusSyncResponse = z.infer<typeof StatusSyncResponseSchema>
 export type UpdateEntityBudgetResponse = z.infer<typeof UpdateEntityBudgetResponseSchema>
+export type BatchBudgetItem = z.infer<typeof BatchBudgetItemSchema>
+export type BatchBudgetResponse = z.infer<typeof BatchBudgetResponseSchema>
 
 // ========== Google Sheets Integration Schemas ==========
 
@@ -551,6 +573,49 @@ export type SheetColumnsResponse = z.infer<typeof SheetColumnsResponseSchema>
 export type SheetIntegrationRequest = z.infer<typeof SheetIntegrationRequestSchema>
 export type SheetIntegration = z.infer<typeof SheetIntegrationSchema>
 export type SaveSheetIntegrationResponse = z.infer<typeof SaveSheetIntegrationResponseSchema>
+
+// ── Configuração e sync em massa ────────────────────────────────────────────────
+export interface BulkSheetIntegrationResult {
+  pack_id: string
+  status: 'created' | 'updated' | 'skipped' | 'failed'
+  integration_id?: string
+  /** `not_owner`: pack compartilhado com você (o vínculo vive no silo do dono) */
+  reason?: 'not_owner'
+  /** `folder`: o pack recebeu a planilha, mas o corte de MQL é definido por uma pasta (dono único). */
+  mql_skipped?: 'folder'
+  error?: string
+}
+
+export interface BulkSheetIntegrationResponse {
+  results: BulkSheetIntegrationResult[]
+  /** pack_id → integração salva (com `column_mappings`) */
+  integrations: Record<string, any>
+}
+
+export interface BulkSheetSyncResult {
+  integration_id: string
+  pack_id?: string | null
+  status: 'completed' | 'failed'
+  rows_updated?: number
+  /** "success" | "no_match" | "empty": rodou e não aplicou nada é o caso do pack antigo */
+  sync_outcome?: string | null
+  outcome_message?: string | null
+  spreadsheet_renamed_from?: string | null
+  error?: string
+  error_code?: string | null
+}
+
+export interface BulkSheetSyncProgress {
+  status: string
+  progress?: number
+  message?: string
+  details?: {
+    bulk_total?: number
+    bulk_done?: number
+    bulk_results?: BulkSheetSyncResult[]
+    error?: string
+  }
+}
 export type SheetSyncStats = z.infer<typeof SheetSyncStatsSchema>
 export type SheetSyncResponse = z.infer<typeof SheetSyncResponseSchema>
 
@@ -583,6 +648,8 @@ export const RankingsRequestSchema = z.object({
   series_window: z.number().optional(),
   offset: z.number().int().nonnegative().optional(),
   include_available_conversion_types: z.boolean().optional(),
+  // 184 (D33): cortes de vigência da economia do lead; a linha volta com `leadscore_by_period`.
+  lead_period_starts: z.array(z.string()).optional(),
 })
 
 // Schema centralizado para séries de métricas diárias (sparklines)
@@ -739,6 +806,8 @@ export const RankingsItemSchema = z.object({
   frequency: z.number().nullable().optional(),
   leadscore_values: z.array(z.number()).optional(), // Array agregado (telas de detalhe; ad_metrics cru)
   leadscore_histogram: z.record(z.string(), z.number()).optional(), // {score: quantidade} — RPC do Manager (migration 130); expandido em normalizeLeadscoreValues
+  // 184 (D33): leads por trecho de vigência, já com os cortes da consulta (attachLeadPeriodCuts).
+  leadscore_by_period: z.object({ cuts: z.array(z.string()), histograms: z.record(z.string(), z.unknown()) }).nullable().optional(),
   // 140: {mapping_id: {valor: quantidade}} das colunas vinculadas da planilha.
   // {} quando o request não pediu (include_custom=false) ou o grupo não tem dado.
   custom_histograms: z.record(z.string(), z.record(z.string(), z.number())).optional(),
@@ -834,6 +903,9 @@ export const RankingsResponseSchema = z.object({
       has_more: z.boolean(),
     })
     .optional(),
+  // Posto no navegador (useAdPerformance), não vem do servidor: hora do pedido, que o
+  // cache em disco compara com a última mudança de status/orçamento/tag.
+  fetched_at: z.number().optional(),
 })
 
 export const RankingsSeriesRequestSchema = z.object({
@@ -902,6 +974,7 @@ export const RankingsChildrenItemSchema = z.object({
   frequency: z.number().nullable().optional(),
   leadscore_values: z.array(z.number()).optional(), // Array agregado de leadscore_values para calcular MQLs/leadscore médio
   leadscore_histogram: z.record(z.string(), z.number()).optional(),
+  leadscore_by_period: z.object({ cuts: z.array(z.string()), histograms: z.record(z.string(), z.unknown()) }).nullable().optional(), // 184
   custom_histograms: z.record(z.string(), z.record(z.string(), z.number())).optional(), // 140
   conversions: z.record(z.string(), z.number()),
   thumbnail: z.string().nullable().optional(),
@@ -953,29 +1026,9 @@ export type AdPerformanceResponse = RankingsResponse;
 export type AdDetailItem = RankingsChildrenItem;
 
 // ========== Bulk Ads Upload ==========
-export const AdsTreeAdSchema = z.object({
-  ad_id: z.string(),
-  ad_name: z.string().nullable().optional(),
-  account_id: z.string().nullable().optional(),
-  status: z.string().nullable().optional(),
-  thumbnail_url: z.string().nullable().optional(),
-})
 
-export const AdsTreeAdsetSchema = z.object({
-  adset_id: z.string(),
-  adset_name: z.string().nullable().optional(),
-  status: z.string().nullable().optional(),
-  ads: z.array(AdsTreeAdSchema),
-})
 
-export const AdsTreeCampaignSchema = z.object({
-  campaign_id: z.string(),
-  campaign_name: z.string().nullable().optional(),
-  status: z.string().nullable().optional(),
-  adsets: z.array(AdsTreeAdsetSchema),
-})
 
-export const AdsTreeResponseSchema = z.array(AdsTreeCampaignSchema)
 
 export const FlatAdSchema = z.object({
   ad_id: z.string(),
@@ -1027,179 +1080,13 @@ export const AdCreativeDetailResponseSchema = z.object({
   slot_count: z.number().int().default(0),
 })
 
-export const BulkAdItemConfigSchema = z.object({
-  file_index: z.number().int().min(0).optional(),
-  bundle_id: z.string().optional(),
-  bundle_name: z.string().nullable().optional(),
-  slot_files: z.record(z.string(), z.number().int().min(0)).optional(),
-  adset_id: z.string(),
-  adset_name: z.string().nullable().optional(),
-  ad_name: z.string(),
-}).superRefine((value, ctx) => {
-  const hasFileIndex = value.file_index !== undefined
-  const hasSlotFiles = !!value.slot_files && Object.keys(value.slot_files).length > 0
-  if (!hasFileIndex && !hasSlotFiles) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "file_index ou slot_files e obrigatorio" })
-  }
-  if (hasFileIndex && hasSlotFiles) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "file_index e slot_files sao mutuamente exclusivos" })
-  }
-  if (hasSlotFiles && !value.bundle_id) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "bundle_id e obrigatorio quando slot_files e enviado" })
-  }
-})
-
-export const BulkAdConfigSchema = z.object({
-  template_ad_id: z.string(),
-  account_id: z.string(),
-  connection_id: z.string().uuid().nullable().optional(),
-  status: z.enum(["ACTIVE", "PAUSED"]),
-  bundle_strategy: z.enum(["legacy_single_file", "explicit_bundles"]).optional(),
-  items: z.array(BulkAdItemConfigSchema).min(1).max(500),
-})
-
-export const BulkAdItemProgressSchema = z.object({
-  id: z.string(),
-  file_name: z.string(),
-  file_index: z.number().int(),
-  bundle_id: z.string().nullable().optional(),
-  bundle_name: z.string().nullable().optional(),
-  slot_files: z.record(z.string(), z.number().int()).nullable().optional(),
-  is_multi_slot: z.boolean().nullable().optional(),
-  adset_id: z.string().nullable().optional(),
-  adset_name: z.string().nullable().optional(),
-  ad_name: z.string(),
-  status: z.string(),
-  meta_ad_id: z.string().nullable().optional(),
-  meta_creative_id: z.string().nullable().optional(),
-  error_message: z.string().nullable().optional(),
-  error_code: z.string().nullable().optional(),
-  error_category: z.string().nullable().optional(),
-  error_details: z.record(z.string(), z.unknown()).nullable().optional(),
-})
-
-export const BulkAdProgressResponseSchema = z.object({
-  job_id: z.string(),
-  status: z.string(),
-  progress: z.number(),
-  message: z.string(),
-  items: z.array(BulkAdItemProgressSchema),
-  summary: z.object({
-    total: z.number(),
-    success: z.number(),
-    error: z.number(),
-    pending: z.number(),
-  }),
-})
-
-export type AdsTreeAd = z.infer<typeof AdsTreeAdSchema>
-export type AdsTreeAdset = z.infer<typeof AdsTreeAdsetSchema>
-export type AdsTreeCampaign = z.infer<typeof AdsTreeCampaignSchema>
-export type AdsTreeResponse = z.infer<typeof AdsTreeResponseSchema>
 export type FlatAd = z.infer<typeof FlatAdSchema>
 export type AdsSearchResponse = z.infer<typeof AdsSearchResponseSchema>
 export type AdCreativeDetailResponse = z.infer<typeof AdCreativeDetailResponseSchema>
-export type BulkAdItemConfig = z.infer<typeof BulkAdItemConfigSchema>
-export type BulkAdConfig = z.infer<typeof BulkAdConfigSchema>
-export type BulkAdItemProgress = z.infer<typeof BulkAdItemProgressSchema>
-export type BulkAdProgressResponse = z.infer<typeof BulkAdProgressResponseSchema>
 
-// ========== Campaign Bulk (Duplicar Campanha) ==========
 
-export const CampaignAdsetConfigSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  status: z.string().nullable().optional(),
-  targeting: z.record(z.any()).nullable().optional(),
-  optimization_goal: z.string().nullable().optional(),
-  billing_event: z.string().nullable().optional(),
-  bid_amount: z.number().nullable().optional(),
-  daily_budget: z.number().nullable().optional(),
-  lifetime_budget: z.number().nullable().optional(),
-  promoted_object: z.record(z.any()).nullable().optional(),
-  attribution_spec: z.array(z.any()).nullable().optional(),
-  destination_type: z.string().nullable().optional(),
-  pacing_type: z.array(z.string()).nullable().optional(),
-  has_ads_transparency: z.boolean().default(false),
-})
 
-export const CampaignTemplateResponseSchema = z.object({
-  campaign_id: z.string(),
-  campaign_name: z.string(),
-  campaign_objective: z.string().nullable().optional(),
-  campaign_bid_strategy: z.string().nullable().optional(),
-  campaign_daily_budget: z.number().nullable().optional(),
-  campaign_lifetime_budget: z.number().nullable().optional(),
-  campaign_budget_optimization: z.boolean().nullable().optional(),
-  adsets: z.array(CampaignAdsetConfigSchema),
-  ad_id: z.string(),
-  ad_name: z.string(),
-  account_id: z.string().nullable().optional(),
-  account_requires_ads_transparency: z.boolean().default(false),
-  user_can_publish: z.boolean().default(true),
-  missing_page_id: z.string().nullable().optional(),
-  missing_page_name: z.string().nullable().optional(),
-})
 
-export const CampaignBulkItemConfigSchema = z.object({
-  ad_name: z.string().min(1),
-  campaign_name: z.string().optional(),        // override por item: nome final renderizado
-  adset_name_template: z.string().optional(),  // override por item: template parcial do conjunto
-  slot_media: z.record(z.string(), z.number().int().min(0)),
-}).refine(
-  (v) => Object.keys(v.slot_media).length > 0,
-  { message: "slot_media deve conter ao menos um slot" }
-)
-
-export const CampaignBulkConfigSchema = z.object({
-  template_ad_id: z.string(),
-  account_id: z.string(),
-  connection_id: z.string().uuid().nullable().optional(),
-  status: z.enum(["ACTIVE", "PAUSED"]),
-  adset_ids: z.array(z.string()).min(1),
-  campaign_name_template: z.string(),
-  adset_name_template: z.string(),
-  campaign_budget_override: z.number().int().optional(),
-  items: z.array(CampaignBulkItemConfigSchema).min(1).max(100),
-})
-
-export const ErrorCategorySchema = z.enum(["retryable", "template_replaceable", "auth", "fatal"])
-export type ErrorCategory = z.infer<typeof ErrorCategorySchema>
-
-export const CampaignBulkItemProgressSchema = z.object({
-  id: z.string(),
-  ad_name: z.string(),
-  slot_media: z.record(z.string(), z.number()).nullable().optional(),
-  campaign_name_template: z.string().nullable().optional(),
-  adset_name_template: z.string().nullable().optional(),
-  status: z.string(),
-  meta_creative_id: z.string().nullable().optional(),
-  error_message: z.string().nullable().optional(),
-  error_code: z.string().nullable().optional(),
-  error_category: ErrorCategorySchema.nullable().optional(),
-  error_details: z.record(z.string(), z.unknown()).nullable().optional(),
-})
-
-export const CampaignBulkProgressResponseSchema = z.object({
-  job_id: z.string(),
-  status: z.string(),
-  progress: z.number(),
-  message: z.string(),
-  items: z.array(CampaignBulkItemProgressSchema),
-  summary: z.object({
-    total: z.number(),
-    success: z.number(),
-    error: z.number(),
-    pending: z.number(),
-  }),
-})
-
-export type CampaignAdsetConfig = z.infer<typeof CampaignAdsetConfigSchema>
-export type CampaignTemplateResponse = z.infer<typeof CampaignTemplateResponseSchema>
-export type CampaignBulkItemConfig = z.infer<typeof CampaignBulkItemConfigSchema>
-export type CampaignBulkConfig = z.infer<typeof CampaignBulkConfigSchema>
-export type CampaignBulkItemProgress = z.infer<typeof CampaignBulkItemProgressSchema>
-export type CampaignBulkProgressResponse = z.infer<typeof CampaignBulkProgressResponseSchema>
 
 // ========== Transcription ==========
 export interface TimestampedWord {

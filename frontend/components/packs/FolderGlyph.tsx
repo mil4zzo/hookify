@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import React, { useId } from "react";
 import { IconUsers } from "@tabler/icons-react";
 import { MetaIcon, GoogleSheetsIcon } from "@/components/icons";
@@ -44,6 +45,10 @@ export interface FolderGlyphProps {
   /** Selos do que existe dentro, sem precisar abrir. */
   hasSheet?: boolean;
   hasShared?: boolean;
+  /** Pasta compartilhada POR VOCÊ com N pessoas (migration 181): selo próprio, com o número no título. */
+  sharedWith?: number;
+  /** Pasta compartilhada COM você: o nome de quem compartilhou ("" = sem nome). `null` = não é. */
+  sharedBy?: string | null;
   /** Alvo de arrasto ativo: a lombada inclina e o contorno acende. */
   isDropTarget?: boolean;
   /** Pasta aberta no momento. */
@@ -51,7 +56,8 @@ export interface FolderGlyphProps {
   className?: string;
 }
 
-export function FolderGlyph({ hasSheet = false, hasShared = false, isDropTarget = false, isCurrent = false, className }: FolderGlyphProps) {
+export function FolderGlyph({ hasSheet = false, hasShared = false, sharedWith = 0, sharedBy = null, isDropTarget = false, isCurrent = false, className }: FolderGlyphProps) {
+  const t = useTranslations("packs.folderGlyph");
   // Um degradê por instância: id duplicado no documento resolve para o primeiro
   // e amarraria todas as pastas ao ciclo de vida da que montou primeiro.
   const rawId = useId();
@@ -106,12 +112,22 @@ export function FolderGlyph({ hasSheet = false, hasShared = false, isDropTarget 
           <MetaIcon className="h-2.5 w-2.5 text-primary" />
         </FolderBadge>
         {hasSheet && (
-          <FolderBadge title="Algum pack tem planilha conectada">
+          <FolderBadge title={t("sheet")}>
             <GoogleSheetsIcon className="h-2.5 w-2.5 text-success" />
           </FolderBadge>
         )}
-        {hasShared && (
-          <FolderBadge title="Algum pack é compartilhado">
+        {(hasShared || sharedWith > 0 || sharedBy !== null) && (
+          <FolderBadge
+            title={
+              sharedBy !== null
+                ? sharedBy
+                  ? t("sharedWithYouBy", { name: sharedBy })
+                  : t("sharedWithYou")
+                : sharedWith > 0
+                  ? t("folderSharedWith", { count: sharedWith })
+                  : t("someShared")
+            }
+          >
             <IconUsers className="h-2.5 w-2.5 text-primary" />
           </FolderBadge>
         )}

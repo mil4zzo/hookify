@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Literal, Set, Tuple
+from typing import Annotated, Any, Dict, List, Optional, Literal, Set, Tuple
 from datetime import date, datetime, timedelta
 import json
 import logging
@@ -20,8 +20,14 @@ from app.core import config as _config
 from app.core.config import ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS
 from app.services import supabase_repo
 from app.services import entity_performance as EP
-from app.services.pack_access import assert_pack_role, resolve_entity_pack_scope
+from app.services.pack_access import assert_owner_powers, assert_pack_role, resolve_entity_pack_scope, resolve_pack_roles
 from app.services import pack_action_log
+from app.services import folders_judgment
+from app.services.lead_economics import (
+    LEAD_ECONOMICS_MAX_PRODUCTS,
+    LEAD_ECONOMICS_MESSAGES,
+    validate_lead_economics,
+)
 from app.services.ad_media import resolve_media_type
 from app.services.manager_columns import as_row_payload
 from app.services.thumbnail_cache import build_public_storage_url, public_storage_prefix, DEFAULT_BUCKET
@@ -153,6 +159,29 @@ def _validate_iso_date(v: str) -> str:
     return v
 
 
+# 184: teto de cortes por consulta. Uma vigência por semana em quase 20 anos; acima disto
+# não é cadastro de gente, é abuso (cada corte é uma comparação por anúncio-dia no banco).
+LEAD_PERIOD_STARTS_MAX = 1000
+
+
+def _clean_lead_period_starts(values: Optional[List[str]]) -> Optional[List[str]]:
+    """Datas de corte das vigências (migration 184): ISO, distintas e ordenadas — o que o
+    `width_bucket` da função exige e o que o navegador usa para ler os trechos. Vazio = None."""
+    if not values:
+        return None
+    if len(values) > LEAD_PERIOD_STARTS_MAX:
+        raise ValueError(f"lead_period_starts aceita no maximo {LEAD_PERIOD_STARTS_MAX} datas")
+    return sorted({_validate_iso_date(v) for v in values})
+
+
+def _lead_period_starts_query(values: Optional[List[str]]) -> Optional[List[str]]:
+    """Mesma limpeza para as rotas GET: erro vira 400, não 500."""
+    try:
+        return _clean_lead_period_starts(values)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 class RankingsFilters(BaseModel):
     adaccount_ids: Optional[List[str]] = None
     campaign_name_contains: Optional[str] = None
@@ -201,11 +230,19 @@ class RankingsRequest(BaseModel):
             "conforme o tamanho da selecao). Prefira o metadado packs.conversion_types."
         ),
     )
+    # 184: cortes das vigências da economia do lead dos packs da tela. Com eles, cada
+    # linha traz `leadscore_by_period` (leads por trecho de data). None = a resposta de antes.
+    lead_period_starts: Optional[List[str]] = None
 
     @field_validator("date_start", "date_stop")
     @classmethod
     def validate_date(cls, v: str) -> str:
         return _validate_iso_date(v)
+
+    @field_validator("lead_period_starts")
+    @classmethod
+    def validate_lead_period_starts(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        return _clean_lead_period_starts(v)
 
 
 class RankingsSeriesRequest(BaseModel):
@@ -264,8 +301,120 @@ class UpdatePackJudgmentRequest(BaseModel):
     target_cpr: Optional[Dict[str, float]] = Field(
         default=None, description="CPR alvo por action_type neste pack. null = sem meta definida."
     )
+    # Any de proposito: a forma e validada por services/lead_economics.py, espelho
+    # do contrato do frontend com as MESMAS mensagens. Um modelo Pydantic aqui
+    # responderia 422 com mensagens proprias e a tela nao teria o que mostrar.
+    lead_economics: Optional[Any] = Field(
+        default=None,
+        description=(
+            "Economia do lead do pack (migration 179): {products: [...], bands: [...]}. "
+            "null = nao configurado (Teto de CPL e Margem indisponiveis). "
+            "Validado em services/lead_economics.py; grava-se o documento canonico."
+        ),
+    )
 
     model_config = {"extra": "forbid"}
+
+
+class BulkPackJudgmentRequest(BaseModel):
+    """Os MESMOS criterios aplicados a N packs. Campo ausente = nao mexe em nenhum.
+
+    `target_cpr` aqui e um PATCH por evento, nao o mapa inteiro: `{evento: valor}`
+    define, `{evento: null}` remove, e os eventos nao citados ficam como estao em
+    cada pack. Os packs nao tem os mesmos eventos de conversao — mandar o mapa
+    inteiro apagaria a meta dos eventos que so alguns tem. `target_cpr: null`
+    limpa todas as metas de todos os packs.
+    """
+
+    pack_ids: List[str] = Field(..., description="Packs que recebem os criterios (dono ou editor em cada um).")
+    mql_leadscore_min: Optional[float] = Field(default=None, description="Corte de MQL para todos; null limpa.")
+    target_cpr: Optional[Dict[str, Optional[float]]] = Field(
+        default=None, description="Patch por evento: valor define, null remove; null no topo limpa tudo."
+    )
+    lead_economics: Optional[Any] = Field(default=None, description="Economia do lead para todos; null apaga.")
+    folder_id: Optional[str] = Field(
+        default=None,
+        description="Acao no menu de uma pasta: ela tambem guarda o criterio para os packs que entrarem depois.",
+    )
+
+    model_config = {"extra": "forbid"}
+
+
+BULK_JUDGMENT_MAX_PACKS = 200
+
+
+def _validate_judgment_fields(fields: Dict[str, Any], *, target_removal: bool = False) -> Dict[str, Any]:
+    """Regras do criterio de julgamento, compartilhadas pelo PATCH de um pack e pela acao em massa.
+
+    So as chaves PRESENTES sao validadas (campo ausente = nao mexe). Devolve `fields`
+    com `lead_economics` trocado pelo documento CANONICO do validador — o banco so
+    garante "null ou objeto" (D8), entao o JSON cru do cliente nunca e gravado.
+
+    `target_removal`: na acao em massa `target_cpr` e um patch por evento, e `null`
+    num evento significa "remova a meta". No PATCH de um pack o mapa e inteiro e
+    `null` num evento e erro (remove-se a chave).
+    """
+    mql = fields.get("mql_leadscore_min")
+    if "mql_leadscore_min" in fields and mql is not None and mql < 0:
+        raise HTTPException(status_code=400, detail="mql_leadscore_min deve ser >= 0")
+
+    target = fields.get("target_cpr")
+    if "target_cpr" in fields and target is not None:
+        for action_type, value in target.items():
+            if value is None and target_removal:
+                continue
+            if value is None or value <= 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"target_cpr['{action_type}'] deve ser > 0 (remova a chave para limpar)",
+                )
+
+    # Economia do lead: o banco so garante "null ou objeto" (D8), entao nunca
+    # se grava o JSON cru do cliente — so o documento canonico do validador
+    # (chaves conhecidas, nomes aparados). null segue limpando.
+    if "lead_economics" in fields and fields["lead_economics"] is not None:
+        raw_economics = fields["lead_economics"]
+        # Teto de custo ANTES de validar: o validador percorre todos os itens
+        # (a tela precisa de todas as mensagens), e o corpo nao tem teto — um
+        # cliente com 200 mil produtos ocuparia o worker. Aqui so a PRIMEIRA
+        # mensagem sai, e nos dois cortes abaixo ela e provadamente a mesma que
+        # o documento inteiro daria (os testes comparam com o validador cheio).
+        if (
+            isinstance(raw_economics, dict)
+            and isinstance(raw_economics.get("products"), list)
+            and isinstance(raw_economics.get("bands"), list)
+        ):
+            # Produtos demais: passada a checagem de forma (products E bands
+            # listas — sem bands lista a primeira seria invalidShape), a ordem
+            # do validador e noProducts (impossivel: len > 0) e logo tooManyProducts,
+            # antes de qualquer item. Ela e o errors[0].
+            if len(raw_economics["products"]) > LEAD_ECONOMICS_MAX_PRODUCTS:
+                raise HTTPException(status_code=400, detail=LEAD_ECONOMICS_MESSAGES["tooManyProducts"])
+            # Faixas NAO tem teto (2026-10-27): o cadastro aceita quantas o usuario
+            # quiser, e o validador as percorre em tempo linear (set, nao lista).
+        economics, economics_errors = validate_lead_economics(raw_economics)
+        if economics_errors:
+            # A primeira: a tela ja validou com as mesmas regras e mostra todas;
+            # chegar aqui e cliente velho ou chamada direta.
+            raise HTTPException(status_code=400, detail=economics_errors[0])
+        fields["lead_economics"] = economics
+
+    return fields
+
+
+def _merge_target_cpr(current: Any, patch: Dict[str, Optional[float]]) -> Optional[Dict[str, float]]:
+    """Mapa atual do pack + patch por evento (valor define, null remove). Vazio vira None."""
+    merged: Dict[str, float] = {}
+    if isinstance(current, dict):
+        for key, value in current.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                merged[str(key)] = value
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return merged or None
 
 
 # Datas e divisão segura vivem em entity_performance (migration 133): o agregador
@@ -562,6 +711,9 @@ def _get_rankings_v161_raw(
         "p_order_by": (req.order_by or "spend"),
         "p_thumb_public_prefix": thumb_prefix,
     }
+    # 184: só para a função que conhece o parâmetro (a volta atrás para a v170 não quebra).
+    if req.lead_period_starts and _config.ANALYTICS_MANAGER_COLUMNS_RPC in _config.LEAD_PERIOD_RPCS:
+        params["p_lead_period_starts"] = req.lead_period_starts
     abort_if_client_gone("rankings:antes_do_slot")
     # Slot explícito pelo mesmo motivo do `_get_rankings_core_v2_rpc`: checar
     # desconexão DEPOIS de ganhar a vez e ANTES de disparar a consulta.
@@ -924,6 +1076,7 @@ def _pack_name_snapshot(pack_id: str) -> Optional[str]:
         return (rows[0].get("name") if rows else None)
     except Exception:
         return None  # nome e enfeite; nunca derrubar a acao por causa dele
+
 
 
 def _hydrate_transcription_flags_for_rankings_rows(
@@ -1306,6 +1459,14 @@ def _entity_thumbnail(group: Dict[str, Any]) -> Optional[str]:
     return _get_storage_thumb_if_any({"thumb_storage_path": group.get("thumb_storage_path")})
 
 
+def _lead_period_field(t: Dict[str, Any], include_leadscore: bool) -> Dict[str, Any]:
+    """`leadscore_by_period` (184) só quando a consulta mandou cortes: sem eles, o
+    contrato da rota fica exatamente o de antes (nem a chave aparece)."""
+    if not include_leadscore or t.get("leads_by_period") is None:
+        return {}
+    return {"leadscore_by_period": t["leads_by_period"]}
+
+
 def _entity_child_item(
     group: Dict[str, Any],
     axis: List[str],
@@ -1365,6 +1526,7 @@ def _entity_child_item(
         "frequency": d["frequency"],
         "conversions": t["conversions"],
         "leadscore_values": t["leadscore_values"] if include_leadscore else [],
+        **_lead_period_field(t, include_leadscore),
         # 140: histogramas das colunas vinculadas ({} quando a rota não pediu)
         "custom_histograms": t["custom_histograms"],
         "thumbnail": _entity_thumbnail(group),
@@ -1394,6 +1556,9 @@ def get_ad_name_details(
     user=Depends(get_current_user),
     # 140: por ÚLTIMO de propósito — os testes chamam as rotas por posição.
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Detalhe agregado de todos os ad_ids com o mesmo ad_name no período (read model,
     migration 133). Com `pack_ids`, só as métricas dos packs selecionados.
@@ -1403,6 +1568,7 @@ def get_ad_name_details(
         user, date_start=date_start, date_stop=date_stop, entity="ad_name", entity_id=ad_name,
         pack_ids=pack_ids, group_by="entity", include_curve=True, series_days=5,
         include_custom=include_custom,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     g = EP.single_group(payload)
     if g is None:
@@ -1434,6 +1600,7 @@ def get_ad_name_details(
         "frequency": d["frequency"],
         "conversions": t["conversions"],
         "leadscore_values": t["leadscore_values"] if include_leadscore else [],
+        **_lead_period_field(t, include_leadscore),
         "custom_histograms": t["custom_histograms"],
         "thumbnail": _entity_thumbnail(g),
         "video_play_curve_actions": EP.curve_of(g),
@@ -1452,6 +1619,9 @@ def get_rankings_children(
     pack_ids: Optional[List[str]] = Query(default=None),
     user=Depends(get_current_user),
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Linhas-filhas (um anúncio por ad_id) de um ad_name no período (read model,
     migration 133). Com `pack_ids`, só os packs selecionados.
@@ -1464,6 +1634,7 @@ def get_rankings_children(
         user, date_start=date_start, date_stop=date_stop, entity="ad_name", entity_id=ad_name,
         pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=0,
         include_custom=include_custom,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     mql = payload["mql_leadscore_min"]
     items: List[Dict[str, Any]] = []
@@ -1486,6 +1657,9 @@ def get_campaign_children(
     pack_ids: Optional[List[str]] = Query(default=None),
     user=Depends(get_current_user),
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Retorna linhas-filhas agregadas por adset_id para um campaign_id no período.
 
@@ -1507,6 +1681,7 @@ def get_campaign_children(
         include_leadscore=include_leadscore,
         include_custom=include_custom,
         include_available_conversion_types=False,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     # Cliente do Manager: a função tem teto de 40 s no banco (164); o cliente comum
     # desistiria aos 25 s e deixaria a consulta órfã.
@@ -1543,6 +1718,9 @@ def get_adset_children(
     pack_ids: Optional[List[str]] = Query(default=None),
     user=Depends(get_current_user),
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Linhas-filhas (um anúncio por ad_id) de um adset_id no período (read model,
     migration 133). Com `pack_ids`, só os packs selecionados.
@@ -1556,6 +1734,7 @@ def get_adset_children(
         user, date_start=date_start, date_stop=date_stop, entity="adset_id", entity_id=adset_id,
         pack_ids=pack_ids, group_by="ad_id", include_curve=False, series_days=0,
         include_custom=include_custom,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     mql = payload["mql_leadscore_min"]
     items: List[Dict[str, Any]] = []
@@ -1583,6 +1762,9 @@ def get_adset_details(
     pack_ids: Optional[List[str]] = Query(default=None),
     user=Depends(get_current_user),
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Detalhe de um adset_id no período, com série de 5 dias (read model, migration
     133). `conversions` aqui SEM prefixo e só as conversões da Meta — contrato
@@ -1592,6 +1774,7 @@ def get_adset_details(
         user, date_start=date_start, date_stop=date_stop, entity="adset_id", entity_id=adset_id,
         pack_ids=pack_ids, group_by="entity", include_curve=False, series_days=5,
         include_custom=include_custom,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     g = EP.single_group(payload)
     if g is None:
@@ -1621,6 +1804,7 @@ def get_adset_details(
         "cpm": d["cpm"],
         "website_ctr": d["website_ctr"],
         "leadscore_values": t["leadscore_values"],
+        **_lead_period_field(t, True),
         "custom_histograms": t["custom_histograms"],
         "conversions": EP.plain_conversions_of((g.get("totals") or {}).get("conversions")),
         "ad_count": int(g.get("ad_count") or 0),
@@ -1637,6 +1821,9 @@ def get_ad_details(
     pack_ids: Optional[List[str]] = Query(default=None),
     user=Depends(get_current_user),
     include_custom: bool = False,
+    # 184: cortes das vigências da economia do lead (também por último). `Annotated` e
+    # não `= Query(...)`: chamada direta (os testes) recebe None, não o objeto do Query.
+    lead_period_starts: Annotated[Optional[List[str]], Query()] = None,
 ):
     """Detalhe de um ad_id no período, com série de 5 dias e curva de retenção (read
     model, migration 133). Com `pack_ids`, só os packs selecionados."""
@@ -1645,6 +1832,7 @@ def get_ad_details(
         user, date_start=date_start, date_stop=date_stop, entity="ad_id", entity_id=ad_id,
         pack_ids=pack_ids, group_by="entity", include_curve=True, series_days=5,
         include_custom=include_custom,
+        lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
     g = EP.single_group(payload)
     if g is None:
@@ -1677,6 +1865,7 @@ def get_ad_details(
         "frequency": d["frequency"],
         "conversions": t["conversions"],
         "leadscore_values": t["leadscore_values"],
+        **_lead_period_field(t, True),
         "custom_histograms": t["custom_histograms"],
         "thumbnail": _entity_thumbnail(g),
         "video_play_curve_actions": EP.curve_of(g),
@@ -2004,17 +2193,23 @@ def delete_pack(
 ):
     """Deleta um pack e todos os dados relacionados (ads e ad_metrics) em cascata.
 
-    So o DONO. Editor/viewer recebem 403 — para sair do pack, o convidado usa
-    DELETE /pack-shares/{pack_id}/me. Os grants somem junto via ON DELETE CASCADE.
+    O DONO, ou o EDITOR de uma pasta compartilhada onde o pack mora (migration 181:
+    na pasta, o editor tem o poder do dono — decisao de produto, com o registro no
+    feed abaixo como a resposta de quem apagou). Editor por convite direto e viewer
+    recebem 403 — para sair do pack, o convidado usa DELETE /pack-shares/{pack_id}/me.
+    Os grants somem junto via ON DELETE CASCADE.
     """
     try:
-        access = assert_pack_role(user["user_id"], pack_id, roles=("dono",))
+        access = assert_owner_powers(user["user_id"], pack_id)
         deleted_name = _pack_name_snapshot(pack_id)
         result = supabase_repo.delete_pack(
             user["token"],
             pack_id=pack_id,
             ad_ids=request.ad_ids or [],  # Opcional, backend busca do pack se nÃ£o fornecido
-            user_id=user["user_id"]
+            # Os dados vivem no silo do DONO; o editor da pasta apaga por service role
+            # (a RLS de packs so deixa o proprio dono), ja autorizado acima.
+            user_id=access.owner_id,
+            sb_client=None if access.role == "dono" else get_supabase_service(),
         )
 
         # Autoria (P3.5). O pack acabou de sumir para todos os membros — esta e a
@@ -2103,22 +2298,16 @@ def update_pack_judgment(
 
         # exclude_unset preserva a distincao entre "nao enviado" e "enviado como null".
         fields = request.model_dump(exclude_unset=True)
-
-        mql = fields.get("mql_leadscore_min")
-        if "mql_leadscore_min" in fields and mql is not None and mql < 0:
-            raise HTTPException(status_code=400, detail="mql_leadscore_min deve ser >= 0")
-
-        target = fields.get("target_cpr")
-        if "target_cpr" in fields and target is not None:
-            for action_type, value in target.items():
-                if value is None or value <= 0:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"target_cpr['{action_type}'] deve ser > 0 (remova a chave para limpar)",
-                    )
-
         if not fields:
             raise HTTPException(status_code=400, detail="Nenhum campo de julgamento enviado")
+        fields = _validate_judgment_fields(fields)
+
+        # Depois da validacao barata: corpo invalido nao paga a ida ao banco.
+        # Dono unico (186/187): o que a pasta define nao muda pelo pack. Mandar o MESMO
+        # valor passa (a tela manda o formulario inteiro); mudar um campo travado e 409.
+        governor = folders_judgment.pack_governors(user["token"], [pack_id]).get(pack_id)
+        if governor and folders_judgment.locked_field_changed(fields, governor["judgment"]):
+            raise HTTPException(status_code=409, detail=folders_judgment.governed_message(governor["folder_name"]))
 
         supabase_repo.update_pack_judgment(pack_id, fields, user["user_id"])
 
@@ -2138,6 +2327,185 @@ def update_pack_judgment(
     except Exception as e:
         logger.exception(f"Erro ao atualizar julgamento do pack {pack_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Erro ao atualizar julgamento: {str(e)}")
+
+
+class JudgmentGovernorsRequest(BaseModel):
+    pack_ids: List[str] = Field(default_factory=list, max_length=BULK_JUDGMENT_MAX_PACKS)
+
+
+@router.post("/packs/judgment-governors")
+def get_judgment_governors(request: JudgmentGovernorsRequest = Body(...), user=Depends(get_current_user)):
+    """Quais destes packs tem o criterio definido por uma pasta (dono unico, migration 186).
+
+    {governors: {pack_id: {folder_name, judgment}}} so com os packs governados (judgment =
+    o que a pasta define, ou seja, os campos travados no pack). Serve a telas
+    que mostram o valor do criterio travado (ex.: o corte de MQL no modal da planilha)."""
+    pack_ids = list(dict.fromkeys(str(p).strip() for p in request.pack_ids if str(p or "").strip()))
+    return {"governors": folders_judgment.pack_governors(user["token"], pack_ids)}
+
+
+@router.post("/packs/bulk-judgment")
+def update_pack_judgment_bulk(
+    request: BulkPackJudgmentRequest = Body(...),
+    user=Depends(get_current_user),
+):
+    """Aplica os mesmos criterios de julgamento a N packs (acao em massa da Biblioteca).
+
+    Semantica por campo, igual ao PATCH de um pack: ausente -> nao mexe; null ->
+    limpa; valor -> define. `target_cpr` e patch por evento (ver o modelo).
+
+    Papel resolvido por pack numa chamada so: dono e editor recebem; viewer e pack
+    sem acesso voltam como `skipped` (nunca 403 no lote inteiro — o resto segue).
+    Pack que falhar ao gravar volta como `failed` e nao derruba os demais.
+    """
+    pack_ids = list(dict.fromkeys(str(p).strip() for p in (request.pack_ids or []) if str(p or "").strip()))
+    if not pack_ids and not request.folder_id:
+        raise HTTPException(status_code=400, detail="Nenhum pack informado")
+    if len(pack_ids) > BULK_JUDGMENT_MAX_PACKS:
+        raise HTTPException(status_code=400, detail=f"No máximo {BULK_JUDGMENT_MAX_PACKS} packs por vez.")
+
+    fields = request.model_dump(exclude_unset=True)
+    fields.pop("pack_ids", None)
+    folder_id = fields.pop("folder_id", None)
+    # Patch sem eventos nao e "limpe tudo" (isso e `target_cpr: null`): sem esta
+    # linha, `{}` fundia com nada e gravava null nas metas de todos os packs.
+    if fields.get("target_cpr") == {}:
+        fields.pop("target_cpr")
+    if not fields:
+        raise HTTPException(status_code=400, detail="Nenhum campo de julgamento enviado")
+    # Valida UMA vez: a economia do lead e o mesmo documento para todos.
+    fields = _validate_judgment_fields(fields, target_removal=True)
+
+    actor_id = str(user["user_id"])
+    results: List[Dict[str, Any]] = []
+    if folder_id:
+        # Acao da PASTA. Tudo conferido ANTES de gravar qualquer pack:
+        #  - papel na pasta (403/404 sai daqui);
+        #  - os packs sao os que a pasta governa, calculados pelo servidor — a lista do
+        #    navegador nao e confiavel (migration 187). Pack compartilhado que quem recebeu
+        #    arquivou ali fica de fora: o criterio dele e da pasta do dono;
+        #  - nenhum ancestral pode ja definir (dono unico, 186).
+        governed = folders_judgment.folder_governed_pack_ids(user["token"], str(folder_id))
+        governor = folders_judgment.folder_governor(user["token"], str(folder_id))
+        if governor:
+            raise HTTPException(status_code=409, detail=folders_judgment.governed_message(governor.get("folder_name")))
+        #  - pack compartilhado dentro da pasta (ou subpastas) impede a pasta de definir criterio:
+        #    recusar AGORA, antes de gravar nos packs, e nao so no save da pasta, la no fim.
+        shared = folders_judgment.archived_packs(user["token"], str(folder_id))
+        if shared:
+            raise HTTPException(status_code=409, detail=folders_judgment.shared_packs_message([p["name"] for p in shared]))
+        governed_set = set(governed)
+        results = [
+            {"pack_id": pid, "status": "skipped", "reason": "not_in_folder"}
+            for pid in pack_ids if pid not in governed_set
+        ]
+        if governed:
+            results = apply_judgment_to_packs(actor_id, governed, fields) + results
+    else:
+        # Selecao de packs: nos governados por pasta, so os campos que a pasta NAO define.
+        governors = folders_judgment.pack_governors(user["token"], pack_ids)
+        free = [pid for pid in pack_ids if pid not in governors]
+        if free:
+            results = apply_judgment_to_packs(actor_id, free, fields)
+        # Agrupa por "o que sobra" para gravar cada grupo de uma vez (com o mesmo patch).
+        groups: Dict[str, Tuple[Dict[str, Any], List[str]]] = {}
+        for pid in pack_ids:
+            if pid not in governors:
+                continue
+            rest = folders_judgment.strip_locked_fields(fields, governors[pid]["judgment"])
+            if not rest:
+                results.append({"pack_id": pid, "status": "skipped", "reason": "folder", "folder_name": governors[pid]["folder_name"]})
+                continue
+            key = json.dumps(rest, sort_keys=True, default=str)
+            groups.setdefault(key, (rest, []))[1].append(pid)
+        for rest, ids in groups.values():
+            for r in apply_judgment_to_packs(actor_id, ids, rest):
+                if r.get("status") == "updated":
+                    r["partial"] = "folder"
+                results.append(r)
+
+    # Acao no menu de uma PASTA: alem de copiar nos packs de hoje, a pasta guarda o
+    # criterio para os que entrarem depois. O que ja foi aplicado nao desfaz se isso falhar.
+    folder_saved: Optional[bool] = None
+    if folder_id:
+        try:
+            folders_judgment.save_folder_judgment(user["token"], str(folder_id), fields)
+            folder_saved = True
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("[PACK_JUDGMENT_BULK] Packs gravados, mas a pasta %s nao guardou o criterio", folder_id)
+            folder_saved = False
+    return {"results": results, "folder_saved": folder_saved}
+
+
+def apply_judgment_to_packs(actor_id: str, pack_ids: List[str], fields: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Grava `fields` (ja validados) nos packs em que o ator e dono ou editor.
+
+    Compartilhado pela acao em massa e pela heranca de pasta (`folders_judgment`).
+    Viewer / sem acesso voltam como `skipped`; falha de gravacao como `failed`.
+    """
+    try:
+        roles = resolve_pack_roles(actor_id, pack_ids)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("[PACK_JUDGMENT_BULK] Falha ao resolver papeis: %s", e)
+        raise HTTPException(status_code=500, detail="Erro ao verificar acesso aos packs")
+
+    writable = [pid for pid in pack_ids if roles.get(pid) and roles[pid].role in ("dono", "editor")]
+
+    # Patch por evento precisa do mapa atual de cada pack. So quando ha patch
+    # (dict nao vazio); `target_cpr: null` limpa sem ler nada.
+    target_patch = fields.get("target_cpr") if isinstance(fields.get("target_cpr"), dict) else None
+    current_targets: Dict[str, Any] = {}
+    if target_patch and writable:
+        try:
+            current_targets = supabase_repo.get_packs_target_cpr(writable)
+        except Exception as e:
+            logger.exception("[PACK_JUDGMENT_BULK] Falha ao ler metas atuais: %s", e)
+            raise HTTPException(status_code=500, detail="Erro ao ler as metas atuais dos packs")
+
+    results: List[Dict[str, Any]] = []
+    done_by_group: Dict[Tuple[str, str], List[str]] = {}
+    for pack_id in pack_ids:
+        access = roles.get(pack_id)
+        if access is None:
+            results.append({"pack_id": pack_id, "status": "skipped", "reason": "no_access"})
+            continue
+        if access.role not in ("dono", "editor"):
+            results.append({"pack_id": pack_id, "status": "skipped", "reason": "viewer"})
+            continue
+
+        pack_fields = dict(fields)
+        if target_patch is not None:
+            pack_fields["target_cpr"] = _merge_target_cpr(current_targets.get(pack_id), target_patch)
+        try:
+            supabase_repo.update_pack_judgment(pack_id, pack_fields, actor_id)
+            done_by_group.setdefault((access.owner_id, access.role), []).append(pack_id)
+            results.append({"pack_id": pack_id, "status": "updated", "judgment": pack_fields})
+        except Exception:
+            logger.exception("[PACK_JUDGMENT_BULK] Erro ao gravar o pack %s", pack_id)
+            results.append({"pack_id": pack_id, "status": "failed", "error": "Erro ao salvar os critérios deste pack."})
+
+    # Autoria (P3.5): uma linha por silo/papel — o historico de cada dono so
+    # recebe os packs dele. O detalhe e o que foi pedido (o patch), nao o mapa
+    # resultante de cada pack.
+    for (owner_id, role), ids in done_by_group.items():
+        pack_action_log.log_pack_action(
+            action=pack_action_log.ACTION_PACK_JUDGMENT,
+            actor_id=actor_id, actor_role=role, owner_id=owner_id,
+            pack_ids=ids, target_type="pack", target_ids=ids,
+            detail={**fields, "bulk": True},
+        )
+
+    logger.info(
+        "[PACK_JUDGMENT_BULK] %d packs por %s: %s — campos=%s",
+        len(pack_ids), actor_id,
+        {s: sum(1 for r in results if r["status"] == s) for s in ("updated", "skipped", "failed")},
+        sorted(fields),
+    )
+    return results
 
 
 @router.get("/packs/{pack_id}/activity")
@@ -2219,10 +2587,11 @@ def preview_pack_date_range(
     Conta o dado real, não a janela declarada: existem linhas fora da janela do
     próprio pack (847 no mapa em produção, medido na 146) e elas também saem.
 
-    Só o DONO: o período define o que o pack é, como o nome.
+    Só o DONO (ou o editor da pasta compartilhada onde o pack está, que age como
+    ele — 181): o período define o que o pack é, como o nome.
     """
     try:
-        access = assert_pack_role(user["user_id"], pack_id, roles=("dono",))
+        access = assert_owner_powers(user["user_id"], pack_id)
         try:
             date.fromisoformat(date_start)
             date.fromisoformat(date_stop)
@@ -2247,14 +2616,15 @@ def update_pack_name(
     request: UpdatePackNameRequest = Body(...),
     user=Depends(get_current_user)
 ):
-    """Atualiza o nome de um pack. SO O DONO.
+    """Atualiza o nome de um pack. O DONO, ou o editor da pasta compartilhada onde o
+    pack esta (181: na pasta, o editor age como o dono).
 
     Nome e IDENTIDADE, nao conteudo: renomear muda como o time inteiro encontra
-    o pack — mesma classe de acao que compartilhar e apagar, que ja sao do dono.
-    Editor calibra o pack (julgamento, auto-refresh); nao redefine quem ele e.
+    o pack — mesma classe de acao que apagar. Editor por convite DIRETO calibra o
+    pack (julgamento, auto-refresh); nao redefine quem ele e.
     """
     try:
-        access = assert_pack_role(user["user_id"], pack_id, roles=("dono",))
+        access = assert_owner_powers(user["user_id"], pack_id)
 
         if not request.name or not request.name.strip():
             raise HTTPException(status_code=400, detail="Nome do pack nÃ£o pode ser vazio")
@@ -2263,7 +2633,9 @@ def update_pack_name(
         supabase_repo.update_pack_name(
             pack_id,
             request.name.strip(),
-            actor_id=user["user_id"],
+            # Unicidade de nome e por SILO: a do dono, mesmo quando quem renomeia e o
+            # editor da pasta.
+            actor_id=access.owner_id,
         )
         pack_action_log.log_pack_action(
             action=pack_action_log.ACTION_PACK_RENAME,

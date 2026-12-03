@@ -63,6 +63,35 @@ def resolve_pack_role(actor_id: str, pack_id: str) -> PackAccess | None:
     return None
 
 
+def resolve_pack_roles(actor_id: str, pack_ids: Sequence[str]) -> Dict[str, PackAccess]:
+    """Papel do ator em CADA pack, numa chamada so (acoes em massa).
+
+    Mesma fonte do singular (`resolve_pack_access`); pack sem acesso algum nao
+    aparece no dicionario — para quem esta fora, inacessivel e inexistente sao a
+    mesma coisa. Quem chama decide o que fazer com cada papel (pular, recusar).
+    """
+    ids = list(dict.fromkeys(str(p).strip() for p in (pack_ids or []) if str(p or "").strip()))
+    if not actor_id or not ids:
+        return {}
+
+    sb = get_supabase_service()
+    res = sb.rpc(
+        "resolve_pack_access",
+        {"p_pack_ids": ids, "p_actor_id": str(actor_id)},
+    ).execute()
+
+    out: Dict[str, PackAccess] = {}
+    for row in (res.data or []):
+        if not isinstance(row, dict):
+            continue
+        pack_id = str(row.get("pack_id") or "")
+        role = str(row.get("role") or "")
+        owner = str(row.get("owner_id") or "")
+        if pack_id and role and owner:
+            out[pack_id] = PackAccess(role=role, owner_id=owner)
+    return out
+
+
 def assert_pack_role(
     actor_id: str,
     pack_id: str,
@@ -93,6 +122,49 @@ def assert_pack_role(
             detail = "Somente dono ou editor podem editar este pack"
         raise HTTPException(status_code=403, detail=detail)
 
+    return access
+
+
+def is_folder_editor(actor_id: str, pack_id: str) -> bool:
+    """O ator e editor deste pack POR UMA PASTA compartilhada (migration 181)?
+
+    E o que separa "editor da pasta" (age como o dono: renomeia, muda o periodo,
+    exclui) de "editor por convite direto no pack" (calibra, nao redefine). Falha de
+    leitura nega: as acoes que dependem disto apagam dado, entao na duvida fica so
+    com o dono.
+    """
+    try:
+        rows = (
+            get_supabase_service()
+            .table("pack_shares").select("role, source_folder_id")
+            .eq("pack_id", str(pack_id)).eq("grantee_id", str(actor_id)).limit(1).execute()
+        ).data or []
+    except Exception as e:
+        logger.warning("[PACK_ACCESS] Nao deu para conferir o acesso por pasta: %s", e)
+        return False
+    return bool(rows) and rows[0].get("role") == "editor" and bool(rows[0].get("source_folder_id"))
+
+
+def has_owner_powers(access: PackAccess, actor_id: str, pack_id: str) -> bool:
+    """Dono, ou editor que recebeu o pack por pasta. Para rotas que ja resolveram o
+    papel com outra regra (o refresh aceita viewer) e so precisam desta checagem a mais."""
+    return access.role == "dono" or (access.role == "editor" and is_folder_editor(actor_id, pack_id))
+
+
+def assert_owner_powers(actor_id: str, pack_id: str) -> PackAccess:
+    """Acoes que redefinem o pack (nome, periodo, excluir): o DONO, ou o editor que
+    recebeu o pack por uma pasta compartilhada — na pasta, o editor age como o dono
+    (decisao de produto, 181). Editor por convite direto e viewer: 403.
+
+    O write continua no silo do DONO (`access.owner_id`), por service role quando o
+    ator nao e o dono.
+    """
+    access = assert_pack_role(actor_id, pack_id, roles=("dono", "editor"))
+    if not has_owner_powers(access, actor_id, pack_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Somente o dono do pack, ou quem edita a pasta compartilhada onde ele esta, pode fazer isso",
+        )
     return access
 
 

@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict IYEnJW1GkcuvWIPZCds190I9iL4Du0IVqzO0HceQGf1Uwm76hyxdGJpJ4GiL1aL
+\restrict b5PwschXcKbcAV8gw8JxQncfyae7eFSnTdc3PlYJXdfaHHT0ZkXDsKMJfOcXVH5
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -1456,6 +1456,59 @@ COMMENT ON FUNCTION public.clear_ad_metrics_enrichment(p_user_id uuid, p_pack_id
 
 
 --
+-- Name: create_folder(text, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.create_folder(p_name text, p_parent_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+  v_owner uuid;
+  v_role text;
+  v_count integer;
+  v_next integer;
+  v_row public.folders;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'not_authenticated' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_parent_id IS NULL THEN
+    v_owner := v_uid;
+  ELSE
+    v_role := public.folder_access_role(p_parent_id, v_uid);
+    IF v_role IS NULL THEN
+      RAISE EXCEPTION 'folder_parent_not_found' USING ERRCODE = 'P0001';
+    ELSIF v_role NOT IN ('dono', 'editor') THEN
+      RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+    END IF;
+    SELECT user_id INTO v_owner FROM public.folders WHERE id = p_parent_id;
+  END IF;
+
+  -- O limite e a posição são da ÁRVORE (do dono), não de quem cria.
+  SELECT count(*)::integer, coalesce(max(position) + 1, 0)::integer INTO v_count, v_next
+  FROM public.folders WHERE user_id = v_owner;
+  IF v_count >= 100 THEN
+    RAISE EXCEPTION 'folder_limit' USING ERRCODE = 'P0001';
+  END IF;
+
+  INSERT INTO public.folders (user_id, name, parent_id, position)
+  VALUES (v_owner, p_name, p_parent_id, v_next)
+  RETURNING * INTO v_row;
+
+  RETURN jsonb_build_object(
+    'id', v_row.id, 'name', v_row.name, 'parent_id', v_row.parent_id, 'position', v_row.position,
+    'created_at', v_row.created_at, 'updated_at', v_row.updated_at, 'owner_id', v_row.user_id
+  );
+END;
+$$;
+
+
+ALTER FUNCTION public.create_folder(p_name text, p_parent_id uuid) OWNER TO postgres;
+
+--
 -- Name: detect_pack_conflicts(uuid[], uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -1503,40 +1556,50 @@ COMMENT ON FUNCTION public.detect_pack_conflicts(p_pack_ids uuid[], p_actor_id u
 --
 
 CREATE FUNCTION public.dissolve_folder(p_folder_id uuid) RETURNS jsonb
-    LANGUAGE plpgsql
+    LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 DECLARE
   v_uid uuid := (SELECT auth.uid());
+  v_owner uuid;
   v_parent uuid;
   v_pos integer;
   v_folders integer;
   v_packs integer;
 BEGIN
-  -- Mesma trava da árvore que o trigger usa: sem ela, outra aba movendo uma pasta
+  SELECT user_id INTO v_owner FROM public.folders WHERE id = p_folder_id;
+  IF NOT FOUND OR public.folder_access_role(p_folder_id, v_uid) IS NULL THEN
+    RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001', HINT = 'Pasta nao encontrada.';
+  END IF;
+
+  -- Mesma trava da árvore que o gatilho usa: sem ela, outra aba movendo uma pasta
   -- (ou um pack) para dentro desta DEPOIS da foto abaixo e ANTES do DELETE veria o
   -- conteúdo novo cair na raiz pela FK, em vez de subir um nível.
-  PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_uid::text, 0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_owner::text, 0));
 
   SELECT parent_id, position INTO v_parent, v_pos
-  FROM public.folders WHERE id = p_folder_id AND user_id = v_uid
+  FROM public.folders WHERE id = p_folder_id
   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001', HINT = 'Pasta nao encontrada.';
   END IF;
 
-  SELECT count(*)::integer INTO v_folders FROM public.folders WHERE parent_id = p_folder_id AND user_id = v_uid;
+  IF v_owner <> v_uid AND (v_parent IS NULL OR public.folder_access_role(v_parent, v_uid) IS DISTINCT FROM 'editor') THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_folders FROM public.folders WHERE parent_id = p_folder_id AND user_id = v_owner;
 
   -- Nova ordem do grupo de cima: os irmãos como estavam, com as subpastas da
   -- desfeita entrando no lugar dela (mesma posição, e a ordem interna delas).
   WITH grp AS (
     SELECT id, position AS p1, 0 AS lvl, 0 AS p2, name
     FROM public.folders
-    WHERE user_id = v_uid AND parent_id IS NOT DISTINCT FROM v_parent AND id <> p_folder_id
+    WHERE user_id = v_owner AND parent_id IS NOT DISTINCT FROM v_parent AND id <> p_folder_id
     UNION ALL
     SELECT id, v_pos, 1, position, name
     FROM public.folders
-    WHERE user_id = v_uid AND parent_id = p_folder_id
+    WHERE user_id = v_owner AND parent_id = p_folder_id
   ),
   ranked AS (
     SELECT id, (row_number() OVER (ORDER BY p1, lvl, p2, name) - 1)::integer AS pos FROM grp
@@ -1548,13 +1611,13 @@ BEGIN
     AND (f.parent_id IS DISTINCT FROM v_parent OR f.position IS DISTINCT FROM r.pos);
 
   IF v_parent IS NULL THEN
-    DELETE FROM public.pack_folder_members WHERE folder_id = p_folder_id AND user_id = v_uid;
+    DELETE FROM public.pack_folder_members WHERE folder_id = p_folder_id AND user_id = v_owner;
   ELSE
-    UPDATE public.pack_folder_members SET folder_id = v_parent WHERE folder_id = p_folder_id AND user_id = v_uid;
+    UPDATE public.pack_folder_members SET folder_id = v_parent WHERE folder_id = p_folder_id AND user_id = v_owner;
   END IF;
   GET DIAGNOSTICS v_packs = ROW_COUNT;
 
-  DELETE FROM public.folders WHERE id = p_folder_id AND user_id = v_uid;
+  DELETE FROM public.folders WHERE id = p_folder_id AND user_id = v_owner;
 
   RETURN jsonb_build_object('parent_id', v_parent, 'folders_moved', v_folders, 'packs_moved', v_packs);
 END;
@@ -4141,6 +4204,598 @@ ALTER FUNCTION public.fetch_entity_performance_v171(p_user_id uuid, p_date_start
 --
 
 COMMENT ON FUNCTION public.fetch_entity_performance_v171(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean) IS '171: o detalhe de entidade (v158) com a regra da 170 — vale para totais, série e curva de retenção.';
+
+
+--
+-- Name: fetch_entity_performance_v184(uuid, date, date, text, text, uuid[], text, boolean, integer, boolean, date[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_group_by text DEFAULT 'entity'::text, p_include_curve boolean DEFAULT false, p_series_days integer DEFAULT NULL::integer, p_include_custom boolean DEFAULT false, p_lead_period_starts date[] DEFAULT NULL::date[]) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+declare
+  v_entity text := lower(coalesce(p_entity, ''));
+  v_group_by text := lower(coalesce(p_group_by, 'entity'));
+  v_date_start date := least(p_date_start, p_date_stop);
+  v_date_stop date := greatest(p_date_start, p_date_stop);
+  v_include_curve boolean := coalesce(p_include_curve, false);
+  -- Linhas por DIA só da janela pedida (as telas de detalhe/filhos usam 5 dias de
+  -- sparkline; só o histórico usa o período inteiro). Medido: os filhos do conjunto
+  -- mais pesado (29 anúncios × 9 meses) saíam com 1,4 MB de dias que ninguém lia.
+  v_series_start date;
+  v_owners uuid[];
+  v_requested integer;
+  v_mql numeric;
+  -- 140: histogramas das colunas vinculadas so quando pedidos (opt-in).
+  v_include_custom boolean := coalesce(p_include_custom, false);
+  -- (184) Cortes das vigências (ver a v184 do Manager). Vazio ou nulo = a v171 exata.
+  v_cuts date[] := coalesce((select array_agg(distinct c order by c) from unnest(p_lead_period_starts) c where c is not null), '{}'::date[]);
+  v_split boolean := cardinality(v_cuts) > 0;
+  v_result jsonb;
+begin
+  if auth.uid() is distinct from p_user_id then
+    raise exception 'Forbidden: p_user_id must match auth.uid()'
+      using errcode = '42501';
+  end if;
+  if v_entity not in ('ad_id', 'ad_name', 'adset_id') then
+    raise exception 'Invalid p_entity: %, expected ad_id|ad_name|adset_id', v_entity
+      using errcode = '22023';
+  end if;
+  if v_group_by not in ('entity', 'ad_id') then
+    raise exception 'Invalid p_group_by: %, expected entity|ad_id', v_group_by
+      using errcode = '22023';
+  end if;
+  if coalesce(p_entity_id, '') = '' then
+    raise exception 'p_entity_id is required' using errcode = '22023';
+  end if;
+
+  -- Escopo: idêntico à base do Manager (v130/v132).
+  if p_pack_ids is null then
+    v_owners := array[p_user_id];
+  else
+    select array_agg(distinct a.owner_id), count(distinct a.pack_id)
+      into v_owners, v_requested
+    from public.resolve_pack_access(p_pack_ids, p_user_id) a;
+    if coalesce(v_requested, 0) < (select count(distinct x) from unnest(p_pack_ids) x) then
+      raise exception 'Forbidden: pack inacessivel na selecao'
+        using errcode = '42501';
+    end if;
+    if v_owners is null or array_length(v_owners, 1) is null then
+      v_owners := array[p_user_id];
+    end if;
+  end if;
+
+  -- Corte de MQL dos packs (NULL = indefinido ou divergente; sem packs = NULL).
+  v_mql := public.resolve_pack_mql_leadscore_min(p_user_id, p_pack_ids);
+
+  -- (v158) Três significados, não dois:
+  --   NULL  -> o período inteiro (o histórico usa isto)
+  --   0     -> NENHUM dia. É o que a tela de variações precisa: ela não desenha a
+  --            mini-série, e montá-la custava 44% da saída desta função.
+  --   N > 0 -> os últimos N dias.
+  -- Na v157 o zero caía junto do NULL e pedia o PERÍODO INTEIRO — o oposto do que
+  -- "zero dias de série" quer dizer. Ninguém passava 0 (as rotas passavam 5 ou NULL),
+  -- então o valor estava livre para receber o significado certo.
+  -- Uma data depois do fim zera as três CTEs de dia (`day_nums`, `conv_days`,
+  -- `lead_days`, todas com `r.date >= v_series_start`) sem tocar em totais nem curva.
+  v_series_start := case
+    when p_series_days is null then v_date_start
+    when p_series_days <= 0 then v_date_stop + 1
+    else greatest(v_date_start, v_date_stop - (p_series_days - 1))
+  end;
+
+  with
+  -- 1. Chaves (silo, anúncio, dia) da entidade no período, por índice de ad_metrics.
+  --    Os três ramos do OR são constantes sob force_custom_plan: o planner poda os
+  --    dois falsos e usa o índice do verdadeiro.
+  keys as (
+    select am.user_id, am.pack_id, am.ad_id, am.date
+    from unnest(v_owners) as o(owner_id)
+    join public.ad_performance_daily am
+      on am.user_id = o.owner_id
+     and am.date >= v_date_start
+     and am.date <= v_date_stop
+     and (
+       (v_entity = 'ad_id' and am.ad_id = p_entity_id)
+       or (v_entity = 'ad_name' and am.ad_name = p_entity_id)
+       or (v_entity = 'adset_id' and am.adset_id = p_entity_id)
+     )
+    where p_pack_ids is null
+       or am.pack_id = any(p_pack_ids)
+  ),
+  -- 2. Dedup cross-silo: uma linha por (anúncio, dia); vence o silo que NÃO é o do
+  --    ator (o dono do pack compartilhado), desempate por uuid — regra da v104/v130.
+  dedup as (
+    select k.user_id, k.pack_id, k.ad_id, k.date
+    from (
+      select k.*, row_number() over (partition by k.ad_id, k.date order by (k.user_id = p_user_id), k.user_id) as rn
+      from keys k
+    ) k
+    where k.rn = 1
+  ),
+  -- 2a. (v155) Inventário da entidade: anúncio ativo no período sem linha de métrica
+  --     neste (silo, pack). Entra zerado e sem dias — o backend já preenche com zero o
+  --     dia sem dado. Entre silos, a mesma preferência do dedup (vence o dono do pack
+  --     compartilhado); dentro do silo vencedor, todos os packs (viram pack_ids).
+  inv as (
+    select x.user_id, x.pack_id, x.ad_id
+    from (
+      select i.user_id, i.pack_id, i.ad_id,
+             dense_rank() over (partition by i.ad_id order by (i.user_id = p_user_id), i.user_id) as rk
+      from unnest(v_owners) as o(owner_id)
+      join public.ad_pack_inventory i
+        on i.user_id = o.owner_id
+       and i.first_active_date <= v_date_stop
+       and i.last_active_date >= v_date_start
+       and (
+         (v_entity = 'ad_id' and i.ad_id = p_entity_id)
+         or (v_entity = 'ad_name' and i.ad_name = p_entity_id)
+         or (v_entity = 'adset_id' and i.adset_id = p_entity_id)
+       )
+      where (p_pack_ids is null or i.pack_id = any(p_pack_ids))
+        -- Pelo read model e não por `keys`: `keys` só tem as linhas que casam com a
+        -- entidade, e um anúncio renomeado tem linhas reais com o nome antigo.
+        and not exists (
+          select 1 from public.ad_performance_daily d
+          where d.user_id = i.user_id and d.pack_id = i.pack_id and d.ad_id = i.ad_id
+            and d.date >= v_date_start and d.date <= v_date_stop
+        )
+    ) x
+    where x.rk = 1
+  ),
+  -- 2b. (v134) Packs de cada anúncio, para a linha-filha poder ser filtrada por
+  --     Pack. Segunda visita a ad_metric_pack_map — a primeira, em `keys`, só
+  --     decide se o anúncio-dia entra; aqui coletamos os ids. Roda sobre `dedup`
+  --     (uma linha por anúncio-dia, já resolvido o cross-silo) e agrega por
+  --     anúncio, não por dia.
+  --
+  --     RESTRITO À SELEÇÃO, igual ao `pack_ids` da base do Manager: devolver o
+  --     universo faria o filtro oferecer pack que não está na tela e produzir
+  --     tabela vazia sem explicação.
+  packs_by_ad as (
+    select
+      d.ad_id,
+      coalesce(
+        array_agg(distinct d.pack_id),
+        array[]::uuid[]
+      ) as pack_ids
+    -- (v155) mais os packs em que o anúncio só está no inventário
+    from (select ad_id, pack_id from dedup union all select ad_id, pack_id from inv) d
+    group by d.ad_id
+  ),
+  -- 3. As linhas: SÓ o read model, pela PK.
+  --    (v155) Colunas explícitas: o inventário entra por union, zerado e sem dia
+  --    (`date` nulo fica fora da série; arrays vazios não geram conversão nem lead).
+  rows_ as (
+    select
+      case when v_group_by = 'ad_id' then d.ad_id else p_entity_id end as group_key,
+      d.user_id, d.pack_id, d.ad_id, d.date,
+      -- (171) anuncio de IMAGEM nao contribui para metrica de video. Aqui pega tudo:
+      -- totais, serie e a curva de retencao (que exige plays > 0).
+      d.impressions, d.clicks, d.inline_link_clicks, d.spend, d.lpv, case when a.media_type = 'image' then 0 else d.plays end as plays, case when a.media_type = 'image' then 0 else d.thruplays end as thruplays,
+      case when a.media_type = 'image' then 0 else d.hook_value end as hook_value, case when a.media_type = 'image' then 0 else d.scroll_stop_value end as scroll_stop_value, case when a.media_type = 'image' then 0 else d.hold_rate end as hold_rate, case when a.media_type = 'image' then 0 else d.video_watched_p50 end as video_watched_p50, case when a.media_type = 'image' then 0 else d.video_watched_p75 end as video_watched_p75,
+      d.reach, d.conv_key_ids, d.conv_values, d.lead_scores, d.lead_qtys, d.custom_hist
+    from dedup k
+    join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+    left join public.ads a on a.user_id = d.user_id and a.ad_id = d.ad_id
+
+    union all
+
+    select
+      case when v_group_by = 'ad_id' then i.ad_id else p_entity_id end as group_key,
+      i.user_id, i.pack_id, i.ad_id, null::date,
+      0::bigint, 0::bigint, 0::bigint, 0::numeric, 0::bigint, 0::bigint, 0::bigint,
+      0::numeric, 0::numeric, 0::numeric, 0::numeric, 0::numeric,
+      0::bigint, '{}'::integer[], '{}'::numeric[], '{}'::numeric[], '{}'::integer[], null::jsonb
+    from inv i
+  ),
+  -- ------------------------------------------------------------------------------
+  -- (v157) DAQUI PARA BAIXO NINGUÉM JUNTA ETAPA COM ETAPA.
+  --
+  -- O planner estima 1 linha para toda etapa derivada de `keys` (não tem como saber
+  -- que um nome de criativo repete em 600 anúncios). Com 1 linha estimada, qualquer
+  -- junção entre duas etapas vira laço aninhado, e o lado de dentro é re-executado
+  -- ou re-varrido POR GRUPO: custo N². Medido em produção (14-15/09, conta com 630
+  -- anúncios num nome): v145 = 19 s a mais de 200 s; v155 = 0,3 a 2,4 s conforme o
+  -- plano sorteado. MATERIALIZED pontual não resolve (13,6 s com um, 0,8 s com todos,
+  -- ainda N²); lista de chaves pré-resolvida por unnest também não (15,5 s).
+  --
+  -- O desenho: cada parte do grupo (totais, conversões, leads, histogramas, curva,
+  -- dias, representante) é calculada UMA vez por agregação e empilhada numa lista só
+  -- (`parts`, `day_parts`) marcada pelo tipo; uma agregação por grupo monta o objeto.
+  -- Agregar é linear seja qual for a estimativa. Os únicos laços que sobram são
+  -- buscas por índice de uma linha (ads, ad_metrics, inventário) — N buscas, não N².
+  -- Saída byte a byte idêntica à v155 (diferencial em 14 telas de produção e teste 157).
+  -- ------------------------------------------------------------------------------
+
+  -- 4. Grupo × dia (só a janela de série): somas e somas ponderadas por plays (as
+  --    razões saem em Python, com a mesma fórmula do Manager).
+  days as (
+    select
+      r.group_key,
+      r.date,
+      sum(r.impressions)::bigint as impressions,
+      sum(r.clicks)::bigint as clicks,
+      sum(r.inline_link_clicks)::bigint as inline_link_clicks,
+      sum(r.spend)::numeric as spend,
+      sum(r.lpv)::bigint as lpv,
+      sum(r.plays)::bigint as plays,
+      sum(r.thruplays)::bigint as thruplays,
+      sum(r.hook_value * r.plays)::numeric as hook_wsum,
+      sum(r.scroll_stop_value * r.plays)::numeric as scroll_stop_wsum,
+      sum(r.hold_rate * r.plays)::numeric as hold_rate_wsum,
+      sum(r.video_watched_p50 * r.plays)::numeric as video_watched_p50_wsum,
+      sum(r.video_watched_p75 * r.plays)::numeric as video_watched_p75_wsum,
+      sum(r.reach)::bigint as reach
+    from rows_ r
+    where r.date >= v_series_start
+    group by r.group_key, r.date
+  ),
+  -- (v157) Dicionário de chaves de evento como UM objeto {id: chave}. Juntar com a
+  -- tabela a cada (grupo, dia, chave) dependeria do planner escolher hash; a busca
+  -- no objeto (~85 chaves) não depende de estimativa nenhuma. Lido por subconsulta
+  -- escalar (roda uma vez) e só o NOME da chave segue adiante: com `cross join ck` o
+  -- objeto inteiro ia dentro de cada linha e a ordenação de 3,4 mil linhas escorria
+  -- 14 MB para disco (medido).
+  ck as (
+    select coalesce(jsonb_object_agg(k.id::text, k.key), '{}'::jsonb) as m
+    from public.conversion_keys k
+  ),
+  -- Conversões por (grupo, dia): agrupa por id da chave ANTES de traduzir para o nome
+  -- (lição da v130: juntar par a par antes de agrupar custava segundos). Chave sem
+  -- entrada no dicionário fica fora, como no inner join da v155.
+  --   (v157) Sem `order by` dentro do jsonb_object_agg: o jsonb guarda as chaves na
+  --   ordem dele, e a ordem de entrada só decide empate de chave repetida — que não
+  --   existe (key_id agrupado, conversion_keys.key é UNIQUE). A ordenação por texto com
+  --   colação era o maior custo que sobrava no histórico longo de um anúncio.
+  conv_days as (
+    select s.group_key, s.date,
+           jsonb_object_agg(s.key, s.total) as conversions
+    from (
+      select x.group_key, x.date, (select ck.m from ck) ->> x.key_id::text as key, x.total
+      from (
+        select r.group_key, r.date, pr.key_id, sum(pr.value)::numeric as total
+        from rows_ r
+        cross join lateral unnest(r.conv_key_ids, r.conv_values) as pr(key_id, value)
+        where r.date >= v_series_start
+        group by r.group_key, r.date, pr.key_id
+      ) x
+      where (select ck.m from ck) ? x.key_id::text
+    ) s
+    group by s.group_key, s.date
+  ),
+  -- Leads por (grupo, dia): histograma score → quantidade (chave normalizada, 80.0 → "80").
+  --   (v157) Sem `order by`: o score já vem agrupado como número (80 e 80.0 são o mesmo
+  --   grupo), então a chave de texto nunca repete.
+  lead_days as (
+    select s.group_key, s.date,
+           jsonb_object_agg(trim_scale(s.score)::text, s.qty) as leads
+    from (
+      select r.group_key, r.date, l.score, sum(l.qty)::integer as qty
+      from rows_ r
+      cross join lateral unnest(r.lead_scores, r.lead_qtys) as l(score, qty)
+      where r.date >= v_series_start
+      group by r.group_key, r.date, l.score
+    ) s
+    group by s.group_key, s.date
+  ),
+  -- (v157) O item de cada dia: números, conversões e leads empilhados e dobrados por
+  -- (grupo, dia). Só existe dia que tem números (`having`): conversão e lead vêm das
+  -- mesmas linhas, então nunca aparecem num dia sem números — a guarda documenta o
+  -- left join da v155.
+  day_parts as (
+    select d.group_key, d.date, 's'::text as kind,
+      jsonb_build_object(
+        'date', d.date,
+        'impressions', d.impressions,
+        'clicks', d.clicks,
+        'inline_link_clicks', d.inline_link_clicks,
+        'spend', d.spend,
+        'lpv', d.lpv,
+        'plays', d.plays,
+        'thruplays', d.thruplays,
+        'hook_wsum', d.hook_wsum,
+        'scroll_stop_wsum', d.scroll_stop_wsum,
+        'hold_rate_wsum', d.hold_rate_wsum,
+        'video_watched_p50_wsum', d.video_watched_p50_wsum,
+        'video_watched_p75_wsum', d.video_watched_p75_wsum,
+        'reach', d.reach
+      ) as obj
+    from days d
+    union all
+    select c.group_key, c.date, 'c', c.conversions from conv_days c
+    union all
+    select l.group_key, l.date, 'l', l.leads from lead_days l
+  ),
+  day_rows as (
+    select
+      p.group_key,
+      p.date,
+      (array_agg(p.obj) filter (where p.kind = 's'))[1]
+        || jsonb_build_object(
+             'conversions', coalesce((array_agg(p.obj) filter (where p.kind = 'c'))[1], '{}'::jsonb),
+             'leads', coalesce((array_agg(p.obj) filter (where p.kind = 'l'))[1], '{}'::jsonb)
+           ) as item
+    from day_parts p
+    group by p.group_key, p.date
+    having bool_or(p.kind = 's')
+  ),
+  -- Totais do período inteiro por grupo (as telas de detalhe/filhos somam o período
+  -- todo e mostram só 5 dias de série).
+  --   (v157) `pack_ids`: com group_by = 'ad_id' o grupo É o anúncio, e os packs dele
+  --   são os das suas linhas (reais e de inventário) — exatamente o `packs_by_ad` do
+  --   anúncio, sem juntar. Com group_by = 'entity' o grupo tem vários anúncios e vale
+  --   o pack do representante (ver grp_rep).
+  totals as (
+    select
+      r.group_key,
+      sum(r.impressions)::bigint as impressions,
+      sum(r.clicks)::bigint as clicks,
+      sum(r.inline_link_clicks)::bigint as inline_link_clicks,
+      sum(r.spend)::numeric as spend,
+      sum(r.lpv)::bigint as lpv,
+      sum(r.plays)::bigint as plays,
+      sum(r.thruplays)::bigint as thruplays,
+      sum(r.hook_value * r.plays)::numeric as hook_wsum,
+      sum(r.scroll_stop_value * r.plays)::numeric as scroll_stop_wsum,
+      sum(r.hold_rate * r.plays)::numeric as hold_rate_wsum,
+      sum(r.video_watched_p50 * r.plays)::numeric as video_watched_p50_wsum,
+      sum(r.video_watched_p75 * r.plays)::numeric as video_watched_p75_wsum,
+      sum(r.reach)::bigint as reach,
+      array_agg(distinct r.pack_id) as pack_ids
+    from rows_ r
+    group by r.group_key
+  ),
+  conv_totals as (
+    select s.group_key, jsonb_object_agg(s.key, s.total) as conversions
+    from (
+      select x.group_key, (select ck.m from ck) ->> x.key_id::text as key, x.total
+      from (
+        select r.group_key, pr.key_id, sum(pr.value)::numeric as total
+        from rows_ r
+        cross join lateral unnest(r.conv_key_ids, r.conv_values) as pr(key_id, value)
+        group by r.group_key, pr.key_id
+      ) x
+      where (select ck.m from ck) ? x.key_id::text
+    ) s
+    group by s.group_key
+  ),
+  lead_totals as (
+    select s.group_key, jsonb_object_agg(trim_scale(s.score)::text, s.qty) as leads
+    from (
+      select r.group_key, l.score, sum(l.qty)::integer as qty
+      from rows_ r
+      cross join lateral unnest(r.lead_scores, r.lead_qtys) as l(score, qty)
+      group by r.group_key, l.score
+    ) s
+    group by s.group_key
+  ),
+  -- (184) Os mesmos leads do período inteiro, por trecho de data (ver a v184 do Manager).
+  lead_period_totals as (
+    select y.group_key, jsonb_object_agg(y.trecho::text, y.h) as by_period
+    from (
+      select s.group_key, s.trecho, jsonb_object_agg(trim_scale(s.score)::text, s.qty) as h
+      from (
+        select r.group_key, width_bucket(r.date, v_cuts) as trecho, l.score, sum(l.qty)::integer as qty
+        from rows_ r
+        cross join lateral unnest(r.lead_scores, r.lead_qtys) as l(score, qty)
+        where v_split
+        group by r.group_key, 2, l.score
+      ) s
+      group by s.group_key, s.trecho
+    ) y
+    group by y.group_key
+  ),
+  -- 140: histogramas das colunas vinculadas, somados no PERIODO inteiro por grupo
+  -- (a entidade, ou cada filho). Sem serie por dia no v1. Opt-in por p_include_custom.
+  custom_totals as (
+    select y.group_key, jsonb_object_agg(y.mapping_id, y.hist) as custom_histograms
+    from (
+      select x.group_key, x.mapping_id, jsonb_object_agg(x.val, x.qty) as hist
+      from (
+        select r.group_key, m.key as mapping_id, v.key as val, sum(v.value::bigint)::bigint as qty
+        from rows_ r
+        cross join lateral jsonb_each(r.custom_hist) as m(key, value)
+        cross join lateral jsonb_each_text(m.value) as v(key, value)
+        where v_include_custom and r.custom_hist is not null
+        group by r.group_key, m.key, v.key
+      ) x
+      group by x.group_key, x.mapping_id
+    ) y
+    group by y.group_key
+  ),
+  -- 5. Representante — MESMA regra da base do Manager: por anúncio, o dia de mais
+  --    impressões (desempate: mais recente); no grupo, (impressões, ad_id) máximos.
+  per_ad as (
+    select
+      r.group_key,
+      r.user_id,
+      r.ad_id,
+      max((lpad(r.impressions::text, 12, '0') || e'\x1f' || coalesce(r.date::text, '') || e'\x1f' || r.pack_id::text) collate "C") as rep_enc
+    from rows_ r
+    group by r.group_key, r.user_id, r.ad_id
+  ),
+  grp as (
+    select
+      p.group_key,
+      count(distinct p.ad_id)::integer as ad_count,
+      max((substr(p.rep_enc, 1, 12) || e'\x1f' || p.ad_id || e'\x1f' || p.user_id::text
+           || e'\x1f' || p.rep_enc) collate "C") as rep_enc,
+      -- fallback de miniatura: qualquer cópia do grupo com arquivo no Storage (v132)
+      max(nullif(a.thumb_storage_path, '')) as any_thumb_storage_path
+    from per_ad p
+    left join public.ads a
+      on a.user_id = p.user_id
+     and a.ad_id = p.ad_id
+    group by p.group_key
+  ),
+  grp_dec as (
+    select
+      g.*,
+      (split_part(g.rep_enc, e'\x1f', 2) collate "default") as rep_ad_id,
+      (split_part(g.rep_enc, e'\x1f', 3))::uuid as rep_user_id,
+      nullif(split_part(g.rep_enc, e'\x1f', 5), '')::date as rep_date,
+      nullif(split_part(g.rep_enc, e'\x1f', 6), '')::uuid as rep_pack_id
+    from grp g
+  ),
+  -- (v157) O representante já sai como o objeto do grupo. Os três laços daqui são
+  -- buscas de UMA linha por índice (ad_metrics pela PK, inventário, ads).
+  --   `rep_pack_ids` só com group_by = 'entity' (um grupo: a subconsulta roda uma vez).
+  --   Com group_by = 'ad_id' o CASE é constante sob force_custom_plan e a subconsulta
+  --   some do plano — se não sumisse, seria uma varredura de packs_by_ad POR anúncio.
+  grp_rep as (
+    select
+      g.group_key,
+      jsonb_build_object(
+        'group_key', g.group_key,
+        'ad_count', g.ad_count,
+        'user_id', g.rep_user_id,
+        'ad_id', g.rep_ad_id,
+        -- (v155) representante sem dia (só inventário): nomes da linha do inventário.
+        'ad_name', case when g.rep_date is null then ri.ad_name else am.ad_name end,
+        'account_id', case when g.rep_date is null then ri.account_id else am.account_id end,
+        'campaign_id', case when g.rep_date is null then ri.campaign_id else am.campaign_id end,
+        'campaign_name', case when g.rep_date is null then ri.campaign_name else am.campaign_name end,
+        'adset_id', case when g.rep_date is null then ri.adset_id else am.adset_id end,
+        'adset_name', case when g.rep_date is null then ri.adset_name else am.adset_name end,
+        'effective_status', a.effective_status,
+        'thumb_storage_path', coalesce(nullif(a.thumb_storage_path, ''), g.any_thumb_storage_path)
+      ) as obj,
+      case when v_group_by = 'ad_id' then null
+           else (select pba.pack_ids from packs_by_ad pba where pba.ad_id = g.rep_ad_id)
+      end as rep_pack_ids
+    from grp_dec g
+    left join public.ad_metrics am on am.user_id = g.rep_user_id and am.pack_id = g.rep_pack_id and am.ad_id = g.rep_ad_id and am.date = g.rep_date
+    left join lateral (
+      select i.ad_name, i.account_id, i.campaign_id, i.campaign_name, i.adset_id, i.adset_name
+      from public.ad_pack_inventory i
+      where g.rep_date is null
+        and i.user_id = g.rep_user_id
+        and (p_pack_ids is null or i.pack_id = any(p_pack_ids))
+        and i.ad_id = g.rep_ad_id
+      order by i.last_active_date desc, i.pack_id
+      limit 1
+    ) ri on true
+    left join public.ads a
+      on a.user_id = g.rep_user_id
+     and a.ad_id = g.rep_ad_id
+  ),
+  -- 6. Curva de retenção ponderada por plays (só quando pedida): Σ ponto×plays e
+  --    Σ plays POR ÍNDICE — uma linha de curva mais curta não pesa nos índices que
+  --    não tem (semântica da rota antiga). A divisão e o arredondamento ficam em Python.
+  curve as (
+    select
+      r.group_key,
+      (e.idx - 1)::integer as idx,
+      sum(public.ad_performance_parse_value(e.val #>> '{}') * r.plays)::numeric as wsum,
+      sum(r.plays)::bigint as psum
+    from rows_ r
+    join public.ad_metrics am on am.user_id = r.user_id and am.pack_id = r.pack_id and am.ad_id = r.ad_id and am.date = r.date
+    cross join lateral jsonb_array_elements(
+      case when jsonb_typeof(am.video_play_curve_actions) = 'array' then am.video_play_curve_actions else '[]'::jsonb end
+    ) with ordinality as e(val, idx)
+    where v_include_curve
+      and r.plays > 0
+    group by r.group_key, e.idx
+  ),
+  -- (v157) Sem generate_series + junção para tapar buracos: os índices de um grupo
+  -- são sempre contíguos a partir de 0 (a linha de curva mais longa contribui com
+  -- todos eles), então basta agregar em ordem. Índice cujo ponto não parseia tem
+  -- wsum nulo e continua existindo — vira 0, como no coalesce da v155.
+  curve_arr as (
+    select
+      c.group_key,
+      jsonb_agg(coalesce(c.wsum, 0) order by c.idx) as curve_wsum,
+      jsonb_agg(coalesce(c.psum, 0) order by c.idx) as curve_psum
+    from curve c
+    group by c.group_key
+  ),
+  -- (v157) Todas as partes de todos os grupos numa lista só. `aux` carrega os
+  -- pack_ids da fonte certa para o modo (representante em 'entity', totais em 'ad_id').
+  parts as (
+    select g.group_key, 'rep'::text as kind, null::date as date, g.obj,
+           case when v_group_by = 'ad_id' then null
+                else to_jsonb(coalesce(g.rep_pack_ids, array[]::uuid[])) end as aux
+    from grp_rep g
+    union all
+    select t.group_key, 'tot', null,
+      jsonb_build_object(
+        'impressions', t.impressions,
+        'clicks', t.clicks,
+        'inline_link_clicks', t.inline_link_clicks,
+        'spend', t.spend,
+        'lpv', t.lpv,
+        'plays', t.plays,
+        'thruplays', t.thruplays,
+        'hook_wsum', t.hook_wsum,
+        'scroll_stop_wsum', t.scroll_stop_wsum,
+        'hold_rate_wsum', t.hold_rate_wsum,
+        'video_watched_p50_wsum', t.video_watched_p50_wsum,
+        'video_watched_p75_wsum', t.video_watched_p75_wsum,
+        'reach', t.reach
+      ),
+      case when v_group_by = 'ad_id' then to_jsonb(t.pack_ids) else null end
+    from totals t
+    union all
+    select c.group_key, 'conv', null, c.conversions, null from conv_totals c
+    union all
+    select l.group_key, 'lead', null, l.leads, null from lead_totals l
+    union all
+    select lp.group_key, 'leadp', null, lp.by_period, null from lead_period_totals lp
+    union all
+    select cu.group_key, 'cust', null, cu.custom_histograms, null from custom_totals cu
+    union all
+    select ca.group_key, 'curve', null, jsonb_build_object('w', ca.curve_wsum, 'p', ca.curve_psum), null from curve_arr ca
+    union all
+    select dr.group_key, 'day', dr.date, dr.item, null from day_rows dr
+  ),
+  -- (v157) Uma agregação por grupo monta o objeto final. O `having` reproduz o inner
+  -- join grp_rep × total_rows da v155 (os dois vêm de rows_, então é só guarda).
+  -- jsonb normaliza a ordem das chaves: `||` e jsonb_build_object dão o mesmo valor.
+  groups_ as (
+    select
+      p.group_key,
+      (array_agg(p.obj) filter (where p.kind = 'rep'))[1]
+        || jsonb_build_object(
+             'pack_ids', coalesce((array_agg(p.aux) filter (where p.aux is not null))[1], '[]'::jsonb),
+             'curve_wsum', (array_agg(p.obj) filter (where p.kind = 'curve'))[1] -> 'w',
+             'curve_psum', (array_agg(p.obj) filter (where p.kind = 'curve'))[1] -> 'p',
+             'totals', (array_agg(p.obj) filter (where p.kind = 'tot'))[1]
+               || jsonb_build_object(
+                    'conversions', coalesce((array_agg(p.obj) filter (where p.kind = 'conv'))[1], '{}'::jsonb),
+                    'leads', coalesce((array_agg(p.obj) filter (where p.kind = 'lead'))[1], '{}'::jsonb),
+                    'custom_histograms', coalesce((array_agg(p.obj) filter (where p.kind = 'cust'))[1], '{}'::jsonb)
+                  )
+               -- (184) Só com cortes; sem eles os totais são os da v171.
+               || case when v_split
+                    then jsonb_build_object('leads_by_period', coalesce((array_agg(p.obj) filter (where p.kind = 'leadp'))[1], '{}'::jsonb))
+                    else '{}'::jsonb end,
+             'days', coalesce(jsonb_agg(p.obj order by p.date) filter (where p.kind = 'day'), '[]'::jsonb)
+           ) as item
+    from parts p
+    group by p.group_key
+    having bool_or(p.kind = 'rep') and bool_or(p.kind = 'tot')
+  )
+  select jsonb_build_object(
+    'mql_leadscore_min', v_mql,
+    'groups', coalesce((select jsonb_agg(g.item order by g.group_key) from groups_ g), '[]'::jsonb)
+  )
+  into v_result;
+
+  return v_result;
+end;
+$$;
+
+
+ALTER FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]) OWNER TO postgres;
+
+--
+-- Name: FUNCTION fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]) IS 'v171 + p_lead_period_starts: com cortes, totals.leads_by_period por trecho de data. Sem cortes, a v171 exata (migration 184).';
 
 
 --
@@ -10891,6 +11546,1469 @@ COMMENT ON FUNCTION public.fetch_manager_rankings_v170(p_user_id uuid, p_date_st
 
 
 --
+-- Name: fetch_manager_rankings_v184(uuid, date, date, text, uuid[], text[], text, text, text, text, boolean, boolean, integer, integer, text, text, boolean, text, date[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_include_leadscore boolean DEFAULT true, p_include_available_conversion_types boolean DEFAULT true, p_limit integer DEFAULT 500, p_offset integer DEFAULT 0, p_order_by text DEFAULT 'spend'::text, p_campaign_id text DEFAULT NULL::text, p_include_custom boolean DEFAULT false, p_thumb_public_prefix text DEFAULT NULL::text, p_lead_period_starts date[] DEFAULT NULL::date[]) RETURNS SETOF json
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    SET plan_cache_mode TO 'force_custom_plan'
+    SET work_mem TO '16MB'
+    AS $$
+declare
+  v_group_by text := lower(coalesce(p_group_by, 'ad_name'));
+  v_order_by text := lower(coalesce(p_order_by, 'spend'));
+  v_date_start date := least(p_date_start, p_date_stop);
+  v_date_stop date := greatest(p_date_start, p_date_stop);
+  -- (v161) teto 100 mil: o de 10 mil cortava a aba "Por anúncio" em silêncio (26 mil
+  -- linhas num caso real). É rede de segurança, não orçamento.
+  v_limit integer := greatest(1, least(coalesce(p_limit, 500), 100000));
+  v_offset integer := greatest(0, coalesce(p_offset, 0));
+  v_selected_key text := trim(coalesce(p_action_type, ''));
+  v_key_id integer := null;
+  v_include_conv_types boolean := coalesce(p_include_available_conversion_types, true);
+  v_include_leads boolean := coalesce(p_include_leadscore, true);
+  -- (184) Cortes das vigências da economia do lead: datas distintas e ordenadas, que é o
+  -- que o `width_bucket` exige. Vazio ou nulo = a v170 exata (nenhuma coluna a mais).
+  v_cuts date[] := coalesce((select array_agg(distinct c order by c) from unnest(p_lead_period_starts) c where c is not null), '{}'::date[]);
+  v_split boolean := v_include_leads and cardinality(v_cuts) > 0;
+  -- 140: histogramas das colunas vinculadas so quando pedidos (opt-in).
+  v_include_custom boolean := coalesce(p_include_custom, false);
+  -- (v161) filtro por campaign_id (antes: fold sobre o JSON pronto, no fim).
+  v_campaign text := nullif(btrim(coalesce(p_campaign_id, '')), '');
+  -- (v161) espaços que o `str.strip()` do Python removia na hidratação.
+  v_ws constant text := E' \t\n\r\x0b\x0c';
+  v_owners uuid[];
+  v_requested integer;
+  -- universo de packs para a máscara: a seleção pedida, ou (ramo legado) todos os
+  -- packs do ator. Posição i do array ↔ bit i-1 da máscara.
+  v_pack_universe uuid[];
+  v_n_packs integer;
+begin
+  if auth.uid() is distinct from p_user_id then
+    raise exception 'Forbidden: p_user_id must match auth.uid()'
+      using errcode = '42501';
+  end if;
+
+  if p_pack_ids is null then
+    v_owners := array[p_user_id];
+    select coalesce(array_agg(id order by id), array[]::uuid[])
+      into v_pack_universe
+    from public.packs where user_id = p_user_id;
+  else
+    select array_agg(distinct a.owner_id), count(distinct a.pack_id)
+      into v_owners, v_requested
+    from public.resolve_pack_access(p_pack_ids, p_user_id) a;
+    if coalesce(v_requested, 0) < (select count(distinct x) from unnest(p_pack_ids) x) then
+      raise exception 'Forbidden: pack inacessivel na selecao'
+        using errcode = '42501';
+    end if;
+    if v_owners is null or array_length(v_owners, 1) is null then
+      v_owners := array[p_user_id];
+    end if;
+    select array_agg(distinct x order by x) into v_pack_universe from unnest(p_pack_ids) x;
+  end if;
+  v_n_packs := greatest(1, coalesce(cardinality(v_pack_universe), 0));
+
+  if v_group_by not in ('ad_id', 'ad_name', 'adset_id', 'campaign_id') then
+    raise exception 'Invalid p_group_by: %, expected ad_id|ad_name|adset_id|campaign_id', v_group_by
+      using errcode = '22023';
+  end if;
+
+  -- Normalização da chave pedida, idêntica à v116 (sem prefixo = 'conversion:').
+  if v_selected_key <> '' and v_selected_key not like 'conversion:%' and v_selected_key not like 'action:%' then
+    v_selected_key := 'conversion:' || v_selected_key;
+  end if;
+  if v_selected_key <> '' then
+    -- Chave nunca vista no dicionário = nenhum anúncio tem esse evento → resultados 0,
+    -- exatamente como a v116 (nenhum elemento casava).
+    select id into v_key_id from public.conversion_keys where key = v_selected_key;
+  end if;
+
+  return query
+  with
+  -- 1. A seleção, resolvida no MAPA (índice composto user/pack/date/ad; ~40 B por linha).
+  --    GROUP BY (ad_id, dia) faz de uma vez: (a) dedup cross-silo com a MESMA preferência
+  --    da v116 — vence o dono do pack compartilhado, o ator perde, desempate por uuid;
+  --    (b) dedup de sobreposição entre packs do mesmo dono; (c) sinal de conflito
+  --    cross-silo (min <> max do dono); (d) máscara dos packs de origem (bit por pack).
+  keys as (
+    select
+      apm.ad_id,
+      apm.date as date,
+      apm.user_id,
+      false as x_cross_silo,
+      set_bit(repeat('0', v_n_packs)::varbit, array_position(v_pack_universe, apm.pack_id) - 1, 1) as pack_mask,
+      apm.pack_id
+    from unnest(v_owners) as o(owner_id)
+    join public.ad_performance_daily apm
+      on apm.user_id = o.owner_id
+     and apm.pack_id = any(p_pack_ids)
+     and apm.date >= v_date_start
+     and apm.date <= v_date_stop
+    where p_pack_ids is not null
+
+    union all
+
+    -- Ramo legado (sem packs): o silo do ator no período; packs de origem por lookup.
+    select
+      am.ad_id,
+      am.date,
+      p_user_id as user_id,
+      false as x_cross_silo,
+      coalesce(bit_or(set_bit(repeat('0', v_n_packs)::varbit, array_position(v_pack_universe, am.pack_id) - 1, 1)), repeat('0', v_n_packs)::varbit) as pack_mask,
+      -- Postgres nao tem min(uuid): "um pack qualquer, deterministico" via array_agg ordenado.
+      (array_agg(am.pack_id order by am.pack_id))[1] as pack_id
+    from public.ad_performance_daily am
+    where p_pack_ids is null
+      and am.user_id = p_user_id
+      and am.date >= v_date_start
+      and am.date <= v_date_stop
+    group by am.ad_id, am.date
+  ),
+  -- 1b. (v155) Inventário: anúncio ativo no período (o intervalo first/last_active_date
+  --     cruza a janela) SEM linha de métrica neste (silo, pack) no período. Substitui as
+  --     linhas-zero que o refresh gravava em ad_metrics. Uma linha por (silo, pack,
+  --     anúncio), zerada: somar zero não muda soma, a contagem é count(distinct ad_id) e
+  --     o representante é o de maior impressão (a linha zerada perde para qualquer real,
+  --     ver rep_enc). O anti-join vai ao read model pela PK, não a `keys`: no ramo
+  --     legado `keys` guarda um pack só por anúncio-dia.
+  inv as (
+    select i.user_id, i.pack_id, i.ad_id, i.account_id, i.campaign_id, i.campaign_name,
+           i.adset_id, i.adset_name, i.ad_name
+    from unnest(v_owners) as o(owner_id)
+    join public.ad_pack_inventory i
+      on i.user_id = o.owner_id
+     and i.pack_id = any(v_pack_universe)
+     and i.first_active_date <= v_date_stop
+     and i.last_active_date >= v_date_start
+    where not exists (
+      select 1 from public.ad_performance_daily d
+      where d.user_id = i.user_id and d.pack_id = i.pack_id and d.ad_id = i.ad_id
+        and d.date >= v_date_start and d.date <= v_date_stop
+    )
+  ),
+  -- 2. As linhas: SÓ o read model (ad_performance_daily, migration 129), pela chave
+  --    única. ad_metrics não entra aqui — entra só para a linha representante (fim) e
+  --    para filtros por nome de campanha/conjunto (EXISTS abaixo, podado quando o
+  --    filtro está vazio: o predicado é constante sob force_custom_plan).
+  sel as (
+    select
+      k.user_id,
+      k.ad_id,
+      k.date,
+      k.pack_mask,
+      k.pack_id,
+      case
+        when v_group_by = 'ad_id' then d.ad_id
+        when v_group_by = 'ad_name' then coalesce(nullif(d.ad_name, ''), d.ad_id)
+        when v_group_by = 'adset_id' then d.adset_id
+        when v_group_by = 'campaign_id' then d.campaign_id
+        else d.ad_id
+      end as group_key,
+      -- Só o que a agregação consome. Nomes de campanha/conjunto NÃO viajam por
+      -- linha: saem da linha REPRESENTANTE no fim (77 lookups em ad_metrics).
+      d.account_id,
+      d.adset_id,
+      d.campaign_id,
+      d.impressions,
+      d.clicks,
+      d.inline_link_clicks,
+      d.spend,
+      d.lpv,
+      d.plays,
+      d.thruplays,
+      d.video_watched_p50,
+      d.video_watched_p75,
+      d.hold_rate,
+      d.reach,
+      d.frequency,
+      d.hook_value,
+      d.scroll_stop_value,
+      -- conversão pedida por posição no array (leads: CTE próprio, leads_by_group)
+      coalesce(d.conv_values[array_position(d.conv_key_ids, v_key_id)], 0)::numeric as results
+    from keys k
+    join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+    where (p_account_ids is null or d.account_id = any(p_account_ids))
+      and (p_ad_name_contains is null or p_ad_name_contains = ''
+           or coalesce(d.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+      and (
+        (coalesce(p_campaign_name_contains, '') = '' and coalesce(p_adset_name_contains, '') = '')
+        or exists (
+          select 1 from public.ad_metrics am where am.user_id = k.user_id and am.pack_id = k.pack_id and am.ad_id = k.ad_id and am.date = k.date
+            and (coalesce(p_campaign_name_contains, '') = ''
+                 or coalesce(am.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+            and (coalesce(p_adset_name_contains, '') = ''
+                 or coalesce(am.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+        )
+      )
+
+    union all
+
+    -- (v155) O inventário, zerado. Identidade e nomes vêm da própria linha (os mais
+    -- recentes que o refresh viu); os filtros usam esses mesmos campos. `date` nulo:
+    -- a linha não é um dia, e o rep_enc a põe abaixo de qualquer dia real.
+    select
+      i.user_id,
+      i.ad_id,
+      null::date as date,
+      set_bit(repeat('0', v_n_packs)::varbit, array_position(v_pack_universe, i.pack_id) - 1, 1) as pack_mask,
+      i.pack_id,
+      case
+        when v_group_by = 'ad_id' then i.ad_id
+        when v_group_by = 'ad_name' then coalesce(nullif(i.ad_name, ''), i.ad_id)
+        when v_group_by = 'adset_id' then i.adset_id
+        when v_group_by = 'campaign_id' then i.campaign_id
+        else i.ad_id
+      end as group_key,
+      i.account_id,
+      i.adset_id,
+      i.campaign_id,
+      0::bigint as impressions,
+      0::bigint as clicks,
+      0::bigint as inline_link_clicks,
+      0::numeric as spend,
+      0::bigint as lpv,
+      0::bigint as plays,
+      0::bigint as thruplays,
+      0::numeric as video_watched_p50,
+      0::numeric as video_watched_p75,
+      0::numeric as hold_rate,
+      0::bigint as reach,
+      0::numeric as frequency,
+      0::numeric as hook_value,
+      0::numeric as scroll_stop_value,
+      0::numeric as results
+    from inv i
+    where (p_account_ids is null or i.account_id = any(p_account_ids))
+      and (p_ad_name_contains is null or p_ad_name_contains = ''
+           or coalesce(i.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+      and (coalesce(p_campaign_name_contains, '') = ''
+           or coalesce(i.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+      and (coalesce(p_adset_name_contains, '') = ''
+           or coalesce(i.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+  ),
+  -- `coalesce(x,'') <> ''` e não `nullif(x,'') is not null`: mesma semântica, mas o
+  -- planner dá seletividade ~1 ao `<>` e 0,005 ao `is not null` sobre expressão —
+  -- com 0,005 ele estimava 1 linha aqui e escolhia agregação por ordenação (spill).
+  filtered as (
+    select * from sel where coalesce(group_key, '') <> ''
+  ),
+  -- 3. Anúncio-dia → anúncio (por silo). Só agregados de estado constante.
+  per_ad as (
+    select
+      f.group_key,
+      f.user_id,
+      f.ad_id,
+      sum(f.impressions)::bigint as impressions,
+      sum(f.clicks)::bigint as clicks,
+      sum(f.inline_link_clicks)::bigint as inline_link_clicks,
+      sum(f.spend)::numeric as spend,
+      sum(f.lpv)::bigint as lpv,
+      sum(f.plays)::bigint as plays,
+      sum(f.thruplays)::bigint as thruplays,
+      sum(f.hook_value * f.plays)::numeric as hook_wsum,
+      sum(f.hold_rate * f.plays)::numeric as hold_rate_wsum,
+      sum(f.video_watched_p50 * f.plays)::numeric as video_watched_p50_wsum,
+      sum(f.video_watched_p75 * f.plays)::numeric as video_watched_p75_wsum,
+      sum(f.scroll_stop_value * f.plays)::numeric as scroll_stop_wsum,
+      sum(f.reach)::bigint as reach,
+      sum(f.frequency * f.impressions)::numeric as frequency_wsum,
+      sum(f.results)::numeric as results,
+      -- um anúncio pertence a UMA conta e a UM conjunto: min() é exato
+      min(nullif(f.account_id, '')) as account_id,
+      min(nullif(f.adset_id, '')) as adset_id,
+      min(nullif(f.campaign_id, '')) as campaign_id,
+      bit_or(f.pack_mask) as pack_mask,
+      -- dia representante deste anúncio: max impressões (desempate: dia mais recente)
+      max((lpad(f.impressions::text, 12, '0') || e'\x1f' || coalesce(f.date::text, '') || e'\x1f' || f.pack_id::text) collate "C") as rep_enc
+    from filtered f
+    group by f.group_key, f.user_id, f.ad_id
+  ),
+  -- 4. Um lookup em `ads` por anúncio (índice de cobertura ads_user_ad_status_idx).
+  per_ad_status as (
+    select
+      pa.*,
+      a.effective_status,
+      a.meta_created_time,
+      a.thumb_storage_path,
+      -- (170) o tipo de mídia vem no MESMO lookup, pelo índice de cobertura.
+      a.media_type
+    from per_ad pa
+    left join public.ads a
+      on a.user_id = pa.user_id
+     and a.ad_id = pa.ad_id
+  ),
+  -- 5. Anúncio → grupo. (170) Anúncio de IMAGEM não contribui para métrica de
+  --    VÍDEO: a Meta às vezes manda plays num estático (na cópia de 08/09, 82 anúncios
+  --    e 572 linhas-dia), e "hook de 100% vindo de 1 play" vencia ranking. Não é zero
+  --    do anúncio: é métrica que não se aplica a ele — quem decide como mostrar é a
+  --    tela (ícone de formato). Em campanha/conjunto isso tira o play espúrio do
+  --    denominador de todo mundo.
+  grp as (
+    select
+      p.group_key,
+      sum(p.impressions)::bigint as impressions,
+      sum(p.clicks)::bigint as clicks,
+      sum(p.inline_link_clicks)::bigint as inline_link_clicks,
+      sum(p.spend)::numeric as spend,
+      sum(p.lpv)::bigint as lpv,
+      sum(case when p.media_type = 'image' then 0 else p.plays end)::bigint as plays,
+      sum(case when p.media_type = 'image' then 0 else p.thruplays end)::bigint as thruplays,
+      sum(case when p.media_type = 'image' then 0 else p.hook_wsum end)::numeric as hook_wsum,
+      sum(case when p.media_type = 'image' then 0 else p.hold_rate_wsum end)::numeric as hold_rate_wsum,
+      sum(case when p.media_type = 'image' then 0 else p.video_watched_p50_wsum end)::numeric as video_watched_p50_wsum,
+      sum(case when p.media_type = 'image' then 0 else p.video_watched_p75_wsum end)::numeric as video_watched_p75_wsum,
+      sum(case when p.media_type = 'image' then 0 else p.scroll_stop_wsum end)::numeric as scroll_stop_wsum,
+      -- (170) o formato da VARIAÇÃO. No grão do anúncio o grupo É um anúncio só, então
+      -- min() é exato; nos outros grãos a linha usa o formato do NOME (mt_by_name).
+      min(p.media_type) as variacao_media_type,
+      sum(p.reach)::bigint as reach,
+      sum(p.frequency_wsum)::numeric as frequency_wsum,
+      sum(p.results)::numeric as results,
+      count(distinct p.ad_id)::integer as ad_id_count,
+      count(distinct p.adset_id)::integer as adset_count,
+      coalesce(array_agg(distinct p.account_id) filter (where p.account_id is not null), array[]::text[]) as account_ids,
+      -- v136/137: TODAS as campanhas e conjuntos do grupo, nao a do representante.
+      -- Mesma passada do account_ids: mesmo group by, nenhuma leitura nova.
+      coalesce(array_agg(distinct p.campaign_id) filter (where p.campaign_id is not null), array[]::text[]) as campaign_ids,
+      coalesce(array_agg(distinct p.adset_id) filter (where p.adset_id is not null), array[]::text[]) as adset_ids,
+      bit_or(p.pack_mask) as pack_mask,
+      -- representante do grupo = (impressões do dia rep, ad_id) máximos — a ordem
+      -- (impressions desc, ad_id desc) da v116; user_id e os campos vão de carona.
+      max((substr(p.rep_enc, 1, 12) || e'\x1f' || p.ad_id || e'\x1f' || p.user_id::text
+           || e'\x1f' || p.rep_enc) collate "C") as rep_enc,
+      bool_or(upper(coalesce(p.effective_status, '')) = 'ACTIVE') as has_active,
+      count(distinct p.ad_id) filter (where upper(coalesce(p.effective_status, '')) = 'ACTIVE')::integer as active_count,
+      -- v138: por que o grupo esta parado. `fallback_status` (o min alfabetico logo
+      -- abaixo) responde "algum anuncio esta assim, e foi o primeiro do alfabeto" -
+      -- por isso um criativo com um anuncio arquivado aparece como ARCHIVED. Contar
+      -- permite a pergunta certa: TODOS estao pausados pelo mesmo motivo?
+      -- Mesma passada e mesmo group by do active_count: nenhuma leitura nova.
+      count(distinct p.ad_id) filter (where upper(coalesce(p.effective_status, '')) = 'PAUSED')::integer as paused_self_count,
+      count(distinct p.ad_id) filter (where upper(coalesce(p.effective_status, '')) = 'ADSET_PAUSED')::integer as adset_paused_count,
+      count(distinct p.ad_id) filter (where upper(coalesce(p.effective_status, '')) = 'CAMPAIGN_PAUSED')::integer as campaign_paused_count,
+      min(p.effective_status) filter (where nullif(p.effective_status, '') is not null) as fallback_status,
+      min(p.meta_created_time) as meta_created_min,
+      -- fallback de miniatura: qualquer anúncio do grupo com arquivo no Storage
+      -- (medido: 13 de 3.451 criativos têm o representante sem e uma cópia com)
+      max(p.thumb_storage_path) filter (where nullif(p.thumb_storage_path, '') is not null) as any_thumb_storage_path
+    from per_ad_status p
+    group by p.group_key
+  ),
+  -- Leads: CTE próprio e ESTREITO. Só 23% dos anúncio-dias têm leads; parte do
+  -- rollup (sem JSON), busca em ad_metrics só o necessário para o group_key e os
+  -- filtros, e soma o histograma por (grupo, score). Fora da passada principal
+  -- para não carregar JSON por duas camadas de agregação. MATERIALIZED: referenciado
+  -- uma vez, o planner o inlinaria como lado interno de um nested loop e o
+  -- recalcularia por grupo (medido: 397 execuções, 4,4 s).
+  leads_by_group as materialized (
+    select
+      x.group_key,
+      jsonb_object_agg(trim_scale(x.score)::text, x.qty order by x.score) as leadscore_histogram
+    from (
+      select
+        case
+          when v_group_by = 'ad_id' then d.ad_id
+          when v_group_by = 'ad_name' then coalesce(nullif(d.ad_name, ''), d.ad_id)
+          when v_group_by = 'adset_id' then d.adset_id
+          when v_group_by = 'campaign_id' then d.campaign_id
+          else d.ad_id
+        end as group_key,
+        s.score,
+        sum(s.qty)::integer as qty
+      from keys k
+      join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+      cross join lateral unnest(d.lead_scores, d.lead_qtys) as s(score, qty)
+      where v_include_leads
+        and cardinality(d.lead_scores) > 0
+        and (p_account_ids is null or d.account_id = any(p_account_ids))
+        and (p_ad_name_contains is null or p_ad_name_contains = ''
+             or coalesce(d.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+        and (
+          (coalesce(p_campaign_name_contains, '') = '' and coalesce(p_adset_name_contains, '') = '')
+          or exists (
+            select 1 from public.ad_metrics am where am.user_id = k.user_id and am.pack_id = k.pack_id and am.ad_id = k.ad_id and am.date = k.date
+              and (coalesce(p_campaign_name_contains, '') = ''
+                   or coalesce(am.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+              and (coalesce(p_adset_name_contains, '') = ''
+                   or coalesce(am.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+          )
+        )
+      group by 1, s.score
+    ) x
+    where coalesce(x.group_key, '') <> ''
+    group by x.group_key
+  ),
+  -- (184) Os mesmos leads de `leads_by_group`, separados por TRECHO de data: trecho t =
+  -- quantos cortes são <= o dia (0 = antes do primeiro). O navegador leva cada trecho à
+  -- vigência do pack (os cortes são a união das vigências dos packs da tela, então cada
+  -- trecho cabe inteiro numa vigência de cada pack). Só roda com cortes (`v_split`):
+  -- quem não tem vigência não paga. Medido em 2026-11-03 (F0 do plano de vigências).
+  leads_by_period as materialized (
+    select y.group_key, jsonb_object_agg(y.trecho::text, y.h) as leadscore_by_period
+    from (
+      select x.group_key, x.trecho,
+        jsonb_object_agg(trim_scale(x.score)::text, x.qty order by x.score) as h
+      from (
+          select
+            case
+              when v_group_by = 'ad_id' then d.ad_id
+              when v_group_by = 'ad_name' then coalesce(nullif(d.ad_name, ''), d.ad_id)
+              when v_group_by = 'adset_id' then d.adset_id
+              when v_group_by = 'campaign_id' then d.campaign_id
+              else d.ad_id
+            end as group_key,
+            width_bucket(d.date, v_cuts) as trecho,
+            s.score,
+            sum(s.qty)::integer as qty
+          from keys k
+          join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+          cross join lateral unnest(d.lead_scores, d.lead_qtys) as s(score, qty)
+          where v_split
+            and cardinality(d.lead_scores) > 0
+            and (p_account_ids is null or d.account_id = any(p_account_ids))
+            and (p_ad_name_contains is null or p_ad_name_contains = ''
+                 or coalesce(d.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+            and (
+              (coalesce(p_campaign_name_contains, '') = '' and coalesce(p_adset_name_contains, '') = '')
+              or exists (
+                select 1 from public.ad_metrics am where am.user_id = k.user_id and am.pack_id = k.pack_id and am.ad_id = k.ad_id and am.date = k.date
+                  and (coalesce(p_campaign_name_contains, '') = ''
+                       or coalesce(am.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+                  and (coalesce(p_adset_name_contains, '') = ''
+                       or coalesce(am.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+              )
+            )
+          group by 1, 2, s.score
+      ) x
+      where coalesce(x.group_key, '') <> ''
+      group by x.group_key, x.trecho
+    ) y
+    group by y.group_key
+  ),
+  -- 140: histogramas das colunas vinculadas, somados por (grupo, vinculo, valor).
+  -- Mesma forma do leads_by_group: CTE estreito, MATERIALIZED, mesmos filtros, e
+  -- opt-in por p_include_custom. Quem nao vincula coluna nenhuma tem a coluna nula
+  -- e o frontend nem pede: custo zero fora do caso de uso.
+  custom_by_group as materialized (
+    select
+      y.group_key,
+      jsonb_object_agg(y.mapping_id, y.hist) as custom_histograms
+    from (
+      select x.group_key, x.mapping_id, jsonb_object_agg(x.val, x.qty) as hist
+      from (
+        select
+          case
+            when v_group_by = 'ad_id' then d.ad_id
+            when v_group_by = 'ad_name' then coalesce(nullif(d.ad_name, ''), d.ad_id)
+            when v_group_by = 'adset_id' then d.adset_id
+            when v_group_by = 'campaign_id' then d.campaign_id
+            else d.ad_id
+          end as group_key,
+          m.key as mapping_id,
+          v.key as val,
+          sum(v.value::bigint)::bigint as qty
+        from keys k
+        join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+        cross join lateral jsonb_each(d.custom_hist) as m(key, value)
+        cross join lateral jsonb_each_text(m.value) as v(key, value)
+        where v_include_custom
+          and d.custom_hist is not null
+          and (p_account_ids is null or d.account_id = any(p_account_ids))
+          and (p_ad_name_contains is null or p_ad_name_contains = ''
+               or coalesce(d.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+          and (
+            (coalesce(p_campaign_name_contains, '') = '' and coalesce(p_adset_name_contains, '') = '')
+            or exists (
+              select 1 from public.ad_metrics am where am.user_id = k.user_id and am.pack_id = k.pack_id and am.ad_id = k.ad_id and am.date = k.date
+                and (coalesce(p_campaign_name_contains, '') = ''
+                     or coalesce(am.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+                and (coalesce(p_adset_name_contains, '') = ''
+                     or coalesce(am.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+            )
+          )
+        group by 1, m.key, v.key
+      ) x
+      where coalesce(x.group_key, '') <> ''
+      group by x.group_key, x.mapping_id
+    ) y
+    group by y.group_key
+  ),
+  -- 6. Enriquecimento por grupo (~77 linhas): representante em `ads`, tags do ATOR,
+  --    packs da máscara, histograma de leads.
+  -- Decodifica o representante (posições da chave: 1 impressões | 2 ad_id | 3 user_id
+  -- | 4 impressões do dia | 5 date) e busca a LINHA representante em ad_metrics para
+  -- os nomes — 77 lookups pela chave única, em vez de carregar nomes em 42 mil linhas.
+  -- `collate "default"`: a chave é comparada em "C"; os pedaços voltam à colação das
+  -- colunas, senão o `=` contra ads/ad_metrics não usa índice (medido: bitmap scan
+  -- de 21 mil linhas por grupo).
+  grp_dec as (
+    select
+      g.*,
+      (split_part(g.rep_enc, e'\x1f', 2) collate "default") as rep_ad_id,
+      (split_part(g.rep_enc, e'\x1f', 3))::uuid as rep_user_id,
+      nullif(split_part(g.rep_enc, e'\x1f', 5), '')::date as rep_date,
+      nullif(split_part(g.rep_enc, e'\x1f', 6), '')::uuid as rep_pack_id
+    from grp g
+  ),
+  grp_rep as (
+    select
+      g.*,
+      -- (v155) representante sem dia (só inventário): nomes da linha do inventário.
+      case when g.rep_date is null then ri.ad_name when ra.ad_id is not null then ra.ad_name else am.ad_name end as rep_ad_name,
+      case when g.rep_date is null then ri.account_id when ra.ad_id is not null then ra.account_id else am.account_id end as rep_account_id,
+      case when g.rep_date is null then ri.campaign_id when ra.ad_id is not null then ra.campaign_id else am.campaign_id end as rep_campaign_id,
+      case when g.rep_date is null then ri.campaign_name when ra.ad_id is not null then ra.campaign_name else am.campaign_name end as rep_campaign_name,
+      case when g.rep_date is null then ri.adset_id when ra.ad_id is not null then ra.adset_id else am.adset_id end as rep_adset_id,
+      case when g.rep_date is null then ri.adset_name when ra.ad_id is not null then ra.adset_name else am.adset_name end as rep_adset_name,
+      -- (v161) a chave por NOME das buscas de mídia/transcrição/tags (antes, dentro
+      -- de cada lateral).
+      coalesce(nullif(case when g.rep_date is null then ri.ad_name when ra.ad_id is not null then ra.ad_name else am.ad_name end, ''), g.rep_ad_id) as name_key,
+      -- (v161) o que o enriquecimento lia de `ads` numa SEGUNDA busca pelo mesmo anúncio
+      ra.effective_status as ra_effective_status,
+      ra.thumbnail_url as ra_thumbnail_url,
+      -- (v162) só o 1º item: é tudo que a miniatura de fallback usa.
+      ra.adcreatives_videos_thumbs ->> 0 as ra_first_video_thumb,
+      ra.thumb_storage_path as ra_thumb_storage_path,
+      -- (v161) pares id -> nome já lidos, para o dicionário `names` (ver names_payload)
+      ra.campaign_id as ra_campaign_id,
+      ra.campaign_name as ra_campaign_name,
+      ra.adset_id as ra_adset_id,
+      ra.adset_name as ra_adset_name
+    from grp_dec g
+    -- (v161) Os nomes do representante vêm da linha de `ads`, e não mais da linha do
+    -- DIA em `ad_metrics`. Em produção esta leitura era o maior custo da consulta:
+    -- 26 mil buscas aleatórias numa tabela larga, 12.665 páginas (≈99 MB) do disco por
+    -- requisição numa instância com 256 MB de memória — 12,4 s de 29 s. As duas fontes
+    -- são IGUAIS hoje: medido em 16/09 sobre todo o banco, nenhum dos 58.499 anúncios
+    -- teve mais de um nome de campanha/conjunto/anúncio, e o mais recente bate com
+    -- `ads` em todos. Num renome futuro, a linha passa a mostrar o nome ATUAL — o mesmo
+    -- do dicionário `names`, que já vinha de `ads`.
+    -- `ad_metrics` fica só para o anúncio sem linha em `ads` (nenhum hoje); o filtro sem
+    -- coluna da tabela vira One-Time Filter e a busca nem acontece.
+    left join public.ads ra
+      on ra.user_id = g.rep_user_id
+     and ra.ad_id = g.rep_ad_id
+    left join lateral (
+      select m.ad_name, m.account_id, m.campaign_id, m.campaign_name, m.adset_id, m.adset_name
+      from public.ad_metrics m
+      where g.rep_date is not null
+        and ra.ad_id is null
+        and m.user_id = g.rep_user_id and m.pack_id = g.rep_pack_id
+        and m.ad_id = g.rep_ad_id and m.date = g.rep_date
+      -- `limit 1` não muda o resultado (a PK garante no máximo uma linha): impede o
+      -- planner de achatar a subconsulta numa junção comum. Achatada, a condição
+      -- `ra.ad_id is null` virava filtro DEPOIS da busca, e as 26 mil buscas
+      -- continuavam (medido em produção, 16/09: 5,2 s e 10 mil páginas do disco).
+      -- Com o limit, ela vira One-Time Filter e a busca não acontece.
+      limit 1
+    ) am on true
+    left join lateral (
+      -- O anúncio pode estar no inventário de mais de um pack da seleção: vale o que
+      -- esteve ativo por último (a mesma regra da linha-zero mais recente de antes).
+      select i.ad_name, i.account_id, i.campaign_id, i.campaign_name, i.adset_id, i.adset_name
+      from public.ad_pack_inventory i
+      where g.rep_date is null
+        and i.user_id = g.rep_user_id
+        and i.pack_id = any(coalesce(p_pack_ids, v_pack_universe))
+        and i.ad_id = g.rep_ad_id
+      order by i.last_active_date desc, i.pack_id
+      limit 1
+    ) ri on true
+  ),
+  -- (v161) A ORDEM, calculada sobre `grp` — as somas, sem nomes, miniaturas nem
+  -- histogramas. A v155 ordenava as linhas LARGAS (1,7 KB cada) e depois as copiava
+  -- de novo para numerar e paginar: medido em produção (16/09, 51 mil linhas), duas
+  -- ordenações de 75–80 MB escritas em disco a cada requisição. Aqui a posição de
+  -- cada grupo vira um dicionário {group_key: posição}; as linhas largas não são
+  -- ordenadas por ninguém — a saída leva a posição numa coluna (`row_order`) e o
+  -- leitor as põe na ordem.
+  -- Mesmas expressões e mesmo desempate (group_key) do `ordered` da v155, sobre os
+  -- mesmos valores (as métricas de `rows_metrics` são essas fórmulas sobre `grp`).
+  ranked as (
+    select
+      g.group_key,
+      row_number() over (
+        order by
+          case when v_order_by = 'cpr' then d.cpr end asc nulls last,
+          case when v_order_by = 'hook' then d.hook end desc nulls last,
+          case when v_order_by = 'hold_rate' then d.hold_rate end desc nulls last,
+          case when v_order_by = 'spend' then g.spend end desc nulls last,
+          case when v_order_by = 'ctr' then d.ctr end desc nulls last,
+          case when v_order_by = 'connect_rate' then d.connect_rate end desc nulls last,
+          case when v_order_by = 'page_conv' then d.page_conv end desc nulls last,
+          case when v_order_by = 'cpm' then d.cpm end desc nulls last,
+          case when v_order_by = 'website_ctr' then d.website_ctr end desc nulls last,
+          case when v_order_by = 'results' then g.results end desc nulls last,
+          case
+            when v_order_by not in ('cpr', 'hook', 'hold_rate', 'spend', 'ctr', 'connect_rate', 'page_conv', 'cpm', 'website_ctr', 'results')
+            then g.spend
+          end desc nulls last,
+          g.group_key
+      ) as ord
+    from grp g
+    cross join lateral (
+      select
+        case when g.results > 0 then g.spend / g.results else 0 end as cpr,
+        case when g.plays > 0 then g.hook_wsum / g.plays else 0 end as hook,
+        case when g.plays > 0 then g.hold_rate_wsum / g.plays else 0 end as hold_rate,
+        case when g.impressions > 0 then g.clicks::numeric / g.impressions else 0 end as ctr,
+        case when g.inline_link_clicks > 0 then g.lpv::numeric / g.inline_link_clicks else 0 end as connect_rate,
+        case when g.lpv > 0 then g.results / g.lpv else 0 end as page_conv,
+        case when g.impressions > 0 then (g.spend * 1000.0) / g.impressions else 0 end as cpm,
+        case when g.impressions > 0 then g.inline_link_clicks::numeric / g.impressions else 0 end as website_ctr
+    ) d
+  ),
+  rank_dict as (
+    select coalesce(jsonb_object_agg(r.group_key, r.ord), '{}'::jsonb) as m
+    from ranked r
+  ),
+  -- (v161) UMA passada pelos representantes para tudo que é por nome: os nomes a
+  -- buscar (mídia/transcrição/tags) e os pares id -> nome que as linhas já trouxeram
+  -- de `ads` (dicionário `names`). Cada leitura extra de `grp_rep` relia do disco a
+  -- cópia dela (40 MB com 26 mil linhas).
+  -- Pares por `jsonb_object_agg`: com id repetido fica um dos nomes — e um id tem um
+  -- nome só (conferido em 16/09 sobre todo o banco: nenhuma das 2.719 campanhas e dos
+  -- 8.086 conjuntos tem dois nomes entre os anúncios).
+  rep_scan as materialized (
+    select
+      array_agg(distinct g.name_key) filter (
+        where v_group_by in ('ad_name', 'ad_id') and g.name_key is not null
+      ) as name_keys,
+      coalesce(jsonb_object_agg(g.ra_campaign_id, g.ra_campaign_name) filter (
+        where g.ra_campaign_id is not null and nullif(g.ra_campaign_name, '') is not null
+      ), '{}'::jsonb) as campaign_names,
+      coalesce(jsonb_object_agg(g.ra_adset_id, g.ra_adset_name) filter (
+        where g.ra_adset_id is not null and nullif(g.ra_adset_name, '') is not null
+      ), '{}'::jsonb) as adset_names
+    from grp_rep g
+  ),
+  -- (v161) Mídia, transcrição e tags dependem só do NOME. Nas laterais da v155 cada
+  -- linha relia todos os anúncios irmãos: no nível por anúncio isso é N² (medido em
+  -- 16/09: 26 mil linhas x 353 irmãos = 9 milhões de leituras, ~9 s). Aqui cada nome
+  -- é lido uma vez e juntado por igualdade.
+  name_keys as materialized (
+    select unnest(rs.name_keys) as name_key
+    from rep_scan rs
+  ),
+  mt_by_name as materialized (
+    -- (170) só o grão do NOME lê isto; no grão do anúncio a linha usa o formato da
+    -- própria variação, e nos de conjunto/campanha o campo nem vai na resposta.
+    -- Sob force_custom_plan o predicado é constante: a CTE some do plano.
+    select a.ad_name as name_key,
+           case max(case a.media_type when 'video' then 2 when 'image' then 1 end)
+             when 2 then 'video' when 1 then 'image' end as media_type
+    from name_keys n
+    join public.ads a
+      on a.user_id = any(v_owners)
+     and a.ad_name = n.name_key
+    where v_group_by = 'ad_name'
+    group by a.ad_name
+  ),
+  tr_by_name as materialized (
+    -- 142: estado da mídia (transcrito / sem áudio); ver a v155 para o porquê.
+    select t.ad_name as name_key,
+           bool_or(t.status = 'completed') as has_transcription,
+           bool_or(t.status = 'failed' and coalesce(t.metadata ->> 'no_voice_detected', '') = 'true') as no_audio
+    from name_keys n
+    join public.ad_transcriptions t
+      on t.user_id = any(v_owners)
+     and t.ad_name = n.name_key
+    group by t.ad_name
+  ),
+  tg_by_name as materialized (
+    -- v139: tags do SILO DO PACK.
+    select atg.ad_name as name_key,
+           jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'color', t.color) order by t.name, t.id) as tags
+    from name_keys n
+    join public.ad_tags atg
+      on atg.user_id = any(v_owners)
+     and atg.ad_name = n.name_key
+    join public.tags t on t.id = atg.tag_id and t.user_id = atg.user_id
+    group by atg.ad_name
+  ),
+  -- (v161) DICIONÁRIOS em vez de junções. Juntar uma CTE com outra deixa o plano
+  -- à mercê da estimativa (1 linha para tudo que deriva da seleção): no laboratório,
+  -- em 16/09, a mera troca de estimativa fez `leads_by_group` ser relido INTEIRO para
+  -- cada linha (14.886 x 4.522 = 67 milhões de linhas, ~15 s). A v155 só escapava
+  -- porque o plano sorteado era outro. Um objeto {chave: valor} montado uma vez e lido
+  -- por subconsulta escalar não depende de estimativa nenhuma (o mesmo `ck` da 157).
+  name_dict as (
+    select coalesce(jsonb_object_agg(s.name_key, s.o), '{}'::jsonb) as m
+    from (
+      select p.name_key, jsonb_object_agg(p.kind, p.v) as o
+      from (
+        select name_key, 'mt'::text as kind, to_jsonb(media_type) as v from mt_by_name
+        union all
+        select name_key, 'ht', to_jsonb(has_transcription) from tr_by_name
+        union all
+        select name_key, 'na', to_jsonb(no_audio) from tr_by_name
+        union all
+        select name_key, 'tg', tags from tg_by_name
+      ) p
+      group by p.name_key
+    ) s
+  ),
+  leads_dict as (
+    select coalesce(jsonb_object_agg(l.group_key, l.leadscore_histogram), '{}'::jsonb) as m
+    from leads_by_group l
+  ),
+  leads_period_dict as (
+    select coalesce(jsonb_object_agg(l.group_key, l.leadscore_by_period), '{}'::jsonb) as m
+    from leads_by_period l
+  ),
+  custom_dict as (
+    select coalesce(jsonb_object_agg(c.group_key, c.custom_histograms), '{}'::jsonb) as m
+    from custom_by_group c
+  ),
+  rows_enriched as (
+    select
+      g.group_key,
+      g.rep_account_id as account_id,
+      g.account_ids,
+      g.campaign_ids,
+      g.adset_ids,
+      coalesce((
+        select array_agg(v_pack_universe[i] order by i)
+        from generate_series(1, v_n_packs) i
+        where get_bit(g.pack_mask, i - 1) = 1
+      ), array[]::uuid[]) as pack_ids,
+      g.rep_campaign_id as campaign_id,
+      g.rep_campaign_name as campaign_name,
+      g.rep_adset_id as adset_id,
+      g.rep_adset_name as adset_name,
+      g.rep_ad_id,
+      g.rep_ad_name,
+      nd.ord,
+      case
+        when v_group_by = 'campaign_id' then coalesce(nullif(g.rep_campaign_name, ''), g.group_key)
+        when v_group_by = 'adset_id' then coalesce(nullif(g.rep_adset_name, ''), g.group_key)
+        else coalesce(nullif(g.rep_ad_name, ''), g.rep_ad_id)
+      end as label_name,
+      case
+        when v_group_by = 'campaign_id' then null
+        when coalesce(g.has_active, false) then 'ACTIVE'
+        else coalesce(g.fallback_status, g.ra_effective_status)
+      end as effective_status,
+      case
+        when v_group_by = 'campaign_id' then null
+        else coalesce(g.active_count, 0)
+      end as active_count,
+      -- Contadores de motivo SO nas abas que agregam anuncios. Em conjunto e
+      -- campanha a linha E a propria entidade, e o status dela vem de
+      -- `parent_entities` (o estado do Meta) - mandar contadores la faria a tela
+      -- classificar um CONJUNTO pausado como "pausado pelo conjunto", que e a
+      -- resposta certa para o anuncio e errada para o conjunto. A ausencia e o
+      -- sinal: sem contadores, a tela le `effective_status` direto.
+      case when v_group_by in ('ad_name', 'ad_id') then coalesce(g.paused_self_count, 0) end as paused_self_count,
+      case when v_group_by in ('ad_name', 'ad_id') then coalesce(g.adset_paused_count, 0) end as adset_paused_count,
+      case when v_group_by in ('ad_name', 'ad_id') then coalesce(g.campaign_paused_count, 0) end as campaign_paused_count,
+      g.impressions, g.clicks, g.inline_link_clicks, g.spend, g.lpv, g.plays, g.thruplays,
+      g.hook_wsum, g.hold_rate_wsum, g.video_watched_p50_wsum, g.video_watched_p75_wsum,
+      g.scroll_stop_wsum, g.reach, g.frequency_wsum,
+      case when v_group_by = 'campaign_id' then g.adset_count else g.ad_id_count end as ad_count,
+      -- Chave do histograma normalizada (80.0 → "80"); a v116 mandava o array cru.
+      coalesce(nd.lh, '{}'::jsonb) as leadscore_histogram,
+      -- (184) {} e não null para a linha sem lead: null o navegador lê como "não veio".
+      case when v_split then coalesce(nd.lp, '{}'::jsonb) end as leadscore_by_period,
+      -- 140: {"<mapping_id>": {"<valor>": quantidade}}; {} quando nao pedido ou sem dado.
+      coalesce(nd.ch, '{}'::jsonb) as custom_histograms,
+      g.results,
+      g.meta_created_min,
+      coalesce(nullif(g.ra_thumbnail_url, ''), nullif(g.ra_first_video_thumb, '')) as thumbnail,
+      coalesce(nullif(g.ra_thumb_storage_path, ''), g.any_thumb_storage_path) as thumb_storage_path,
+      coalesce(nd.o -> 'tg', '[]'::jsonb) as tags,
+      -- v132: o que a rota hidratava com 15 requisições e 13,7 mil linhas por carga
+      -- (medido) agora vem daqui. Só nos níveis de criativo/anúncio, como a hidratação
+      -- fazia (num nível de conjunto/campanha o "ad_name" é o nome do pai).
+      -- No grão do NOME, o formato é a maior precedência entre as cópias (vídeo >
+      -- imagem; 'unknown' e NULL ignorados) — a semântica de
+      -- _hydrate_media_type_for_rankings_rows. No grão do ANÚNCIO é o formato DA
+      -- VARIAÇÃO (170): a linha é um anúncio só, e rotulá-la pelo nome fazia a variação
+      -- estática de um nome misto sair como "vídeo" — a tela então mostrava "hook 0%"
+      -- em vez do ícone de "não se aplica".
+      case
+        when v_group_by = 'ad_id' then g.variacao_media_type
+        when v_group_by = 'ad_name' then nd.o ->> 'mt'
+        else null
+      end as media_type,
+      case
+        when v_group_by in ('ad_name', 'ad_id') then coalesce((nd.o ->> 'ht')::boolean, false)
+        else false
+      end as has_transcription,
+      -- Transcrito GANHA de sem-audio: num pack compartilhado os dois silos podem ter
+      -- registros diferentes para o mesmo ad_name, e o texto que existe de fato vale
+      -- mais do que a falha registrada no silo vizinho.
+      case
+        when v_group_by in ('ad_name', 'ad_id')
+          then coalesce((nd.o ->> 'na')::boolean, false) and not coalesce((nd.o ->> 'ht')::boolean, false)
+        else false
+      end as transcription_no_audio
+    from grp_rep g
+    -- (v161) uma leitura por linha em cada dicionário; as subconsultas escalares
+    -- não dependem da linha e rodam uma vez só.
+    cross join lateral (
+      select
+        (select d.m from name_dict d) -> g.name_key as o,
+        (select d.m from leads_dict d) -> g.group_key as lh,
+        (select d.m from leads_period_dict d) -> g.group_key as lp,
+        (select d.m from custom_dict d) -> g.group_key as ch,
+        ((select d.m from rank_dict d) ->> g.group_key)::integer as ord
+    ) nd
+  ),
+  rows_metrics as (
+    select
+      re.*,
+      case when re.plays > 0 then re.hook_wsum / re.plays else 0 end as hook,
+      case when re.plays > 0 then re.hold_rate_wsum / re.plays else 0 end as hold_rate,
+      round(case when re.plays > 0 then re.video_watched_p50_wsum / re.plays else 0 end)::int as video_watched_p50,
+      round(case when re.plays > 0 then re.video_watched_p75_wsum / re.plays else 0 end)::int as video_watched_p75,
+      case when re.plays > 0 then re.scroll_stop_wsum / re.plays else 0 end as scroll_stop,
+      case when re.impressions > 0 then re.clicks::numeric / re.impressions else 0 end as ctr,
+      case when re.inline_link_clicks > 0 then re.lpv::numeric / re.inline_link_clicks else 0 end as connect_rate,
+      case when re.impressions > 0 then (re.spend * 1000.0) / re.impressions else 0 end as cpm,
+      case when re.impressions > 0 then re.inline_link_clicks::numeric / re.impressions else 0 end as website_ctr,
+      case when re.impressions > 0 then re.frequency_wsum / re.impressions else 0 end as frequency,
+      case when re.results > 0 then re.spend / re.results else 0 end as cpr,
+      case when re.lpv > 0 then re.results / re.lpv else 0 end as page_conv,
+      case when v_selected_key <> '' then jsonb_build_object(v_selected_key, re.results) else '{}'::jsonb end as conversions
+    from rows_enriched re
+  ),
+  totals as (
+    select
+      coalesce(sum(rm.spend), 0)::numeric as total_spend,
+      coalesce(sum(rm.impressions), 0)::bigint as total_impressions,
+      coalesce(sum(rm.clicks), 0)::bigint as total_clicks,
+      coalesce(sum(rm.inline_link_clicks), 0)::bigint as total_inline,
+      coalesce(sum(rm.lpv), 0)::bigint as total_lpv,
+      coalesce(sum(rm.plays), 0)::bigint as total_plays,
+      coalesce(sum(rm.hook_wsum), 0)::numeric as total_hook_wsum,
+      coalesce(sum(rm.hold_rate_wsum), 0)::numeric as total_hold_rate_wsum,
+      coalesce(sum(rm.video_watched_p50_wsum), 0)::numeric as total_video_watched_p50_wsum,
+      coalesce(sum(rm.video_watched_p75_wsum), 0)::numeric as total_video_watched_p75_wsum,
+      coalesce(sum(rm.scroll_stop_wsum), 0)::numeric as total_scroll_stop_wsum,
+      coalesce(sum(rm.results), 0)::numeric as total_results
+    -- (v161) de `grp`, e não de `rows_metrics`: mesmas somas (uma linha por grupo nos
+    -- dois), sem obrigar a guardar as linhas LARGAS para ler três vezes.
+    from grp rm
+  ),
+  -- Tipos disponíveis + per_action_type de TODAS as chaves: só quando pedido (o
+  -- predicado é constante sob force_custom_plan → o planner poda o ramo inteiro).
+  -- Relê a seleção estreita (keys, já materializada) + filtros de nome em ad_metrics +
+  -- os arrays do rollup; sem JSON.
+  -- Soma por key_id ANTES de juntar com o dicionário: são ≤ 81 linhas depois do GROUP
+  -- BY. Juntar antes custou 10,6 s no cenário de 30 packs (826 mil pares desempacotados
+  -- materializados e varridos uma vez por chave do dicionário).
+  conv_all as (
+    select ck.key as conv_key, c.total_results
+    from (
+    select pr.key_id, sum(pr.value)::numeric as total_results
+    from keys k
+    join public.ad_performance_daily d on d.user_id = k.user_id and d.pack_id = k.pack_id and d.ad_id = k.ad_id and d.date = k.date
+    cross join lateral unnest(d.conv_key_ids, d.conv_values) as pr(key_id, value)
+    where v_include_conv_types
+      and coalesce(case
+        when v_group_by = 'ad_id' then d.ad_id
+        when v_group_by = 'ad_name' then coalesce(nullif(d.ad_name, ''), d.ad_id)
+        when v_group_by = 'adset_id' then d.adset_id
+        when v_group_by = 'campaign_id' then d.campaign_id
+        else d.ad_id end, '') <> ''
+      and (p_account_ids is null or d.account_id = any(p_account_ids))
+      and (p_ad_name_contains is null or p_ad_name_contains = ''
+           or coalesce(d.ad_name, '') ilike '%' || p_ad_name_contains || '%')
+      and (
+        (coalesce(p_campaign_name_contains, '') = '' and coalesce(p_adset_name_contains, '') = '')
+        or exists (
+          select 1 from public.ad_metrics am where am.user_id = k.user_id and am.pack_id = k.pack_id and am.ad_id = k.ad_id and am.date = k.date
+            and (coalesce(p_campaign_name_contains, '') = ''
+                 or coalesce(am.campaign_name, '') ilike '%' || p_campaign_name_contains || '%')
+            and (coalesce(p_adset_name_contains, '') = ''
+                 or coalesce(am.adset_name, '') ilike '%' || p_adset_name_contains || '%')
+        )
+      )
+    group by pr.key_id
+    ) c
+    join public.conversion_keys ck on ck.id = c.key_id
+  ),
+  available_types as (
+    select coalesce(jsonb_agg(c.conv_key order by c.conv_key), '[]'::jsonb) as conv_types
+    from conv_all c
+  ),
+  per_action_all as (
+    select coalesce(
+      jsonb_object_agg(
+        c.conv_key,
+        jsonb_build_object(
+          'results', c.total_results,
+          'cpr', case when c.total_results > 0 then t.total_spend / c.total_results else 0 end,
+          'page_conv', case when t.total_lpv > 0 then c.total_results / t.total_lpv else 0 end
+        )
+        order by c.conv_key
+      ),
+      '{}'::jsonb
+    ) as per_action_type
+    from conv_all c
+    cross join totals t
+  ),
+  per_action_selected as (
+    select
+      case
+        when v_selected_key <> '' then jsonb_build_object(
+          v_selected_key,
+          jsonb_build_object(
+            'results', t.total_results,
+            'cpr', case when t.total_results > 0 then t.total_spend / t.total_results else 0 end,
+            'page_conv', case when t.total_lpv > 0 then t.total_results / t.total_lpv else 0 end
+          )
+        )
+        else '{}'::jsonb
+      end as per_action_type
+    from totals t
+  ),
+  averages_payload as (
+    select jsonb_build_object(
+      'hook', case when t.total_plays > 0 then t.total_hook_wsum / t.total_plays else 0 end,
+      'hold_rate', case when t.total_plays > 0 then t.total_hold_rate_wsum / t.total_plays else 0 end,
+      'video_watched_p50', case when t.total_plays > 0 then t.total_video_watched_p50_wsum / t.total_plays else 0 end,
+      'video_watched_p75', case when t.total_plays > 0 then t.total_video_watched_p75_wsum / t.total_plays else 0 end,
+      'scroll_stop', case when t.total_plays > 0 then t.total_scroll_stop_wsum / t.total_plays else 0 end,
+      'ctr', case when t.total_impressions > 0 then t.total_clicks::numeric / t.total_impressions else 0 end,
+      'website_ctr', case when t.total_impressions > 0 then t.total_inline::numeric / t.total_impressions else 0 end,
+      'connect_rate', case when t.total_inline > 0 then t.total_lpv::numeric / t.total_inline else 0 end,
+      'cpm', case when t.total_impressions > 0 then (t.total_spend * 1000.0) / t.total_impressions else 0 end,
+      'cpc', case when t.total_clicks > 0 then t.total_spend / t.total_clicks else 0 end,
+      'cplc', case when t.total_inline > 0 then t.total_spend / t.total_inline else 0 end,
+      'per_action_type', case when v_include_conv_types then paa.per_action_type else pas.per_action_type end
+    ) as averages
+    from totals t
+    cross join per_action_all paa
+    cross join per_action_selected pas
+  ),
+  header_payload as (
+    select jsonb_build_object(
+      'sums', jsonb_build_object(
+        'spend', t.total_spend,
+        'results', t.total_results,
+        'mqls', to_jsonb(null::numeric)
+      ),
+      'weighted_averages', jsonb_build_object(
+        'hook', case when t.total_plays > 0 then t.total_hook_wsum / t.total_plays else 0 end,
+        'scroll_stop', case when t.total_plays > 0 then t.total_scroll_stop_wsum / t.total_plays else 0 end,
+        'ctr', case when t.total_impressions > 0 then t.total_clicks::numeric / t.total_impressions else 0 end,
+        'website_ctr', case when t.total_impressions > 0 then t.total_inline::numeric / t.total_impressions else 0 end,
+        'connect_rate', case when t.total_inline > 0 then t.total_lpv::numeric / t.total_inline else 0 end,
+        'cpm', case when t.total_impressions > 0 then (t.total_spend * 1000.0) / t.total_impressions else 0 end,
+        'page_conv', case when t.total_lpv > 0 then t.total_results / t.total_lpv else 0 end
+      )
+    ) as header_aggregates
+    from totals t
+  ),
+  -- (v161) As linhas que SAEM, em versão ESTREITA: posição, ids do pai e as listas de
+  -- ids (para o dicionário de nomes). Página e filtro por campanha como na v155:
+  -- paginação sobre a ordem completa; o filtro por campanha (antes um "fold" que relia
+  -- o JSON pronto) depois dela, sem mexer em médias e tipos de conversão.
+  page_reps as materialized (
+    select g.group_key, x.ord, g.rep_adset_id, g.rep_campaign_id, g.campaign_ids, g.adset_ids
+    from grp_rep g
+    cross join lateral (
+      select ((select d.m from rank_dict d) ->> g.group_key)::integer as ord
+    ) x
+    where x.ord between v_offset + 1 and v_offset + v_limit
+      and (v_campaign is null or coalesce(g.rep_campaign_id, '') = v_campaign)
+  ),
+  -- (v161) O que o invólucro core_v2 fazia nas abas de conjunto e campanha, relendo o
+  -- JSON e consultando `ads` linha a linha: status efetivo, orçamento e moeda. Aqui por
+  -- conjunto — os anúncios pausados do ATOR (p_user_id, como no core_v2) lidos uma vez.
+  paused_ads as materialized (
+    select a.adset_id, a.campaign_id, upper(coalesce(a.effective_status, '')) as st
+    from public.ads a
+    where v_group_by in ('adset_id', 'campaign_id')
+      and a.user_id = p_user_id
+      and upper(coalesce(a.effective_status, '')) in ('ADSET_PAUSED', 'CAMPAIGN_PAUSED')
+  ),
+  adset_flags as (
+    select pa.adset_id,
+           bool_or(pa.st = 'ADSET_PAUSED') as adset_paused,
+           bool_or(pa.st = 'CAMPAIGN_PAUSED') as campaign_paused
+    from paused_ads pa
+    where pa.adset_id is not null
+    group by pa.adset_id
+  ),
+  campaign_flags as (
+    select pa.campaign_id,
+           bool_or(pa.st = 'CAMPAIGN_PAUSED') as campaign_paused
+    from paused_ads pa
+    where pa.campaign_id is not null
+    group by pa.campaign_id
+  ),
+  parent_keys as (
+    -- `btrim` sem lista = só espaços, como o `trim()` do core_v2.
+    select pr.group_key,
+           nullif(btrim(coalesce(pr.rep_adset_id, '')), '') as k_adset,
+           nullif(btrim(coalesce(pr.rep_campaign_id, '')), '') as k_campaign
+    from page_reps pr
+    where v_group_by in ('adset_id', 'campaign_id')
+  ),
+  parent_row as (
+    select
+      pk.group_key,
+      case
+        when v_group_by = 'adset_id' and pk.k_adset is not null then
+          coalesce(
+            nullif(pb_self.effective_status, ''),
+            case
+              when coalesce(af.adset_paused, false) then 'ADSET_PAUSED'
+              when coalesce(af.campaign_paused, false) then 'CAMPAIGN_PAUSED'
+              else 'ACTIVE'
+            end)
+        when v_group_by = 'campaign_id' and pk.k_campaign is not null then
+          coalesce(
+            nullif(pb_self.effective_status, ''),
+            case when coalesce(cf.campaign_paused, false) then 'CAMPAIGN_PAUSED' else 'ACTIVE' end)
+        else 'ACTIVE'
+      end as effective_status,
+      pb_self.daily_budget as budget_daily,
+      pb_self.lifetime_budget as budget_lifetime,
+      pb_mode.budget_mode,
+      acct.currency as budget_currency,
+      case when v_group_by = 'adset_id' then pb_self.ads_count end as self_ads_count
+    from parent_keys pk
+    -- PK (user_id, entity_id): o `limit 1` do core_v2 era no máximo uma linha mesmo.
+    left join public.parent_entities pb_self
+      on pb_self.user_id = p_user_id
+     and pb_self.entity_id = case when v_group_by = 'adset_id' then pk.k_adset else pk.k_campaign end
+    left join public.parent_entities pb_mode
+      on pb_mode.user_id = p_user_id
+     and pb_mode.entity_id = pk.k_campaign
+    left join adset_flags af on af.adset_id = pk.k_adset
+    left join campaign_flags cf on cf.campaign_id = pk.k_campaign
+    left join lateral (
+      select aa.currency
+      from public.ad_accounts aa
+      where aa.user_id = p_user_id
+        and replace(aa.id, 'act_', '') = replace(pb_self.account_id, 'act_', '')
+        and nullif(aa.currency, '') is not null
+      limit 1
+    ) acct on true
+  ),
+  -- Dicionário em vez de junção (vazio nas abas de anúncio): juntar com as linhas
+  -- obrigava a ordenar as linhas LARGAS pela chave (40 MB em disco com 26 mil).
+  parent_dict as (
+    select coalesce(jsonb_object_agg(p.group_key, jsonb_build_object(
+             'st', p.effective_status,
+             'bd', p.budget_daily,
+             'bl', p.budget_lifetime,
+             'bm', p.budget_mode,
+             'bc', p.budget_currency,
+             'ac', p.self_ads_count)), '{}'::jsonb) as m
+    from parent_row p
+  ),
+  -- (v161) A linha final, com o que a ROTA fazia em Python depois da consulta:
+  --   * miniatura do Storage: `_hydrate_storage_thumbnails_for_rankings_rows`
+  --     (linha sem ad_id fica como está; miniatura que já é do Storage fica; com
+  --     caminho, vira prefixo + caminho codificado como o `_quote_path`);
+  --   * `status_resolved`: `bool(str(status).strip())`, falso para nulo.
+  -- `rows_metrics` tem este consumidor só: as linhas largas passam direto para a
+  -- montagem das colunas, sem cópia no meio.
+  out_rows as (
+    select
+      pf.ord,
+      pf.group_key,
+      pf.account_id,
+      pf.account_ids,
+      pf.campaign_ids,
+      pf.adset_ids,
+      pf.pack_ids,
+      pf.tags,
+      pf.meta_created_min,
+      pf.campaign_id,
+      pf.campaign_name,
+      pf.adset_id,
+      pf.adset_name,
+      pf.rep_ad_id,
+      pf.label_name,
+      x.final_status,
+      coalesce(btrim(x.final_status, v_ws) <> '', false) as status_resolved,
+      pf.active_count,
+      pf.paused_self_count,
+      pf.adset_paused_count,
+      pf.campaign_paused_count,
+      case
+        when v_group_by in ('adset_id', 'campaign_id') then coalesce((pp.pd ->> 'ac')::integer, pf.ad_count)
+        else pf.ad_count
+      end as ad_count,
+      case
+        when btrim(coalesce(pf.rep_ad_id, ''), v_ws) = '' then x.thumb_sql
+        when strpos(coalesce(x.thumb_sql, ''), '/storage/v1/object/public/') > 0 then x.thumb_sql
+        when p_thumb_public_prefix is not null
+         and btrim(coalesce(pf.thumb_storage_path, ''), v_ws) <> ''
+          then p_thumb_public_prefix || public.url_quote_path(btrim(pf.thumb_storage_path, v_ws))
+        else x.thumb_sql
+      end as thumbnail,
+      pf.thumb_storage_path,
+      pf.media_type,
+      pf.has_transcription,
+      pf.transcription_no_audio,
+      pf.impressions,
+      pf.clicks,
+      pf.inline_link_clicks,
+      pf.spend,
+      pf.lpv,
+      pf.plays,
+      pf.thruplays,
+      pf.hook,
+      pf.hold_rate,
+      pf.video_watched_p50,
+      pf.video_watched_p75,
+      pf.scroll_stop,
+      pf.ctr,
+      pf.connect_rate,
+      pf.cpm,
+      pf.website_ctr,
+      pf.reach,
+      pf.frequency,
+      pf.leadscore_histogram,
+      pf.leadscore_by_period,
+      pf.custom_histograms,
+      pf.conversions,
+      (pp.pd ->> 'bd')::bigint as budget_daily,
+      (pp.pd ->> 'bl')::bigint as budget_lifetime,
+      pp.pd ->> 'bm' as budget_mode,
+      pp.pd ->> 'bc' as budget_currency
+    from rows_metrics pf
+    cross join lateral (
+      select (select d.m from parent_dict d) -> pf.group_key as pd
+    ) pp
+    cross join lateral (
+      select
+        case
+          when v_group_by in ('adset_id', 'campaign_id') then pp.pd ->> 'st'
+          else pf.effective_status
+        end as final_status,
+        case
+          when v_group_by in ('ad_name', 'ad_id') and pf.thumb_storage_path is not null then null
+          else pf.thumbnail
+        end as thumb_sql
+    ) x
+    where pf.ord between v_offset + 1 and v_offset + v_limit
+      and (v_campaign is null or coalesce(pf.campaign_id, '') = v_campaign)
+  ),
+  -- (v161) A SAÍDA EM COLUNAS: uma lista por campo. Medido com 10 mil linhas reais: 45%
+  -- menos na rede do que um objeto por linha, porque valores parecidos ficam juntos.
+  -- `json_build_object` aceita no máximo 100 argumentos (50 campos), daí os blocos; o
+  -- leitor funde todos.
+  -- SEM `order by` nas agregações, de propósito: ordenar aqui ordenaria as linhas
+  -- largas (o que a ordem estreita acima existe para evitar). Um único nó de agregação
+  -- alimenta todas as listas com as mesmas linhas na mesma sequência, então as
+  -- colunas ficam alinhadas entre si; `row_order` diz a posição final de cada linha, e
+  -- o leitor reordena (`app/services/manager_columns.py`, `lib/api/managerColumns.ts`).
+  -- (v162) A SAÍDA EM COLUNAS, uma agregação por campo e NENHUMA montagem por cima:
+  -- a v161 embrulhava as listas em blocos, lista e objeto, e cada camada era uma
+  -- cópia viva até o fim da consulta (pico medido: ~11x o tamanho da resposta).
+  -- Razões em float8: o mesmo número no navegador, com metade dos dígitos.
+  -- SEM `order by` (ver `row_order`): um único nó de agregação mantém as listas
+  -- alinhadas entre si.
+  cols as (
+    select
+      count(*)::integer as n,
+      json_agg(o.ord) as row_order,
+      json_agg(o.group_key) as c_group_key,
+      json_agg(null::text) as c_unique_id,
+      json_agg(o.account_id) as c_account_id,
+      json_agg(o.account_ids) as c_account_ids,
+      json_agg(o.campaign_ids) as c_campaign_ids,
+      json_agg(o.adset_ids) as c_adset_ids,
+      json_agg(o.pack_ids) as c_pack_ids,
+      json_agg(o.tags) as c_tags,
+      json_agg(o.meta_created_min) as c_meta_created_time,
+      json_agg(o.campaign_id) as c_campaign_id,
+      json_agg(o.campaign_name) as c_campaign_name,
+      json_agg(o.adset_id) as c_adset_id,
+      json_agg(o.adset_name) as c_adset_name,
+      json_agg(o.rep_ad_id) as c_ad_id,
+      json_agg(o.label_name) as c_ad_name,
+      json_agg(o.final_status) as c_effective_status,
+      json_agg(o.status_resolved) as c_status_resolved,
+      json_agg(o.active_count) as c_active_count,
+      json_agg(o.paused_self_count) as c_paused_self_count,
+      json_agg(o.adset_paused_count) as c_adset_paused_count,
+      json_agg(o.campaign_paused_count) as c_campaign_paused_count,
+      json_agg(o.ad_count) as c_ad_count,
+      json_agg(o.thumbnail) as c_thumbnail,
+      json_agg(o.thumb_storage_path) filter (where p_thumb_public_prefix is null) as c_thumb_storage_path,
+      json_agg(o.media_type) as c_media_type,
+      json_agg(o.has_transcription) as c_has_transcription,
+      json_agg(o.transcription_no_audio) as c_transcription_no_audio,
+      json_agg(o.impressions) as c_impressions,
+      json_agg(o.clicks) as c_clicks,
+      json_agg(o.inline_link_clicks) as c_inline_link_clicks,
+      json_agg(o.spend) as c_spend,
+      json_agg(o.lpv) as c_lpv,
+      json_agg(o.plays) as c_plays,
+      json_agg(o.thruplays) as c_video_total_thruplays,
+      json_agg(o.hook::float8) as c_hook,
+      json_agg(o.hold_rate::float8) as c_hold_rate,
+      json_agg(o.video_watched_p50) as c_video_watched_p50,
+      json_agg(o.video_watched_p75) as c_video_watched_p75,
+      json_agg(o.scroll_stop::float8) as c_scroll_stop,
+      json_agg(o.ctr::float8) as c_ctr,
+      json_agg(o.connect_rate::float8) as c_connect_rate,
+      json_agg(o.cpm::float8) as c_cpm,
+      json_agg(o.website_ctr::float8) as c_website_ctr,
+      json_agg(o.reach) as c_reach,
+      json_agg(o.frequency::float8) as c_frequency,
+      json_agg(o.leadscore_histogram) as c_leadscore_histogram,
+      json_agg(o.leadscore_by_period) filter (where v_split) as c_leadscore_by_period,
+      json_agg(o.custom_histograms) as c_custom_histograms,
+      json_agg(o.conversions) as c_conversions,
+      json_agg(o.budget_daily) filter (where v_group_by in ('adset_id', 'campaign_id')) as c_budget_daily,
+      json_agg(o.budget_lifetime) filter (where v_group_by in ('adset_id', 'campaign_id')) as c_budget_lifetime,
+      json_agg(o.budget_mode) filter (where v_group_by in ('adset_id', 'campaign_id')) as c_budget_mode,
+      json_agg(o.budget_currency) filter (where v_group_by in ('adset_id', 'campaign_id')) as c_budget_currency
+    from out_rows o
+  ),
+  -- Dicionario id -> nome, so das campanhas/conjuntos citados nas linhas que SAEM
+  -- (v161: depois do filtro por campanha — o mesmo resultado da poda que a v155
+  -- fazia no fold). O nome NAO viaja por linha.
+  paged_parent_ids as (
+    select
+      coalesce((select array_agg(distinct c) from page_reps p, unnest(p.campaign_ids) c where c is not null), array[]::text[]) as campaign_ids,
+      coalesce((select array_agg(distinct a) from page_reps p, unnest(p.adset_ids) a where a is not null), array[]::text[]) as adset_ids
+  ),
+  -- (v161) Para cada id citado: o nome que as linhas JÁ trouxeram de `ads` (rep_scan);
+  -- senão, `ads` (como a v155 fazia para todos). Na v155 esta leitura era, no pior
+  -- caso medido (16/09, 38 packs, 51 mil linhas), 54 mil buscas aleatórias e ~26 s —
+  -- o maior custo da consulta inteira. A condição sobre o dicionário não depende da
+  -- tabela e vira One-Time Filter: a busca só acontece para o id desconhecido (nas
+  -- abas agregadas, as campanhas que nenhum representante trouxe).
+  names_payload as (
+    select jsonb_build_object(
+      'campaigns', coalesce((
+        select jsonb_object_agg(x.id, x.name)
+        from (
+          select c.id,
+                 coalesce((select rs.campaign_names from rep_scan rs) ->> c.id, lk.name) as name
+          from paged_parent_ids pp
+          cross join lateral unnest(pp.campaign_ids) as c(id)
+          left join lateral (
+            select max(a.campaign_name) as name
+            from public.ads a
+            where ((select rs.campaign_names from rep_scan rs) ->> c.id) is null
+              and a.user_id = any(v_owners)
+              and a.campaign_id = c.id
+              and nullif(a.campaign_name, '') is not null
+          ) lk on true
+        ) x
+        where x.name is not null
+      ), '{}'::jsonb),
+      'adsets', coalesce((
+        select jsonb_object_agg(x.id, x.name)
+        from (
+          select c.id,
+                 coalesce((select rs.adset_names from rep_scan rs) ->> c.id, lk.name) as name
+          from paged_parent_ids pp
+          cross join lateral unnest(pp.adset_ids) as c(id)
+          left join lateral (
+            select max(a.adset_name) as name
+            from public.ads a
+            where ((select rs.adset_names from rep_scan rs) ->> c.id) is null
+              and a.user_id = any(v_owners)
+              and a.adset_id = c.id
+              and nullif(a.adset_name, '') is not null
+          ) lk on true
+        ) x
+        where x.name is not null
+      ), '{}'::jsonb)
+    ) as names
+  ),
+  pagination_payload as (
+    select case
+      when v_campaign is not null then
+        -- como o fold da v155: paginação zerada e total = linhas que sobraram
+        -- (v162) o total entra na linha de metadados, que já lê `cols`
+        null::jsonb
+      else
+        jsonb_build_object('limit', v_limit, 'offset', v_offset,
+                           'total', tc.total, 'has_more', (v_offset + v_limit) < tc.total)
+    end as pagination
+    -- (v161) contagem de `grp`: uma linha por grupo, como `rows_metrics`.
+    from (select count(*)::integer as total from grp) tc
+  )
+  -- (v161) sem `overlap`: `keys.x_cross_silo` é a constante false nos dois ramos da
+  -- seleção, então a v155 nunca emitia a chave — mas pagava uma varredura de `keys`
+  -- inteira para contar zero (171 ms no caso do Igor).
+  -- (v162) UMA LINHA POR PEDAÇO: metadados ({row_count, row_order, names, ...}) e um
+  -- objeto {campo: [valores]} por campo. `return query` manda cada linha para o
+  -- armazenamento da função (que vai a disco além do work_mem) e o PostgREST as junta
+  -- num array. Nenhum pedaço depende da ordem das linhas: o leitor funde os objetos.
+  select x.v
+  from cols c
+  cross join lateral (values
+    (json_build_object(
+      'row_count', c.n,
+      'row_order', c.row_order,
+      'names', coalesce((select names from names_payload), '{}'::jsonb),
+      'available_conversion_types',
+        case when v_include_conv_types then coalesce((select conv_types from available_types), '[]'::jsonb) else '[]'::jsonb end,
+      'averages', coalesce((select averages from averages_payload), '{}'::jsonb),
+      'header_aggregates', coalesce((select header_aggregates from header_payload), '{}'::jsonb),
+      'pagination', case
+        when v_campaign is not null then
+          jsonb_build_object('limit', v_limit, 'offset', 0, 'total', c.n, 'has_more', false)
+        else (select pagination from pagination_payload)
+      end
+    )),
+    (json_build_object('group_key', c.c_group_key)),
+    (json_build_object('unique_id', c.c_unique_id)),
+    (json_build_object('account_id', c.c_account_id)),
+    (json_build_object('account_ids', c.c_account_ids)),
+    (json_build_object('campaign_ids', c.c_campaign_ids)),
+    (json_build_object('adset_ids', c.c_adset_ids)),
+    (json_build_object('pack_ids', c.c_pack_ids)),
+    (json_build_object('tags', c.c_tags)),
+    (json_build_object('meta_created_time', c.c_meta_created_time)),
+    (json_build_object('campaign_id', c.c_campaign_id)),
+    (json_build_object('campaign_name', c.c_campaign_name)),
+    (json_build_object('adset_id', c.c_adset_id)),
+    (json_build_object('adset_name', c.c_adset_name)),
+    (json_build_object('ad_id', c.c_ad_id)),
+    (json_build_object('ad_name', c.c_ad_name)),
+    (json_build_object('effective_status', c.c_effective_status)),
+    (json_build_object('status_resolved', c.c_status_resolved)),
+    (json_build_object('active_count', c.c_active_count)),
+    (json_build_object('paused_self_count', c.c_paused_self_count)),
+    (json_build_object('adset_paused_count', c.c_adset_paused_count)),
+    (json_build_object('campaign_paused_count', c.c_campaign_paused_count)),
+    (json_build_object('ad_count', c.c_ad_count)),
+    (json_build_object('thumbnail', c.c_thumbnail)),
+    (case when p_thumb_public_prefix is null then json_build_object('thumb_storage_path', c.c_thumb_storage_path) end),
+    (json_build_object('media_type', c.c_media_type)),
+    (json_build_object('has_transcription', c.c_has_transcription)),
+    (json_build_object('transcription_no_audio', c.c_transcription_no_audio)),
+    (json_build_object('impressions', c.c_impressions)),
+    (json_build_object('clicks', c.c_clicks)),
+    (json_build_object('inline_link_clicks', c.c_inline_link_clicks)),
+    (json_build_object('spend', c.c_spend)),
+    (json_build_object('lpv', c.c_lpv)),
+    (json_build_object('plays', c.c_plays)),
+    (json_build_object('video_total_thruplays', c.c_video_total_thruplays)),
+    (json_build_object('hook', c.c_hook)),
+    (json_build_object('hold_rate', c.c_hold_rate)),
+    (json_build_object('video_watched_p50', c.c_video_watched_p50)),
+    (json_build_object('video_watched_p75', c.c_video_watched_p75)),
+    (json_build_object('scroll_stop', c.c_scroll_stop)),
+    (json_build_object('ctr', c.c_ctr)),
+    (json_build_object('connect_rate', c.c_connect_rate)),
+    (json_build_object('cpm', c.c_cpm)),
+    (json_build_object('website_ctr', c.c_website_ctr)),
+    (json_build_object('reach', c.c_reach)),
+    (json_build_object('frequency', c.c_frequency)),
+    (json_build_object('leadscore_histogram', c.c_leadscore_histogram)),
+    -- (184) Sem cortes, o pedaço não existe: a resposta é a da v170 byte a byte.
+    (case when v_split then json_build_object('leadscore_by_period', c.c_leadscore_by_period) end),
+    (json_build_object('custom_histograms', c.c_custom_histograms)),
+    (json_build_object('conversions', c.c_conversions)),
+    (case when v_group_by in ('adset_id', 'campaign_id') then json_build_object('budget_daily', c.c_budget_daily) end),
+    (case when v_group_by in ('adset_id', 'campaign_id') then json_build_object('budget_lifetime', c.c_budget_lifetime) end),
+    (case when v_group_by in ('adset_id', 'campaign_id') then json_build_object('budget_mode', c.c_budget_mode) end),
+    (case when v_group_by in ('adset_id', 'campaign_id') then json_build_object('budget_currency', c.c_budget_currency) end)
+  ) x(v)
+  where x.v is not null;
+
+  return;
+end;
+$$;
+
+
+ALTER FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]) OWNER TO postgres;
+
+--
+-- Name: FUNCTION fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]) IS 'v170 + p_lead_period_starts: com cortes, cada linha traz leadscore_by_period ({trecho: {nota: qtd}}; trecho = cortes <= dia). Sem cortes, a v170 exata (migration 184).';
+
+
+--
+-- Name: folder_access_role(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT CASE
+    WHEN f.user_id = p_actor THEN 'dono'
+    ELSE (
+      WITH RECURSIVE up AS (
+        SELECT f.id, f.parent_id, 0 AS depth
+        UNION ALL
+        SELECT g.id, g.parent_id, up.depth + 1
+        FROM public.folders g JOIN up ON g.id = up.parent_id
+        WHERE g.user_id = f.user_id AND up.depth < 50
+      )
+      SELECT fs.role
+      FROM up JOIN public.folder_shares fs ON fs.folder_id = up.id AND fs.grantee_id = p_actor
+      ORDER BY up.depth
+      LIMIT 1
+    )
+  END
+  FROM public.folders f
+  WHERE f.id = p_folder_id AND p_actor IS NOT NULL
+$$;
+
+
+ALTER FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) OWNER TO postgres;
+
+--
+-- Name: folder_grants_desired(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) RETURNS TABLE(pack_id uuid, pack_owner uuid, grantee_id uuid, role text, source_folder_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH RECURSIVE placed AS (
+    SELECT m.pack_id, m.user_id AS tree_owner, m.folder_id, p.user_id AS pack_owner
+    FROM public.pack_folder_members m
+    JOIN public.packs p ON p.id = m.pack_id
+    -- Conta da árvore sendo apagada: as pastas dela estão caindo em cascata.
+    JOIN auth.users tu ON tu.id = m.user_id
+    WHERE m.pack_id = ANY (p_pack_ids)
+      AND (p.user_id = m.user_id OR m.contributed)
+  ),
+  chain AS (
+    SELECT pl.pack_id, pl.tree_owner, pl.pack_owner, pl.folder_id, 0 AS depth FROM placed pl
+    UNION ALL
+    SELECT c.pack_id, c.tree_owner, c.pack_owner, f.parent_id, c.depth + 1
+    FROM chain c
+    JOIN public.folders f ON f.id = c.folder_id AND f.user_id = c.tree_owner
+    WHERE f.parent_id IS NOT NULL AND c.depth < 50
+  ),
+  candidates AS (
+    SELECT c.pack_id, c.pack_owner, fs.grantee_id, fs.role, fs.folder_id AS source_folder_id, 1 AS rank, c.depth
+    FROM chain c
+    JOIN public.folder_shares fs ON fs.folder_id = c.folder_id AND fs.owner_id = c.tree_owner
+    -- A pessoa tem de EXISTIR: apagar uma conta apaga os acessos dela em cascata, e um
+    -- gatilho rodando no meio disso recriaria o convite de quem acabou de sair.
+    JOIN auth.users u ON u.id = fs.grantee_id
+    UNION ALL
+    SELECT pl.pack_id, pl.pack_owner, pl.tree_owner, 'editor', pl.folder_id, 0, 0
+    FROM placed pl
+    WHERE pl.pack_owner <> pl.tree_owner
+  )
+  SELECT DISTINCT ON (x.pack_id, x.grantee_id)
+         x.pack_id, x.pack_owner, x.grantee_id, x.role, x.source_folder_id
+  FROM candidates x
+  WHERE x.grantee_id <> x.pack_owner
+  ORDER BY x.pack_id, x.grantee_id, x.rank, x.depth
+$$;
+
+
+ALTER FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) OWNER TO postgres;
+
+--
 -- Name: folders_check_parent(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -10991,6 +13109,61 @@ $$;
 
 
 ALTER FUNCTION public.handle_new_user_subscription() OWNER TO postgres;
+
+--
+-- Name: list_shared_folders(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.list_shared_folders() RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH RECURSIVE sub AS (
+    SELECT f.id, f.user_id
+    FROM public.folder_shares fs JOIN public.folders f ON f.id = fs.folder_id
+    WHERE fs.grantee_id = (SELECT auth.uid())
+    UNION
+    SELECT c.id, c.user_id FROM public.folders c JOIN sub ON c.parent_id = sub.id AND c.user_id = sub.user_id
+  ),
+  visible AS (
+    SELECT f.id, f.user_id, f.name, f.parent_id, f.position, f.created_at, f.updated_at,
+           public.folder_access_role(f.id, (SELECT auth.uid())) AS role,
+           (f.parent_id IS NULL OR f.parent_id NOT IN (SELECT id FROM sub)) AS is_root
+    FROM public.folders f
+    WHERE f.id IN (SELECT id FROM sub)
+  )
+  SELECT jsonb_build_object(
+    'folders', coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', v.id, 'name', v.name,
+        'parent_id', CASE WHEN v.is_root THEN NULL ELSE v.parent_id END,
+        'position', v.position, 'created_at', v.created_at, 'updated_at', v.updated_at,
+        'owner_id', v.user_id, 'access', v.role, 'shared_root', v.is_root
+      ) ORDER BY v.position, v.name)
+      FROM visible v
+    ), '[]'::jsonb),
+    'members', coalesce((
+      SELECT jsonb_agg(jsonb_build_object('pack_id', m.pack_id, 'folder_id', m.folder_id))
+      FROM public.pack_folder_members m
+      JOIN visible v ON v.id = m.folder_id AND v.user_id = m.user_id
+      JOIN public.packs p ON p.id = m.pack_id
+      WHERE (p.user_id = m.user_id OR m.contributed)
+        AND (p.user_id = (SELECT auth.uid()) OR EXISTS (
+              SELECT 1 FROM public.pack_shares s WHERE s.pack_id = m.pack_id AND s.grantee_id = (SELECT auth.uid())
+            ))
+    ), '[]'::jsonb)
+  )
+$$;
+
+
+ALTER FUNCTION public.list_shared_folders() OWNER TO postgres;
+
+--
+-- Name: FUNCTION list_shared_folders(); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.list_shared_folders() IS 'Pastas compartilhadas com o ator (papel em cada uma, raiz de cada ramo com parent_id NULL) e onde estao os packs que ele pode ver. Migration 181.';
+
 
 --
 -- Name: lookup_user_by_email(text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -11126,6 +13299,153 @@ ALTER FUNCTION public.merge_ad_pack_inventory(p_user_id uuid, p_pack_id uuid, p_
 --
 
 COMMENT ON FUNCTION public.merge_ad_pack_inventory(p_user_id uuid, p_pack_id uuid, p_rows jsonb) IS 'F5: grava o inventário do pack a partir do refresh. Estende o intervalo (least/greatest), troca só a identidade não vazia que mudou e não regrava linha igual. Devolve linhas gravadas.';
+
+
+--
+-- Name: move_packs_to_folder(uuid[], uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+  v_tree uuid;
+  v_role text;
+  r record;
+  v_sp_tree uuid;
+  v_sp_folder uuid;
+  v_sp_role text;
+  v_upd uuid[] := '{}';
+  v_ins uuid[] := '{}';
+  v_own uuid[] := '{}';
+  v_del_tree uuid[] := '{}';
+  v_del_pack uuid[] := '{}';
+  v_denied integer := 0;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'not_authenticated' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_folder_id IS NOT NULL THEN
+    v_role := public.folder_access_role(p_folder_id, v_uid);
+    IF v_role IS NULL THEN
+      RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
+    ELSIF v_role NOT IN ('dono', 'editor') THEN
+      RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+    END IF;
+    SELECT user_id INTO v_tree FROM public.folders WHERE id = p_folder_id;
+    PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_tree::text, 0));
+  END IF;
+
+  FOR r IN
+    SELECT q.pack_id, p.user_id AS pack_owner,
+           (p.user_id = v_uid OR EXISTS (
+              SELECT 1 FROM public.pack_shares s WHERE s.pack_id = q.pack_id AND s.grantee_id = v_uid
+           )) AS has_access
+    FROM (SELECT DISTINCT unnest(p_pack_ids) AS pack_id) q
+    LEFT JOIN public.packs p ON p.id = q.pack_id
+  LOOP
+    IF r.pack_owner IS NULL OR NOT r.has_access THEN
+      v_denied := v_denied + 1;
+      CONTINUE;
+    END IF;
+
+    v_sp_tree := NULL; v_sp_folder := NULL; v_sp_role := NULL;
+    SELECT m.user_id, m.folder_id, public.folder_access_role(m.folder_id, v_uid)
+      INTO v_sp_tree, v_sp_folder, v_sp_role
+    FROM public.pack_folder_members m
+    WHERE m.pack_id = r.pack_id
+      AND m.user_id <> v_uid
+      AND (m.contributed OR m.user_id = r.pack_owner)
+      AND public.folder_access_role(m.folder_id, v_uid) IS NOT NULL
+    LIMIT 1;
+
+    IF p_folder_id IS NOT NULL THEN
+      IF v_sp_tree IS NOT NULL AND v_sp_tree = v_tree THEN
+        IF v_sp_role = 'editor' OR r.pack_owner = v_uid THEN v_upd := v_upd || r.pack_id; ELSE v_denied := v_denied + 1; END IF;
+      ELSIF r.pack_owner = v_uid THEN
+        v_own := v_own || r.pack_id;
+        v_ins := v_ins || r.pack_id;
+      ELSIF v_sp_tree IS NULL AND v_tree = v_uid THEN
+        v_ins := v_ins || r.pack_id;
+      ELSE
+        v_denied := v_denied + 1;
+      END IF;
+    ELSE
+      IF v_sp_tree IS NOT NULL THEN
+        IF v_sp_role = 'editor' OR r.pack_owner = v_uid THEN
+          v_del_tree := v_del_tree || v_sp_tree;
+          v_del_pack := v_del_pack || r.pack_id;
+        ELSE
+          v_denied := v_denied + 1;
+        END IF;
+      ELSE
+        v_del_tree := v_del_tree || v_uid;
+        v_del_pack := v_del_pack || r.pack_id;
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF v_denied > 0 THEN
+    RAISE EXCEPTION 'pack_move_forbidden' USING ERRCODE = 'P0001', DETAIL = v_denied::text;
+  END IF;
+
+  -- Pack que o editor pôs na pasta só circula por onde ELE também vê: levá-lo para uma
+  -- pasta fora do alcance dele o devolveria na hora (ver sync_folder_pack_grants), e um
+  -- mover que "some com o pack" é pior que um mover recusado com o motivo.
+  IF p_folder_id IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM unnest(v_upd || v_ins) AS q(id)
+    JOIN public.pack_folder_members m ON m.pack_id = q.id AND m.user_id = v_tree AND m.contributed
+    JOIN public.packs p ON p.id = q.id
+    WHERE public.folder_access_role(p_folder_id, p.user_id) IS NULL
+  ) THEN
+    RAISE EXCEPTION 'pack_owner_outside' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_folder_id IS NOT NULL THEN
+    IF cardinality(v_upd) > 0 THEN
+      UPDATE public.pack_folder_members SET folder_id = p_folder_id
+      WHERE user_id = v_tree AND pack_id = ANY (v_upd) AND folder_id IS DISTINCT FROM p_folder_id;
+    END IF;
+
+    -- Pack do ator: tira dos outros lugares dele antes de pôr no novo.
+    IF cardinality(v_own) > 0 THEN
+      DELETE FROM public.pack_folder_members
+      WHERE pack_id = ANY (v_own) AND user_id <> v_tree AND (user_id = v_uid OR contributed);
+    END IF;
+
+    IF cardinality(v_ins) > 0 THEN
+      INSERT INTO public.pack_folder_members (user_id, pack_id, folder_id, contributed)
+      SELECT v_tree, q.id, p_folder_id, (p.user_id = v_uid AND v_tree <> v_uid)
+      FROM unnest(v_ins) AS q(id) JOIN public.packs p ON p.id = q.id
+      ON CONFLICT (user_id, pack_id) DO UPDATE
+        SET folder_id = EXCLUDED.folder_id,
+            contributed = public.pack_folder_members.contributed OR EXCLUDED.contributed
+        -- Só escreve o que mudou: um UPDATE sem mudança dispararia a reconciliação à toa.
+        WHERE (public.pack_folder_members.folder_id, public.pack_folder_members.contributed)
+              IS DISTINCT FROM (EXCLUDED.folder_id, public.pack_folder_members.contributed OR EXCLUDED.contributed);
+    END IF;
+  ELSIF cardinality(v_del_pack) > 0 THEN
+    DELETE FROM public.pack_folder_members m
+    USING unnest(v_del_tree, v_del_pack) AS d(tree, pack)
+    WHERE m.user_id = d.tree AND m.pack_id = d.pack;
+  END IF;
+
+  RETURN cardinality(v_upd) + cardinality(v_ins) + cardinality(v_del_pack);
+END;
+$$;
+
+
+ALTER FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) IS 'Move packs para a pasta (NULL = tira da pasta), na arvore do dono da pasta. Confere papel por pack; um recusado recusa o lote (pack_move_forbidden). Migration 181.';
 
 
 --
@@ -11383,11 +13703,13 @@ COMMENT ON FUNCTION public.pack_trim_preview(p_owner uuid, p_pack uuid, p_start 
 --
 
 CREATE FUNCTION public.place_folder(p_folder_id uuid, p_parent_id uuid, p_sibling_ids uuid[]) RETURNS integer
-    LANGUAGE plpgsql
+    LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 DECLARE
   v_uid uuid := (SELECT auth.uid());
+  v_owner uuid;
+  v_cur_parent uuid;
   v_changed integer;
 BEGIN
   IF NOT (p_folder_id = ANY (p_sibling_ids)) THEN
@@ -11395,13 +13717,22 @@ BEGIN
       HINT = 'A lista de irmaos precisa conter a pasta movida.';
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM public.folders WHERE id = p_folder_id AND user_id = v_uid) THEN
+  SELECT user_id, parent_id INTO v_owner, v_cur_parent FROM public.folders WHERE id = p_folder_id;
+  IF NOT FOUND OR public.folder_access_role(p_folder_id, v_uid) IS NULL THEN
     RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001', HINT = 'Pasta nao encontrada.';
   END IF;
 
+  IF v_owner <> v_uid AND (
+       v_cur_parent IS NULL OR public.folder_access_role(v_cur_parent, v_uid) IS DISTINCT FROM 'editor'
+       OR p_parent_id IS NULL OR public.folder_access_role(p_parent_id, v_uid) IS DISTINCT FROM 'editor'
+     ) THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Pai em outra árvore: o gatilho folders_check_parent recusa (folder_parent_not_found).
   UPDATE public.folders
   SET parent_id = p_parent_id
-  WHERE id = p_folder_id AND user_id = v_uid AND parent_id IS DISTINCT FROM p_parent_id;
+  WHERE id = p_folder_id AND parent_id IS DISTINCT FROM p_parent_id;
 
   WITH wanted AS (
     SELECT t.id, (t.ord - 1)::integer AS pos
@@ -11412,7 +13743,7 @@ BEGIN
     SET position = w.pos
     FROM wanted w
     WHERE f.id = w.id
-      AND f.user_id = v_uid
+      AND f.user_id = v_owner
       -- Só quem está MESMO nesse grupo: id de outro nível na lista é ignorado.
       AND f.parent_id IS NOT DISTINCT FROM p_parent_id
       AND f.position IS DISTINCT FROM w.pos
@@ -11628,6 +13959,33 @@ COMMENT ON FUNCTION public.release_job_processing_lease(p_job_id text, p_user_id
 
 
 --
+-- Name: rename_folder(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.rename_folder(p_folder_id uuid, p_name text) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+  v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
+  v_row public.folders;
+BEGIN
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
+  ELSIF v_role NOT IN ('dono', 'editor') THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.folders SET name = p_name WHERE id = p_folder_id RETURNING * INTO v_row;
+  RETURN jsonb_build_object('id', v_row.id, 'name', v_row.name, 'parent_id', v_row.parent_id, 'position', v_row.position);
+END;
+$$;
+
+
+ALTER FUNCTION public.rename_folder(p_folder_id uuid, p_name text) OWNER TO postgres;
+
+--
 -- Name: renew_job_processing_lease(text, uuid, text, integer); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -11742,7 +14100,7 @@ COMMENT ON FUNCTION public.renew_job_processing_lease(p_job_id text, p_user_id u
 --
 
 CREATE FUNCTION public.reorder_folders(p_folder_ids uuid[]) RETURNS integer
-    LANGUAGE sql
+    LANGUAGE sql SECURITY DEFINER
     SET search_path TO ''
     AS $$
   WITH wanted AS (
@@ -11754,8 +14112,11 @@ CREATE FUNCTION public.reorder_folders(p_folder_ids uuid[]) RETURNS integer
     SET position = w.pos
     FROM wanted w
     WHERE f.id = w.id
-      AND f.user_id = (SELECT auth.uid())
       AND f.position IS DISTINCT FROM w.pos
+      AND (
+        f.user_id = (SELECT auth.uid())
+        OR (f.parent_id IS NOT NULL AND public.folder_access_role(f.parent_id, (SELECT auth.uid())) = 'editor')
+      )
     RETURNING 1
   )
   SELECT count(*)::integer FROM changed;
@@ -11770,6 +14131,36 @@ ALTER FUNCTION public.reorder_folders(p_folder_ids uuid[]) OWNER TO postgres;
 
 COMMENT ON FUNCTION public.reorder_folders(p_folder_ids uuid[]) IS 'Grava a ordem das pastas do ator: p_folder_ids e a lista completa, de cima para baixo; position = indice. Um UPDATE so, escrevendo apenas o que mudou. Devolve quantas linhas mudaram (migration 173).';
 
+
+--
+-- Name: resolve_folder_judgment(uuid, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.resolve_folder_judgment(p_folder_id uuid, p_own_only boolean DEFAULT false) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  IF public.folder_access_role(p_folder_id, (SELECT auth.uid())) IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN (
+    WITH RECURSIVE up AS (
+      SELECT f.id, f.parent_id, f.user_id, f.judgment, 0 AS depth
+      FROM public.folders f WHERE f.id = p_folder_id
+      UNION ALL
+      SELECT g.id, g.parent_id, g.user_id, g.judgment, up.depth + 1
+      FROM public.folders g JOIN up ON g.id = up.parent_id
+      WHERE g.user_id = up.user_id AND up.depth < 50 AND NOT p_own_only
+    )
+    SELECT up.judgment FROM up WHERE up.judgment IS NOT NULL ORDER BY up.depth LIMIT 1
+  );
+END;
+$$;
+
+
+ALTER FUNCTION public.resolve_folder_judgment(p_folder_id uuid, p_own_only boolean) OWNER TO postgres;
 
 --
 -- Name: resolve_pack_access(uuid[], uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -11863,6 +14254,32 @@ COMMENT ON FUNCTION public.resolve_pack_mql_leadscore_min(p_user_id uuid, p_pack
 
 
 --
+-- Name: set_folder_judgment(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
+  v_value jsonb := CASE WHEN p_judgment IS NULL OR p_judgment = '{}'::jsonb THEN NULL ELSE p_judgment END;
+BEGIN
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
+  ELSIF v_role NOT IN ('dono', 'editor') THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.folders SET judgment = v_value WHERE id = p_folder_id;
+  RETURN v_value;
+END;
+$$;
+
+
+ALTER FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) OWNER TO postgres;
+
+--
 -- Name: set_subscriptions_updated_at(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -11934,6 +14351,165 @@ ALTER FUNCTION public.sweep_stale_pack_refresh() OWNER TO postgres;
 
 COMMENT ON FUNCTION public.sweep_stale_pack_refresh() IS 'Marca como failed os packs presos em refresh_status=running cujo prazo (refresh_lock_until) venceu — job que morreu sem escrever o status final. Agendada por pg_cron; chamavel manualmente se o agendamento nao existir.';
 
+
+--
+-- Name: sync_folder_pack_grants(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.sync_folder_pack_grants(p_pack_ids uuid[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  IF p_pack_ids IS NULL OR cardinality(p_pack_ids) = 0 THEN
+    RETURN;
+  END IF;
+
+  -- Atalho: pack sem acesso por pasta, fora de árvore que compartilhe algo e que
+  -- ninguém pôs na árvore alheia não paga nada. É quase todo movimento de pack.
+  IF NOT EXISTS (
+       SELECT 1 FROM public.pack_shares
+       WHERE pack_id = ANY (p_pack_ids) AND source_folder_id IS NOT NULL
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM public.pack_folder_members m
+       WHERE m.pack_id = ANY (p_pack_ids)
+         AND (m.contributed OR EXISTS (SELECT 1 FROM public.folder_shares fs WHERE fs.owner_id = m.user_id))
+     ) THEN
+    RETURN;
+  END IF;
+
+  -- Pack posto na árvore alheia pelo próprio dono só fica enquanto ele ENXERGA a pasta
+  -- onde está. Saiu da pasta, foi tirado dela, ou a pasta foi levada para fora do que
+  -- ele vê: o pack volta para ele (solto). Sem isto a pasta seguiria puxando dados da
+  -- conta de anúncio de quem já saiu, com o token dele — e ele, dono, poderia apagar o
+  -- pack sem nem ver a pasta. Este DELETE dispara o gatilho de vínculo, que reconcilia
+  -- de novo os mesmos packs (já sem a linha); a conta abaixo sai igual.
+  DELETE FROM public.pack_folder_members m
+  USING public.packs p
+  WHERE m.pack_id = ANY (p_pack_ids)
+    AND m.contributed
+    AND p.id = m.pack_id
+    AND public.folder_access_role(m.folder_id, p.user_id) IS NULL;
+
+  WITH d AS MATERIALIZED (
+    SELECT * FROM public.folder_grants_desired(p_pack_ids)
+  ),
+  gone AS (
+    DELETE FROM public.pack_shares s
+    WHERE s.pack_id = ANY (p_pack_ids)
+      AND s.source_folder_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM d WHERE d.pack_id = s.pack_id AND d.grantee_id = s.grantee_id)
+    RETURNING 1
+  )
+  INSERT INTO public.pack_shares (pack_id, owner_id, grantee_id, role, source_folder_id)
+  SELECT d.pack_id, d.pack_owner, d.grantee_id, d.role, d.source_folder_id FROM d
+  ON CONFLICT (pack_id, grantee_id) DO UPDATE
+    SET role = EXCLUDED.role, source_folder_id = EXCLUDED.source_folder_id
+    WHERE (public.pack_shares.role, public.pack_shares.source_folder_id)
+          IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.source_folder_id);
+END;
+$$;
+
+
+ALTER FUNCTION public.sync_folder_pack_grants(p_pack_ids uuid[]) OWNER TO postgres;
+
+--
+-- Name: sync_folder_subtree_grants(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.sync_folder_subtree_grants(p_folder_ids uuid[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_packs uuid[];
+BEGIN
+  IF p_folder_ids IS NULL OR cardinality(p_folder_ids) = 0 THEN
+    RETURN;
+  END IF;
+
+  WITH RECURSIVE sub AS (
+    SELECT f.id, f.user_id FROM public.folders f WHERE f.id = ANY (p_folder_ids)
+    UNION
+    SELECT c.id, c.user_id FROM public.folders c JOIN sub ON c.parent_id = sub.id AND c.user_id = sub.user_id
+  ),
+  affected AS (
+    SELECT m.pack_id FROM public.pack_folder_members m JOIN sub ON m.folder_id = sub.id AND m.user_id = sub.user_id
+    UNION
+    SELECT s.pack_id FROM public.pack_shares s
+    WHERE s.source_folder_id = ANY (p_folder_ids) OR s.source_folder_id IN (SELECT id FROM sub)
+  )
+  SELECT array_agg(pack_id) INTO v_packs FROM affected;
+
+  PERFORM public.sync_folder_pack_grants(v_packs);
+END;
+$$;
+
+
+ALTER FUNCTION public.sync_folder_subtree_grants(p_folder_ids uuid[]) OWNER TO postgres;
+
+--
+-- Name: trg_folder_shares_sync(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_folder_shares_sync() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    PERFORM public.sync_folder_subtree_grants(ARRAY[OLD.folder_id]);
+  ELSE
+    PERFORM public.sync_folder_subtree_grants(ARRAY[NEW.folder_id]);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_folder_shares_sync() OWNER TO postgres;
+
+--
+-- Name: trg_folders_reparent_sync(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_folders_reparent_sync() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  PERFORM public.sync_folder_subtree_grants(ARRAY[NEW.id]);
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_folders_reparent_sync() OWNER TO postgres;
+
+--
+-- Name: trg_pack_folder_members_sync(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_pack_folder_members_sync() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_packs uuid[];
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    SELECT array_agg(DISTINCT pack_id) INTO v_packs FROM old_rows;
+  ELSE
+    SELECT array_agg(DISTINCT pack_id) INTO v_packs FROM new_rows;
+  END IF;
+  PERFORM public.sync_folder_pack_grants(v_packs);
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_pack_folder_members_sync() OWNER TO postgres;
 
 --
 -- Name: url_quote_path(text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -12253,7 +14829,9 @@ CREATE TABLE public.packs (
     refresh_actor_id uuid,
     attribution_window_days integer,
     attribution_setting text,
+    lead_economics jsonb,
     CONSTRAINT packs_diagnostic_cost_metric_check CHECK (((diagnostic_cost_metric IS NULL) OR (diagnostic_cost_metric = ANY (ARRAY['cpr'::text, 'cpmql'::text])))),
+    CONSTRAINT packs_lead_economics_check CHECK (((lead_economics IS NULL) OR (jsonb_typeof(lead_economics) = 'object'::text))),
     CONSTRAINT packs_level_check CHECK ((level = ANY (ARRAY['campaign'::text, 'adset'::text, 'ad'::text]))),
     CONSTRAINT packs_mql_leadscore_min_check CHECK (((mql_leadscore_min IS NULL) OR (mql_leadscore_min >= (0)::numeric))),
     CONSTRAINT packs_refresh_status_check CHECK ((refresh_status = ANY (ARRAY['idle'::text, 'queued'::text, 'running'::text, 'cancel_requested'::text, 'canceled'::text, 'success'::text, 'failed'::text])))
@@ -12326,6 +14904,13 @@ COMMENT ON COLUMN public.packs.attribution_setting IS 'Valor cru do attribution_
 
 
 --
+-- Name: COLUMN packs.lead_economics; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.packs.lead_economics IS 'Economia do lead do pack: {"products": [{"id", "name", "ticket", "contribution_margin", "target_margin"}], "bands": [{"min", "product", "conversion"}]}. ticket = faturamento bruto por venda; contribution_margin = fracao que sobra da venda antes do anuncio, em (0,1]; target_margin = margem de lucro desejada sobre o faturamento, em [0,1) e menor que contribution_margin; bands = cortes contiguos (min da primeira null, demais estritamente crescentes; nota >= min), product aponta para products[].id, conversion em [0,1]. NULL = nao configurado (Teto de CPL e Margem indisponiveis, nunca zero). A validacao do conteudo vive na aplicacao (decisao D8, backend/app/services/lead_economics.py); o banco so garante null ou objeto (migration 179).';
+
+
+--
 -- Name: conversion_keys; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -12344,50 +14929,6 @@ ALTER TABLE public.conversion_keys OWNER TO postgres;
 
 COMMENT ON TABLE public.conversion_keys IS 'Dicionário append-only das chaves de evento ("conversion:<action_type>" / "action:<action_type>", o MESMO formato de p_action_type e de packs.conversion_types). Referenciado por id em ad_performance_daily.conv_key_ids (migration 128). Nunca apagar linhas: ids são referenciados sem FK (custo de escrita).';
 
-
---
--- Name: ad_transcriptions; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.ad_transcriptions (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    user_id uuid NOT NULL,
-    ad_name text NOT NULL,
-    status text DEFAULT 'pending'::text NOT NULL,
-    full_text text,
-    timestamped_text jsonb,
-    metadata jsonb,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    ad_ids text[] DEFAULT '{}'::text[],
-    CONSTRAINT ad_transcriptions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'completed'::text, 'failed'::text])))
-);
-
-
-ALTER TABLE public.ad_transcriptions OWNER TO postgres;
-
---
--- Name: COLUMN ad_transcriptions.ad_ids; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.ad_transcriptions.ad_ids IS 'Array de ad_id dos anúncios que compartilham esta transcrição (mesmo ad_name).';
-
-
---
--- Name: ad_metric_pack_map; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.ad_metric_pack_map (
-    user_id uuid NOT NULL,
-    pack_id uuid NOT NULL,
-    ad_id text NOT NULL,
-    metric_date date NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-)
-WITH (autovacuum_vacuum_scale_factor='0.02', autovacuum_vacuum_insert_scale_factor='0.02', autovacuum_analyze_scale_factor='0.05');
-
-
-ALTER TABLE public.ad_metric_pack_map OWNER TO postgres;
 
 --
 -- Name: ad_pack_inventory; Type: TABLE; Schema: public; Owner: postgres
@@ -12419,6 +14960,147 @@ ALTER TABLE public.ad_pack_inventory OWNER TO postgres;
 
 COMMENT ON TABLE public.ad_pack_inventory IS 'Inventário do pack (F5): uma linha por (pack, anúncio) visto entregável por algum refresh, com o intervalo [first_active_date, last_active_date]. Substitui as linhas-zero diárias de ad_metrics como fonte de presença do anúncio ativo sem entrega.';
 
+
+--
+-- Name: ad_transcriptions; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.ad_transcriptions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    ad_name text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    full_text text,
+    timestamped_text jsonb,
+    metadata jsonb,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    ad_ids text[] DEFAULT '{}'::text[],
+    CONSTRAINT ad_transcriptions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'completed'::text, 'failed'::text])))
+);
+
+
+ALTER TABLE public.ad_transcriptions OWNER TO postgres;
+
+--
+-- Name: COLUMN ad_transcriptions.ad_ids; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.ad_transcriptions.ad_ids IS 'Array de ad_id dos anúncios que compartilham esta transcrição (mesmo ad_name).';
+
+
+--
+-- Name: ad_tags; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.ad_tags (
+    user_id uuid NOT NULL,
+    tag_id uuid NOT NULL,
+    ad_name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid,
+    CONSTRAINT ad_tags_ad_name_not_blank CHECK ((btrim(ad_name) <> ''::text))
+);
+
+
+ALTER TABLE public.ad_tags OWNER TO postgres;
+
+--
+-- Name: TABLE ad_tags; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.ad_tags IS 'Marcacao tag <-> criativo. Chaveada por ad_name (criativo), nao ad_id, e sem FK para ads: a tag sobrevive ao anuncio sumir da Meta.';
+
+
+--
+-- Name: COLUMN ad_tags.created_by; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.ad_tags.created_by IS 'Quem aplicou a marcacao. user_id e o SILO (dono do pack); created_by e o ATOR. Num pack compartilhado sao pessoas diferentes, e este e o unico registro dessa autoria.';
+
+
+--
+-- Name: tags; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.tags (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    name text NOT NULL,
+    slug text GENERATED ALWAYS AS (translate(lower(btrim(regexp_replace(name, '\s+'::text, ' '::text, 'g'::text))), 'áàâãäéèêëíìîïóòôõöúùûüçñ'::text, 'aaaaaeeeeiiiiooooouuuucn'::text)) STORED,
+    color text DEFAULT 'chart1'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tags_name_max_len CHECK ((char_length(name) <= 40)),
+    CONSTRAINT tags_name_not_blank CHECK ((btrim(name) <> ''::text))
+);
+
+
+ALTER TABLE public.tags OWNER TO postgres;
+
+--
+-- Name: TABLE tags; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.tags IS 'Vocabulario de tags do usuario (plano, sem namespace). slug e gerado e unico por usuario.';
+
+
+--
+-- Name: COLUMN tags.color; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.tags.color IS 'Token da paleta de tags (chart1..chart5). Validado no backend (TAG_COLORS) e mapeado em frontend/lib/tags/colors.ts.';
+
+
+--
+-- Name: ad_media_library; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.ad_media_library (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    account_id text NOT NULL,
+    source text NOT NULL,
+    fingerprint text NOT NULL,
+    file_name text NOT NULL,
+    media_type text NOT NULL,
+    size_bytes bigint,
+    width integer,
+    height integer,
+    duration_ms integer,
+    status text DEFAULT 'uploading'::text NOT NULL,
+    bytes_sent bigint DEFAULT 0 NOT NULL,
+    image_hash text,
+    video_id text,
+    thumbnail_hash text,
+    upload_session jsonb,
+    drive_file_id text,
+    error_message text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ad_media_library_media_type_check CHECK ((media_type = ANY (ARRAY['image'::text, 'video'::text]))),
+    CONSTRAINT ad_media_library_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'drive'::text]))),
+    CONSTRAINT ad_media_library_status_check CHECK ((status = ANY (ARRAY['uploading'::text, 'processing'::text, 'ready'::text, 'error'::text])))
+);
+
+
+ALTER TABLE public.ad_media_library OWNER TO postgres;
+
+--
+-- Name: ad_metric_pack_map; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.ad_metric_pack_map (
+    user_id uuid NOT NULL,
+    pack_id uuid NOT NULL,
+    ad_id text NOT NULL,
+    metric_date date NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+)
+WITH (autovacuum_vacuum_scale_factor='0.02', autovacuum_vacuum_insert_scale_factor='0.02', autovacuum_analyze_scale_factor='0.05');
+
+
+ALTER TABLE public.ad_metric_pack_map OWNER TO postgres;
 
 --
 -- Name: ad_shares; Type: TABLE; Schema: public; Owner: postgres
@@ -12573,36 +15255,6 @@ COMMENT ON COLUMN public.ad_sheet_integrations.spreadsheet_renamed_from IS 'Nome
 
 
 --
--- Name: ad_tags; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.ad_tags (
-    user_id uuid NOT NULL,
-    tag_id uuid NOT NULL,
-    ad_name text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    created_by uuid,
-    CONSTRAINT ad_tags_ad_name_not_blank CHECK ((btrim(ad_name) <> ''::text))
-);
-
-
-ALTER TABLE public.ad_tags OWNER TO postgres;
-
---
--- Name: TABLE ad_tags; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON TABLE public.ad_tags IS 'Marcacao tag <-> criativo. Chaveada por ad_name (criativo), nao ad_id, e sem FK para ads: a tag sobrevive ao anuncio sumir da Meta.';
-
-
---
--- Name: COLUMN ad_tags.created_by; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.ad_tags.created_by IS 'Quem aplicou a marcacao. user_id e o SILO (dono do pack); created_by e o ATOR. Num pack compartilhado sao pessoas diferentes, e este e o unico registro dessa autoria.';
-
-
---
 -- Name: board_groups; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -12667,37 +15319,33 @@ COMMENT ON TABLE public.boards IS 'Board = lente de agrupamento de criativos. Na
 
 
 --
--- Name: bulk_ad_items; Type: TABLE; Schema: public; Owner: postgres
+-- Name: campaign_launch_items; Type: TABLE; Schema: public; Owner: postgres
 --
 
-CREATE TABLE public.bulk_ad_items (
+CREATE TABLE public.campaign_launch_items (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     job_id text NOT NULL,
     user_id uuid NOT NULL,
-    file_name text NOT NULL,
-    file_index integer NOT NULL,
-    adset_id text NOT NULL,
-    adset_name text,
+    "position" integer NOT NULL,
     ad_name text NOT NULL,
+    campaign_name text NOT NULL,
+    adset_name_template text NOT NULL,
+    media jsonb NOT NULL,
     status text DEFAULT 'pending'::text NOT NULL,
-    meta_ad_id text,
+    step text,
+    meta_campaign_id text,
     meta_creative_id text,
+    adsets jsonb DEFAULT '[]'::jsonb NOT NULL,
     error_message text,
     error_code text,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    bundle_id text,
-    bundle_name text,
-    slot_files jsonb,
-    is_multi_slot boolean DEFAULT false NOT NULL,
-    campaign_name text,
-    slot_media jsonb,
     error_details jsonb,
-    CONSTRAINT bulk_ad_items_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'uploading_media'::text, 'creating_creative'::text, 'creating_campaign'::text, 'creating_adsets'::text, 'creating_ad'::text, 'success'::text, 'error'::text, 'skipped'::text])))
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT campaign_launch_items_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'success'::text, 'error'::text])))
 );
 
 
-ALTER TABLE public.bulk_ad_items OWNER TO postgres;
+ALTER TABLE public.campaign_launch_items OWNER TO postgres;
 
 --
 -- Name: chat_conversations; Type: TABLE; Schema: public; Owner: postgres
@@ -12740,6 +15388,11 @@ CREATE TABLE public.chat_messages (
     action_type text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     completed_at timestamp with time zone,
+    feedback_rating smallint,
+    feedback_text text,
+    feedback_at timestamp with time zone,
+    CONSTRAINT chat_messages_feedback_rating_check CHECK ((feedback_rating = ANY (ARRAY['-1'::integer, 1]))),
+    CONSTRAINT chat_messages_feedback_text_check CHECK ((char_length(feedback_text) <= 2000)),
     CONSTRAINT chat_messages_role_check CHECK ((role = ANY (ARRAY['user'::text, 'assistant'::text, 'system'::text]))),
     CONSTRAINT chat_messages_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'complete'::text, 'partial'::text, 'failed'::text, 'cancelled'::text])))
 );
@@ -12831,6 +15484,32 @@ COMMENT ON COLUMN public.facebook_connections.picture_source_url IS 'URL origina
 
 
 --
+-- Name: folder_shares; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.folder_shares (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    folder_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    grantee_id uuid NOT NULL,
+    role text DEFAULT 'editor'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT folder_shares_not_self CHECK ((owner_id <> grantee_id)),
+    CONSTRAINT folder_shares_role_check CHECK ((role = ANY (ARRAY['editor'::text, 'viewer'::text])))
+);
+
+
+ALTER TABLE public.folder_shares OWNER TO postgres;
+
+--
+-- Name: TABLE folder_shares; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.folder_shares IS 'Quem tem a pasta (e tudo debaixo dela, hoje e depois). Gatilhos materializam em pack_shares (source_folder_id); as RPCs de pasta conferem o papel aqui (folder_access_role). Migration 181.';
+
+
+--
 -- Name: folders; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -12842,6 +15521,8 @@ CREATE TABLE public.folders (
     "position" integer DEFAULT 0 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    judgment jsonb,
+    CONSTRAINT folders_judgment_is_object CHECK (((judgment IS NULL) OR (jsonb_typeof(judgment) = 'object'::text))),
     CONSTRAINT folders_name_max_len CHECK ((char_length(name) <= 60)),
     CONSTRAINT folders_name_not_blank CHECK ((btrim(name) <> ''::text)),
     CONSTRAINT folders_no_self_parent CHECK (((parent_id IS NULL) OR (parent_id <> id)))
@@ -12862,6 +15543,13 @@ COMMENT ON TABLE public.folders IS 'Pasta da Biblioteca de packs. E de QUEM ORGA
 --
 
 COMMENT ON COLUMN public.folders.parent_id IS 'Pasta de cima (NULL = raiz). Ciclo e pai de outro usuario barrados por trg_folders_check_parent (migration 174).';
+
+
+--
+-- Name: COLUMN folders.judgment; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.folders.judgment IS 'Critério de julgamento que o pack herda ao entrar na pasta (ou numa subpasta sem critério próprio). NULL = não define. Migration 185.';
 
 
 --
@@ -12987,7 +15675,8 @@ CREATE TABLE public.pack_folder_members (
     user_id uuid NOT NULL,
     pack_id uuid NOT NULL,
     folder_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    contributed boolean DEFAULT false NOT NULL
 );
 
 
@@ -12998,6 +15687,13 @@ ALTER TABLE public.pack_folder_members OWNER TO postgres;
 --
 
 COMMENT ON TABLE public.pack_folder_members IS 'Vinculo pack->pasta, por usuario. A PK (user_id, pack_id) e onde mora a EXCLUSIVIDADE: um pack tem uma pasta so, por pessoa. Mover = upsert nessa chave.';
+
+
+--
+-- Name: COLUMN pack_folder_members.contributed; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.pack_folder_members.contributed IS 'true = o dono do pack o colocou na arvore de outra pessoa (pasta compartilhada): quem tem a pasta o recebe. So as RPCs da 181 escrevem true.';
 
 
 --
@@ -13012,6 +15708,7 @@ CREATE TABLE public.pack_shares (
     role text DEFAULT 'editor'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_folder_id uuid,
     CONSTRAINT pack_shares_not_self CHECK ((owner_id <> grantee_id)),
     CONSTRAINT pack_shares_role_check CHECK ((role = ANY (ARRAY['editor'::text, 'viewer'::text])))
 );
@@ -13038,6 +15735,13 @@ COMMENT ON COLUMN public.pack_shares.owner_id IS 'Denormalizado de packs.user_id
 --
 
 COMMENT ON COLUMN public.pack_shares.role IS 'editor = le e escreve (refresh, pausar, budget). viewer = somente leitura. O papel "dono" nao e representado aqui.';
+
+
+--
+-- Name: COLUMN pack_shares.source_folder_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.pack_shares.source_folder_id IS 'Pasta que originou este acesso (migration 181). NULL = concedido direto no pack. Linhas com origem sao mantidas pelos gatilhos; ninguem as edita pelo pack.';
 
 
 --
@@ -13193,39 +15897,6 @@ CREATE TABLE public.subscriptions (
 ALTER TABLE public.subscriptions OWNER TO postgres;
 
 --
--- Name: tags; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.tags (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    user_id uuid NOT NULL,
-    name text NOT NULL,
-    slug text GENERATED ALWAYS AS (translate(lower(btrim(regexp_replace(name, '\s+'::text, ' '::text, 'g'::text))), 'áàâãäéèêëíìîïóòôõöúùûüçñ'::text, 'aaaaaeeeeiiiiooooouuuucn'::text)) STORED,
-    color text DEFAULT 'chart1'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT tags_name_max_len CHECK ((char_length(name) <= 40)),
-    CONSTRAINT tags_name_not_blank CHECK ((btrim(name) <> ''::text))
-);
-
-
-ALTER TABLE public.tags OWNER TO postgres;
-
---
--- Name: TABLE tags; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON TABLE public.tags IS 'Vocabulario de tags do usuario (plano, sem namespace). slug e gerado e unico por usuario.';
-
-
---
--- Name: COLUMN tags.color; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.tags.color IS 'Token da paleta de tags (chart1..chart5). Validado no backend (TAG_COLORS) e mapeado em frontend/lib/tags/colors.ts.';
-
-
---
 -- Name: user_preferences; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -13283,6 +15954,22 @@ COMMENT ON COLUMN public.user_preferences.diagnostic_cost_metric IS 'Métrica de
 
 ALTER TABLE ONLY public.ad_accounts
     ADD CONSTRAINT ad_accounts_pkey PRIMARY KEY (id, user_id);
+
+
+--
+-- Name: ad_media_library ad_media_library_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.ad_media_library
+    ADD CONSTRAINT ad_media_library_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ad_media_library ad_media_library_unique_fingerprint; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.ad_media_library
+    ADD CONSTRAINT ad_media_library_unique_fingerprint UNIQUE (user_id, account_id, fingerprint);
 
 
 --
@@ -13382,11 +16069,19 @@ ALTER TABLE ONLY public.boards
 
 
 --
--- Name: bulk_ad_items bulk_ad_items_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+-- Name: campaign_launch_items campaign_launch_items_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
-ALTER TABLE ONLY public.bulk_ad_items
-    ADD CONSTRAINT bulk_ad_items_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.campaign_launch_items
+    ADD CONSTRAINT campaign_launch_items_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: campaign_launch_items campaign_launch_items_unique_position; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.campaign_launch_items
+    ADD CONSTRAINT campaign_launch_items_unique_position UNIQUE (job_id, "position");
 
 
 --
@@ -13443,6 +16138,30 @@ ALTER TABLE ONLY public.facebook_connections
 
 ALTER TABLE ONLY public.facebook_connections
     ADD CONSTRAINT facebook_connections_user_fb_unique UNIQUE (user_id, facebook_user_id);
+
+
+--
+-- Name: folder_shares folder_shares_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folder_shares
+    ADD CONSTRAINT folder_shares_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: folder_shares folder_shares_unique_grant; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folder_shares
+    ADD CONSTRAINT folder_shares_unique_grant UNIQUE (folder_id, grantee_id);
+
+
+--
+-- Name: folders folders_id_user_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folders
+    ADD CONSTRAINT folders_id_user_id_key UNIQUE (id, user_id);
 
 
 --
@@ -13608,6 +16327,13 @@ CREATE INDEX ad_accounts_user_connection_idx ON public.ad_accounts USING btree (
 --
 
 CREATE INDEX ad_accounts_user_idx ON public.ad_accounts USING btree (user_id);
+
+
+--
+-- Name: ad_media_library_user_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX ad_media_library_user_idx ON public.ad_media_library USING btree (user_id, updated_at DESC);
 
 
 --
@@ -13865,17 +16591,10 @@ CREATE INDEX boards_user_position_idx ON public.boards USING btree (user_id, "po
 
 
 --
--- Name: bulk_ad_items_bundle_idx; Type: INDEX; Schema: public; Owner: postgres
+-- Name: campaign_launch_items_user_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE INDEX bulk_ad_items_bundle_idx ON public.bulk_ad_items USING btree (job_id, bundle_id);
-
-
---
--- Name: bulk_ad_items_job_idx; Type: INDEX; Schema: public; Owner: postgres
---
-
-CREATE INDEX bulk_ad_items_job_idx ON public.bulk_ad_items USING btree (job_id);
+CREATE INDEX campaign_launch_items_user_idx ON public.campaign_launch_items USING btree (user_id, created_at DESC);
 
 
 --
@@ -13890,6 +16609,13 @@ CREATE INDEX chat_conversations_user_updated_idx ON public.chat_conversations US
 --
 
 CREATE INDEX chat_messages_conversation_idx ON public.chat_messages USING btree (conversation_id, created_at);
+
+
+--
+-- Name: chat_messages_feedback_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX chat_messages_feedback_idx ON public.chat_messages USING btree (feedback_at DESC) WHERE (feedback_at IS NOT NULL);
 
 
 --
@@ -13918,6 +16644,20 @@ CREATE INDEX facebook_connections_status_idx ON public.facebook_connections USIN
 --
 
 CREATE INDEX facebook_connections_user_idx ON public.facebook_connections USING btree (user_id);
+
+
+--
+-- Name: folder_shares_grantee_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX folder_shares_grantee_idx ON public.folder_shares USING btree (grantee_id);
+
+
+--
+-- Name: folder_shares_owner_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX folder_shares_owner_idx ON public.folder_shares USING btree (owner_id);
 
 
 --
@@ -14019,6 +16759,13 @@ CREATE INDEX pack_folder_members_folder_idx ON public.pack_folder_members USING 
 
 
 --
+-- Name: pack_folder_members_pack_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX pack_folder_members_pack_idx ON public.pack_folder_members USING btree (pack_id);
+
+
+--
 -- Name: pack_shares_grantee_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -14037,6 +16784,13 @@ CREATE INDEX pack_shares_owner_idx ON public.pack_shares USING btree (owner_id);
 --
 
 CREATE INDEX pack_shares_pack_idx ON public.pack_shares USING btree (pack_id);
+
+
+--
+-- Name: pack_shares_source_folder_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX pack_shares_source_folder_idx ON public.pack_shares USING btree (source_folder_id) WHERE (source_folder_id IS NOT NULL);
 
 
 --
@@ -14138,6 +16892,13 @@ CREATE TRIGGER chat_conversations_set_updated_at BEFORE UPDATE ON public.chat_co
 
 
 --
+-- Name: folder_shares set_folder_shares_updated_at; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER set_folder_shares_updated_at BEFORE UPDATE ON public.folder_shares FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
 -- Name: pack_shares set_pack_shares_updated_at; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -14173,10 +16934,24 @@ CREATE TRIGGER trg_facebook_connections_set_updated_at BEFORE UPDATE ON public.f
 
 
 --
+-- Name: folder_shares trg_folder_shares_sync; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_folder_shares_sync AFTER INSERT OR DELETE OR UPDATE ON public.folder_shares FOR EACH ROW EXECUTE FUNCTION public.trg_folder_shares_sync();
+
+
+--
 -- Name: folders trg_folders_check_parent; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
 CREATE TRIGGER trg_folders_check_parent BEFORE INSERT OR UPDATE OF parent_id ON public.folders FOR EACH ROW EXECUTE FUNCTION public.folders_check_parent();
+
+
+--
+-- Name: folders trg_folders_reparent_sync; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_folders_reparent_sync AFTER UPDATE OF parent_id ON public.folders FOR EACH ROW WHEN ((old.parent_id IS DISTINCT FROM new.parent_id)) EXECUTE FUNCTION public.trg_folders_reparent_sync();
 
 
 --
@@ -14191,6 +16966,27 @@ CREATE TRIGGER trg_folders_set_updated_at BEFORE UPDATE ON public.folders FOR EA
 --
 
 CREATE TRIGGER trg_google_accounts_set_updated_at BEFORE UPDATE ON public.google_accounts FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
+-- Name: pack_folder_members trg_pfm_sync_del; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pfm_sync_del AFTER DELETE ON public.pack_folder_members REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION public.trg_pack_folder_members_sync();
+
+
+--
+-- Name: pack_folder_members trg_pfm_sync_ins; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pfm_sync_ins AFTER INSERT ON public.pack_folder_members REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.trg_pack_folder_members_sync();
+
+
+--
+-- Name: pack_folder_members trg_pfm_sync_upd; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pfm_sync_upd AFTER UPDATE ON public.pack_folder_members REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.trg_pack_folder_members_sync();
 
 
 --
@@ -14213,6 +17009,14 @@ CREATE TRIGGER trg_subscriptions_updated_at BEFORE UPDATE ON public.subscription
 
 ALTER TABLE ONLY public.ad_accounts
     ADD CONSTRAINT ad_accounts_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.facebook_connections(id) ON DELETE SET NULL;
+
+
+--
+-- Name: ad_media_library ad_media_library_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.ad_media_library
+    ADD CONSTRAINT ad_media_library_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 
 --
@@ -14264,6 +17068,14 @@ ALTER TABLE ONLY public.board_groups
 
 
 --
+-- Name: campaign_launch_items campaign_launch_items_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.campaign_launch_items
+    ADD CONSTRAINT campaign_launch_items_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: chat_conversations chat_conversations_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -14301,6 +17113,30 @@ ALTER TABLE ONLY public.chat_user_leases
 
 ALTER TABLE ONLY public.facebook_connections
     ADD CONSTRAINT facebook_connections_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: folder_shares folder_shares_folder_owner_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folder_shares
+    ADD CONSTRAINT folder_shares_folder_owner_fkey FOREIGN KEY (folder_id, owner_id) REFERENCES public.folders(id, user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: folder_shares folder_shares_grantee_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folder_shares
+    ADD CONSTRAINT folder_shares_grantee_id_fkey FOREIGN KEY (grantee_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: folder_shares folder_shares_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folder_shares
+    ADD CONSTRAINT folder_shares_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 
 --
@@ -14368,6 +17204,14 @@ ALTER TABLE ONLY public.pack_shares
 
 
 --
+-- Name: pack_shares pack_shares_source_folder_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.pack_shares
+    ADD CONSTRAINT pack_shares_source_folder_fkey FOREIGN KEY (source_folder_id) REFERENCES public.folders(id) ON DELETE CASCADE;
+
+
+--
 -- Name: packs packs_sheet_integration_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -14400,27 +17244,6 @@ ALTER TABLE ONLY public.subscriptions
 
 
 --
--- Name: bulk_ad_items Users insert own bulk_ad_items; Type: POLICY; Schema: public; Owner: postgres
---
-
-CREATE POLICY "Users insert own bulk_ad_items" ON public.bulk_ad_items FOR INSERT WITH CHECK ((user_id = ( SELECT auth.uid() AS uid)));
-
-
---
--- Name: bulk_ad_items Users read own bulk_ad_items; Type: POLICY; Schema: public; Owner: postgres
---
-
-CREATE POLICY "Users read own bulk_ad_items" ON public.bulk_ad_items FOR SELECT USING ((user_id = ( SELECT auth.uid() AS uid)));
-
-
---
--- Name: bulk_ad_items Users update own bulk_ad_items; Type: POLICY; Schema: public; Owner: postgres
---
-
-CREATE POLICY "Users update own bulk_ad_items" ON public.bulk_ad_items FOR UPDATE USING ((user_id = ( SELECT auth.uid() AS uid)));
-
-
---
 -- Name: ad_accounts; Type: ROW SECURITY; Schema: public; Owner: postgres
 --
 
@@ -14431,6 +17254,19 @@ ALTER TABLE public.ad_accounts ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY ad_accounts_modify_own ON public.ad_accounts USING ((user_id = ( SELECT auth.uid() AS uid))) WITH CHECK ((user_id = ( SELECT auth.uid() AS uid)));
+
+
+--
+-- Name: ad_media_library; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.ad_media_library ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: ad_media_library ad_media_library_read_own; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY ad_media_library_read_own ON public.ad_media_library FOR SELECT USING ((user_id = ( SELECT auth.uid() AS uid)));
 
 
 --
@@ -14577,10 +17413,17 @@ CREATE POLICY boards_modify_own ON public.boards USING ((user_id = ( SELECT auth
 
 
 --
--- Name: bulk_ad_items; Type: ROW SECURITY; Schema: public; Owner: postgres
+-- Name: campaign_launch_items; Type: ROW SECURITY; Schema: public; Owner: postgres
 --
 
-ALTER TABLE public.bulk_ad_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.campaign_launch_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: campaign_launch_items campaign_launch_items_read_own; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY campaign_launch_items_read_own ON public.campaign_launch_items FOR SELECT USING ((user_id = ( SELECT auth.uid() AS uid)));
+
 
 --
 -- Name: chat_conversations; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -14645,6 +17488,33 @@ ALTER TABLE public.facebook_connections ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY facebook_connections_modify_own ON public.facebook_connections USING ((user_id = ( SELECT auth.uid() AS uid))) WITH CHECK ((user_id = ( SELECT auth.uid() AS uid)));
+
+
+--
+-- Name: folder_shares; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.folder_shares ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: folder_shares folder_shares_grantee_leave; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY folder_shares_grantee_leave ON public.folder_shares FOR DELETE USING ((grantee_id = ( SELECT auth.uid() AS uid)));
+
+
+--
+-- Name: folder_shares folder_shares_grantee_read; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY folder_shares_grantee_read ON public.folder_shares FOR SELECT USING ((grantee_id = ( SELECT auth.uid() AS uid)));
+
+
+--
+-- Name: folder_shares folder_shares_owner_all; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY folder_shares_owner_all ON public.folder_shares USING ((owner_id = ( SELECT auth.uid() AS uid))) WITH CHECK ((owner_id = ( SELECT auth.uid() AS uid)));
 
 
 --
@@ -14715,7 +17585,7 @@ ALTER TABLE public.pack_folder_members ENABLE ROW LEVEL SECURITY;
 -- Name: pack_folder_members pack_folder_members_modify_own; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY pack_folder_members_modify_own ON public.pack_folder_members USING ((user_id = ( SELECT auth.uid() AS uid))) WITH CHECK ((user_id = ( SELECT auth.uid() AS uid)));
+CREATE POLICY pack_folder_members_modify_own ON public.pack_folder_members USING ((user_id = ( SELECT auth.uid() AS uid))) WITH CHECK (((user_id = ( SELECT auth.uid() AS uid)) AND (NOT contributed)));
 
 
 --
@@ -14728,7 +17598,7 @@ ALTER TABLE public.pack_shares ENABLE ROW LEVEL SECURITY;
 -- Name: pack_shares pack_shares_grantee_leave; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY pack_shares_grantee_leave ON public.pack_shares FOR DELETE USING ((grantee_id = ( SELECT auth.uid() AS uid)));
+CREATE POLICY pack_shares_grantee_leave ON public.pack_shares FOR DELETE USING (((grantee_id = ( SELECT auth.uid() AS uid)) AND (source_folder_id IS NULL)));
 
 
 --
@@ -14844,8 +17714,6 @@ GRANT USAGE ON SCHEMA public TO service_role;
 --
 
 REVOKE ALL ON FUNCTION public.ad_metrics_enrichment_targets(p_user_id uuid, p_pack_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ad_metrics_enrichment_targets(p_user_id uuid, p_pack_id uuid) TO anon;
-GRANT ALL ON FUNCTION public.ad_metrics_enrichment_targets(p_user_id uuid, p_pack_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.ad_metrics_enrichment_targets(p_user_id uuid, p_pack_id uuid) TO service_role;
 
 
@@ -14929,8 +17797,6 @@ GRANT ALL ON FUNCTION public.ad_performance_parse_value(p_raw text) TO service_r
 --
 
 REVOKE ALL ON FUNCTION public.ad_performance_rollup_apply(p_keys public.ad_metric_key[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_apply(p_keys public.ad_metric_key[]) TO anon;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_apply(p_keys public.ad_metric_key[]) TO authenticated;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_apply(p_keys public.ad_metric_key[]) TO service_role;
 
 
@@ -14949,8 +17815,6 @@ GRANT ALL ON FUNCTION public.ad_performance_rollup_consistency_check(p_user_id u
 --
 
 REVOKE ALL ON FUNCTION public.ad_performance_rollup_rebuild(p_user_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_rebuild(p_user_id uuid) TO anon;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_rebuild(p_user_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_rebuild(p_user_id uuid) TO service_role;
 
 
@@ -14959,7 +17823,6 @@ GRANT ALL ON FUNCTION public.ad_performance_rollup_rebuild(p_user_id uuid) TO se
 --
 
 REVOKE ALL ON FUNCTION public.ad_performance_rollup_sync_ins() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_ins() TO anon;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_ins() TO authenticated;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_ins() TO service_role;
 
@@ -14969,7 +17832,6 @@ GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_ins() TO service_role;
 --
 
 REVOKE ALL ON FUNCTION public.ad_performance_rollup_sync_upd() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_upd() TO anon;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_upd() TO authenticated;
 GRANT ALL ON FUNCTION public.ad_performance_rollup_sync_upd() TO service_role;
 
@@ -15057,9 +17919,17 @@ GRANT ALL ON FUNCTION public.claim_job_processing(p_job_id text, p_user_id uuid,
 --
 
 REVOKE ALL ON FUNCTION public.clear_ad_metrics_enrichment(p_user_id uuid, p_pack_id uuid, p_dry_run boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.clear_ad_metrics_enrichment(p_user_id uuid, p_pack_id uuid, p_dry_run boolean) TO anon;
 GRANT ALL ON FUNCTION public.clear_ad_metrics_enrichment(p_user_id uuid, p_pack_id uuid, p_dry_run boolean) TO authenticated;
 GRANT ALL ON FUNCTION public.clear_ad_metrics_enrichment(p_user_id uuid, p_pack_id uuid, p_dry_run boolean) TO service_role;
+
+
+--
+-- Name: FUNCTION create_folder(p_name text, p_parent_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.create_folder(p_name text, p_parent_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.create_folder(p_name text, p_parent_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.create_folder(p_name text, p_parent_id uuid) TO service_role;
 
 
 --
@@ -15084,7 +17954,6 @@ GRANT ALL ON FUNCTION public.dissolve_folder(p_folder_id uuid) TO service_role;
 --
 
 REVOKE ALL ON FUNCTION public.fetch_entity_performance_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.fetch_entity_performance_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean) TO anon;
 GRANT ALL ON FUNCTION public.fetch_entity_performance_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean) TO authenticated;
 GRANT ALL ON FUNCTION public.fetch_entity_performance_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean) TO service_role;
 
@@ -15126,11 +17995,19 @@ GRANT ALL ON FUNCTION public.fetch_entity_performance_v171(p_user_id uuid, p_dat
 
 
 --
+-- Name: FUNCTION fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]) TO authenticated;
+GRANT ALL ON FUNCTION public.fetch_entity_performance_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_entity text, p_entity_id text, p_pack_ids uuid[], p_group_by text, p_include_curve boolean, p_series_days integer, p_include_custom boolean, p_lead_period_starts date[]) TO service_role;
+
+
+--
 -- Name: FUNCTION fetch_manager_performance_base_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean); Type: ACL; Schema: public; Owner: postgres
 --
 
 REVOKE ALL ON FUNCTION public.fetch_manager_performance_base_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.fetch_manager_performance_base_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO anon;
 GRANT ALL ON FUNCTION public.fetch_manager_performance_base_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO authenticated;
 GRANT ALL ON FUNCTION public.fetch_manager_performance_base_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO service_role;
 
@@ -15149,7 +18026,6 @@ GRANT ALL ON FUNCTION public.fetch_manager_performance_base_v155(p_user_id uuid,
 --
 
 REVOKE ALL ON FUNCTION public.fetch_manager_performance_series_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_group_keys text[], p_window integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.fetch_manager_performance_series_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_group_keys text[], p_window integer) TO anon;
 GRANT ALL ON FUNCTION public.fetch_manager_performance_series_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_group_keys text[], p_window integer) TO authenticated;
 GRANT ALL ON FUNCTION public.fetch_manager_performance_series_v145(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_group_keys text[], p_window integer) TO service_role;
 
@@ -15168,7 +18044,6 @@ GRANT ALL ON FUNCTION public.fetch_manager_performance_series_v171(p_user_id uui
 --
 
 REVOKE ALL ON FUNCTION public.fetch_manager_rankings_core_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.fetch_manager_rankings_core_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO anon;
 GRANT ALL ON FUNCTION public.fetch_manager_rankings_core_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO authenticated;
 GRANT ALL ON FUNCTION public.fetch_manager_rankings_core_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean) TO service_role;
 
@@ -15228,6 +18103,31 @@ GRANT ALL ON FUNCTION public.fetch_manager_rankings_v170(p_user_id uuid, p_date_
 
 
 --
+-- Name: FUNCTION fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]) TO authenticated;
+GRANT ALL ON FUNCTION public.fetch_manager_rankings_v184(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_account_ids text[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_action_type text, p_include_leadscore boolean, p_include_available_conversion_types boolean, p_limit integer, p_offset integer, p_order_by text, p_campaign_id text, p_include_custom boolean, p_thumb_public_prefix text, p_lead_period_starts date[]) TO service_role;
+
+
+--
+-- Name: FUNCTION folder_access_role(p_folder_id uuid, p_actor uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION folder_grants_desired(p_pack_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) TO service_role;
+
+
+--
 -- Name: FUNCTION folders_check_parent(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15254,6 +18154,15 @@ GRANT ALL ON FUNCTION public.handle_new_user_subscription() TO service_role;
 
 
 --
+-- Name: FUNCTION list_shared_folders(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.list_shared_folders() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.list_shared_folders() TO authenticated;
+GRANT ALL ON FUNCTION public.list_shared_folders() TO service_role;
+
+
+--
 -- Name: FUNCTION lookup_user_by_email(p_email text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15276,6 +18185,15 @@ GRANT ALL ON FUNCTION public.lookup_users_by_ids(p_user_ids uuid[]) TO service_r
 REVOKE ALL ON FUNCTION public.merge_ad_pack_inventory(p_user_id uuid, p_pack_id uuid, p_rows jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.merge_ad_pack_inventory(p_user_id uuid, p_pack_id uuid, p_rows jsonb) TO authenticated;
 GRANT ALL ON FUNCTION public.merge_ad_pack_inventory(p_user_id uuid, p_pack_id uuid, p_rows jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.move_packs_to_folder(p_pack_ids uuid[], p_folder_id uuid) TO service_role;
 
 
 --
@@ -15373,6 +18291,15 @@ GRANT ALL ON FUNCTION public.release_job_processing_lease(p_job_id text, p_user_
 
 
 --
+-- Name: FUNCTION rename_folder(p_folder_id uuid, p_name text); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.rename_folder(p_folder_id uuid, p_name text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.rename_folder(p_folder_id uuid, p_name text) TO authenticated;
+GRANT ALL ON FUNCTION public.rename_folder(p_folder_id uuid, p_name text) TO service_role;
+
+
+--
 -- Name: FUNCTION renew_job_processing_lease(p_job_id text, p_user_id uuid, p_owner text, p_lease_seconds integer); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15391,6 +18318,15 @@ GRANT ALL ON FUNCTION public.reorder_folders(p_folder_ids uuid[]) TO service_rol
 
 
 --
+-- Name: FUNCTION resolve_folder_judgment(p_folder_id uuid, p_own_only boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.resolve_folder_judgment(p_folder_id uuid, p_own_only boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.resolve_folder_judgment(p_folder_id uuid, p_own_only boolean) TO authenticated;
+GRANT ALL ON FUNCTION public.resolve_folder_judgment(p_folder_id uuid, p_own_only boolean) TO service_role;
+
+
+--
 -- Name: FUNCTION resolve_pack_access(p_pack_ids uuid[], p_actor_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15404,6 +18340,15 @@ GRANT ALL ON FUNCTION public.resolve_pack_access(p_pack_ids uuid[], p_actor_id u
 
 REVOKE ALL ON FUNCTION public.resolve_pack_mql_leadscore_min(p_user_id uuid, p_pack_ids uuid[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.resolve_pack_mql_leadscore_min(p_user_id uuid, p_pack_ids uuid[]) TO service_role;
+
+
+--
+-- Name: FUNCTION set_folder_judgment(p_folder_id uuid, p_judgment jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) TO service_role;
 
 
 --
@@ -15431,6 +18376,46 @@ GRANT ALL ON FUNCTION public.set_updated_at() TO service_role;
 
 REVOKE ALL ON FUNCTION public.sweep_stale_pack_refresh() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.sweep_stale_pack_refresh() TO service_role;
+
+
+--
+-- Name: FUNCTION sync_folder_pack_grants(p_pack_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.sync_folder_pack_grants(p_pack_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.sync_folder_pack_grants(p_pack_ids uuid[]) TO service_role;
+
+
+--
+-- Name: FUNCTION sync_folder_subtree_grants(p_folder_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.sync_folder_subtree_grants(p_folder_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.sync_folder_subtree_grants(p_folder_ids uuid[]) TO service_role;
+
+
+--
+-- Name: FUNCTION trg_folder_shares_sync(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_folder_shares_sync() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_folder_shares_sync() TO service_role;
+
+
+--
+-- Name: FUNCTION trg_folders_reparent_sync(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_folders_reparent_sync() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_folders_reparent_sync() TO service_role;
+
+
+--
+-- Name: FUNCTION trg_pack_folder_members_sync(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_pack_folder_members_sync() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_pack_folder_members_sync() TO service_role;
 
 
 --
@@ -15488,6 +18473,14 @@ GRANT ALL ON TABLE public.conversion_keys TO service_role;
 
 
 --
+-- Name: TABLE ad_pack_inventory; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.ad_pack_inventory TO authenticated;
+GRANT ALL ON TABLE public.ad_pack_inventory TO service_role;
+
+
+--
 -- Name: TABLE ad_transcriptions; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15497,20 +18490,38 @@ GRANT ALL ON TABLE public.ad_transcriptions TO service_role;
 
 
 --
+-- Name: TABLE ad_tags; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.ad_tags TO anon;
+GRANT ALL ON TABLE public.ad_tags TO authenticated;
+GRANT ALL ON TABLE public.ad_tags TO service_role;
+
+
+--
+-- Name: TABLE tags; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.tags TO anon;
+GRANT ALL ON TABLE public.tags TO authenticated;
+GRANT ALL ON TABLE public.tags TO service_role;
+
+
+--
+-- Name: TABLE ad_media_library; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE public.ad_media_library TO authenticated;
+GRANT ALL ON TABLE public.ad_media_library TO service_role;
+
+
+--
 -- Name: TABLE ad_metric_pack_map; Type: ACL; Schema: public; Owner: postgres
 --
 
 GRANT ALL ON TABLE public.ad_metric_pack_map TO anon;
 GRANT ALL ON TABLE public.ad_metric_pack_map TO authenticated;
 GRANT ALL ON TABLE public.ad_metric_pack_map TO service_role;
-
-
---
--- Name: TABLE ad_pack_inventory; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.ad_pack_inventory TO authenticated;
-GRANT ALL ON TABLE public.ad_pack_inventory TO service_role;
 
 
 --
@@ -15532,15 +18543,6 @@ GRANT ALL ON TABLE public.ad_sheet_integrations TO service_role;
 
 
 --
--- Name: TABLE ad_tags; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.ad_tags TO anon;
-GRANT ALL ON TABLE public.ad_tags TO authenticated;
-GRANT ALL ON TABLE public.ad_tags TO service_role;
-
-
---
 -- Name: TABLE board_groups; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15559,12 +18561,11 @@ GRANT ALL ON TABLE public.boards TO service_role;
 
 
 --
--- Name: TABLE bulk_ad_items; Type: ACL; Schema: public; Owner: postgres
+-- Name: TABLE campaign_launch_items; Type: ACL; Schema: public; Owner: postgres
 --
 
-GRANT ALL ON TABLE public.bulk_ad_items TO anon;
-GRANT ALL ON TABLE public.bulk_ad_items TO authenticated;
-GRANT ALL ON TABLE public.bulk_ad_items TO service_role;
+GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN ON TABLE public.campaign_launch_items TO authenticated;
+GRANT ALL ON TABLE public.campaign_launch_items TO service_role;
 
 
 --
@@ -15607,6 +18608,15 @@ GRANT ALL ON SEQUENCE public.conversion_keys_id_seq TO service_role;
 GRANT ALL ON TABLE public.facebook_connections TO anon;
 GRANT ALL ON TABLE public.facebook_connections TO authenticated;
 GRANT ALL ON TABLE public.facebook_connections TO service_role;
+
+
+--
+-- Name: TABLE folder_shares; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.folder_shares TO anon;
+GRANT ALL ON TABLE public.folder_shares TO authenticated;
+GRANT ALL ON TABLE public.folder_shares TO service_role;
 
 
 --
@@ -15707,15 +18717,6 @@ GRANT ALL ON TABLE public.subscriptions TO service_role;
 
 
 --
--- Name: TABLE tags; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.tags TO anon;
-GRANT ALL ON TABLE public.tags TO authenticated;
-GRANT ALL ON TABLE public.tags TO service_role;
-
-
---
 -- Name: TABLE user_preferences; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -15749,7 +18750,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON S
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO postgres;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO authenticated;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO service_role;
 
@@ -15788,5 +18788,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict IYEnJW1GkcuvWIPZCds190I9iL4Du0IVqzO0HceQGf1Uwm76hyxdGJpJ4GiL1aL
+\unrestrict b5PwschXcKbcAV8gw8JxQncfyae7eFSnTdc3PlYJXdfaHHT0ZkXDsKMJfOcXVH5
 

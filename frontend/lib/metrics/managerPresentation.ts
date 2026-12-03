@@ -1,8 +1,8 @@
 import type { MetricQualityTone } from "@/lib/utils/metricQuality";
 import { getMetricNumericValueOrNull, type MetricValueContext, type MetricValueSource } from "./calculations";
-import { getCustomTopValue, isCustomColumnKey } from "./customColumns";
+import { getCustomTopValue, isCustomColumnKey, parseCustomColumnKey } from "./customColumns";
 import { getActiveCustomColumn } from "./customColumnsRegistry";
-import { METRIC_DEFINITIONS, type MetricFormatKind } from "./definitions";
+import { isColorlessMetricKey, METRIC_DEFINITIONS, type MetricFormatKind } from "./definitions";
 import { formatMetricValueByKind } from "./formatMetricValueCore";
 import type { ManagerAverages, ManagerMetricKey } from "./manager";
 
@@ -10,6 +10,8 @@ export interface ManagerMetricTrendPresentation {
   useTrendMode: boolean;
   packAverage: number | null;
   inverseColors: boolean;
+  /** Sem comparação com a média: nem número nem barras ganham cor de qualidade. */
+  colorless: boolean;
 }
 
 export interface ManagerMetricDeltaPresentation {
@@ -101,18 +103,32 @@ function averageOf(averages: ManagerAverages, metric: ManagerMetricKey | string)
   return averages[metric as ManagerMetricKey] as number | null | undefined;
 }
 
+/**
+ * Métricas que não medem qualidade: o volume (impressões, resultados, MQLs...) só reflete
+ * quanto de verba o anúncio recebeu, e a frequência alta é fadiga, não acerto. Comparar
+ * com a média pintaria de verde o anúncio que apenas gastou mais. O gasto fica de fora
+ * porque tem modo próprio (tendência da série). A regra mora em `colorless` nas definições.
+ */
+export function isColorlessManagerMetric(metric: ManagerMetricKey | string): boolean {
+  // 140: a faceta MQLs de uma coluna vinculada é soma, como `mqls`.
+  if (isCustomColumnKey(metric)) return parseCustomColumnKey(metric)?.facet === "mqls";
+  return isColorlessMetricKey(metric);
+}
+
 export function getManagerMetricTrendPresentation(
   metric: ManagerMetricKey,
   averages: ManagerAverages,
 ): ManagerMetricTrendPresentation {
   const useTrendMode = metric === "spend";
   const rawAverage = averageOf(averages, metric);
-  const packAverage = useTrendMode || rawAverage == null || !Number.isFinite(rawAverage) ? null : rawAverage;
+  const colorless = isColorlessManagerMetric(metric);
+  const packAverage = useTrendMode || colorless || rawAverage == null || !Number.isFinite(rawAverage) ? null : rawAverage;
 
   return {
     useTrendMode,
     packAverage,
     inverseColors: isInverseManagerMetric(metric),
+    colorless,
   };
 }
 
@@ -201,6 +217,14 @@ export function formatManagerChildMetricValue(
       return Number(source.mqls || 0) > 0 ? formatManagerMetricValueLocal(metric, value, formatOptions) : "—";
     case "page_conv":
       return Number(source.lpv || 0) > 0 ? formatManagerMetricValueLocal(metric, value, formatOptions) : "—";
+    // Economia do lead: sem valor é "—", nunca 0 (o `?? 0` acima fabricaria "teto R$ 0,00").
+    case "cpl_ceiling":
+    case "cpl_actual":
+    case "leads_scored":
+    case "lead_margin": {
+      const raw = getMetricNumericValueOrNull(source, metric, options);
+      return raw == null ? "—" : formatManagerMetricValueLocal(metric, raw, formatOptions);
+    }
     default:
       return formatManagerMetricValueLocal(metric, value, formatOptions);
   }
@@ -240,7 +264,7 @@ export function compareManagerChildRows(
     const def = getActiveCustomColumn(column);
     const valueOf = (row: MetricValueSource): number => {
       if (!def) return 0;
-      if (def.facet === "top") return getCustomTopValue(row as { custom_histograms?: Record<string, Record<string, number>> }, def.mappingId)?.share ?? 0;
+      if (def.facet === "top") return getCustomTopValue(row as { custom_histograms?: Record<string, Record<string, number>> }, def)?.share ?? 0;
       return getMetricNumericValueOrNull(row, column) ?? 0;
     };
     const aValue = valueOf(a);

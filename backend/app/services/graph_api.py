@@ -2,6 +2,7 @@ import json
 import time
 import urllib.parse
 import logging
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple, Union
 import requests
 from app.core.config import META_GRAPH_BASE_URL
@@ -57,6 +58,86 @@ def _reconcile_verified_status(requested: str, verified: Optional[str]) -> Optio
     return value
 
 
+def compute_budget_target(
+    current_daily: Optional[int],
+    current_lifetime: Optional[int],
+    *,
+    mode: str,
+    percent: Optional[float] = None,
+    amount: Optional[int] = None,
+    budget_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Calcula o novo orçamento de UMA entidade a partir do valor VIGENTE (lido do Meta na
+    hora, não o da tela) — é isso que impede um "+10%" de incidir sobre valor velho.
+
+    Modos (valores em SUBUNIDADE da moeda; arredondamento ao centavo, meio para cima):
+    - percent: atual × (1 + percent/100). Vale para diário e total — cada um no seu tipo.
+    - delta:   atual + amount (amount pode ser negativo). Exige `budget_type`.
+    - fixed:   amount. Exige `budget_type`.
+    delta/fixed carregam dinheiro, e "R$ 50" num orçamento diário é outra grandeza que
+    "R$ 50" num total — por isso a entidade cujo tipo vigente difere do pedido é PULADA.
+
+    Retorna {"outcome": "write", "field", "value", "current"} | {"outcome": "unchanged", ...}
+    | {"outcome": "skipped", "reason": "no_own_budget"|"type_mismatch"}
+    | {"outcome": "failed", "reason": "invalid_value"}.
+    """
+    if current_daily is None and current_lifetime is None:
+        return {"outcome": "skipped", "reason": "no_own_budget"}
+    current_type = "daily" if current_daily is not None else "lifetime"
+    current = int(current_daily if current_daily is not None else current_lifetime)  # type: ignore[arg-type]
+    field = f"{current_type}_budget"
+
+    if mode == "percent":
+        factor = (Decimal(100) + Decimal(str(percent or 0))) / Decimal(100)
+        new_value = int((Decimal(current) * factor).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    elif mode in ("delta", "fixed"):
+        if budget_type != current_type:
+            return {"outcome": "skipped", "reason": "type_mismatch", "current_type": current_type}
+        new_value = current + int(amount or 0) if mode == "delta" else int(amount or 0)
+    else:
+        raise ValueError(f"modo de ajuste inválido: {mode}")
+
+    if new_value <= 0:
+        return {"outcome": "failed", "reason": "invalid_value", "field": field, "value": new_value, "current": current}
+    if new_value == current:
+        return {"outcome": "unchanged", "field": field, "value": new_value, "current": current}
+    return {"outcome": "write", "field": field, "value": new_value, "current": current}
+
+
+def _meta_error_text(err_obj: Dict[str, Any], fallback: str) -> str:
+    """Mensagem amigável da Meta (error_user_title/msg cobre mínimo de orçamento, limite
+    da conta etc.) antes da técnica — mesma preferência do fluxo individual."""
+    user_title = str(err_obj.get("error_user_title") or "").strip()
+    user_msg = str(err_obj.get("error_user_msg") or "").strip()
+    return " — ".join(p for p in (user_title, user_msg) if p) or str(err_obj.get("message") or "").strip() or fallback
+
+
+def _http_error_json(http_err: requests.exceptions.HTTPError) -> Dict[str, Any]:
+    """
+    Corpo JSON de um HTTPError, ou {} quando não há corpo ou ele não é JSON (502/504 do proxy
+    da Meta chegam em HTML). Um `.json()` solto dentro do `except HTTPError` levanta de dentro
+    do handler — o `except Exception` irmão não pega — e o lote inteiro vira 500 genérico.
+    """
+    response = http_err.response
+    if response is None or not response.content:
+        return {}
+    try:
+        data = response.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _budget_to_minor(value: Any) -> Optional[int]:
+    """Orçamento da Meta (string em subunidade) → int; ausente, zero ou ilegível → None."""
+    try:
+        minor = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return minor if minor > 0 else None
+
+
 def test_facebook_connection(access_token: str) -> Dict[str, Any]:
     """
     Testa se um token do Facebook está válido fazendo uma chamada simples à API.
@@ -84,7 +165,7 @@ def test_facebook_connection(access_token: str) -> Dict[str, Any]:
         return {'status': 'success', 'data': data}
         
     except requests.exceptions.HTTPError as http_err:
-        error_data = http_err.response.json() if http_err.response.content else {}
+        error_data = _http_error_json(http_err)
         error_code = error_data.get('error', {}).get('code')
         error_message = error_data.get('error', {}).get('message', '')
         
@@ -98,9 +179,14 @@ def test_facebook_connection(access_token: str) -> Dict[str, Any]:
         logger.exception("test_facebook_connection error: %s", err)
         return {'status': 'error', 'message': str(err)}
 
+# Campos do relatório de insights por anúncio (async). Fonte única: GraphAPI e MetaJobClient.
+AD_INSIGHTS_FIELDS = "actions,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,clicks,conversions,cost_per_conversion,cpm,ctr,frequency,impressions,inline_link_clicks,reach,spend,video_play_actions,video_thruplay_watched_actions,video_play_curve_actions,video_p50_watched_actions,video_p75_watched_actions,website_ctr"
+
+
 class GraphAPI:
-    def __init__(self, access_token: str, user_id: Optional[str] = None):
-        self.base_url = META_GRAPH_BASE_URL
+    def __init__(self, access_token: str, user_id: Optional[str] = None, base_url: Optional[str] = None):
+        # base_url permite a uma feature rodar em outra versão da Graph API sem mexer no resto.
+        self.base_url = base_url or META_GRAPH_BASE_URL
         self.access_token = access_token
         self.user_token = f"?access_token={access_token}"
         self.user_id = user_id
@@ -237,7 +323,7 @@ class GraphAPI:
         json_filters = [json.dumps(f) for f in filters] if filters else []
 
         payload = {
-            'fields': 'actions,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,clicks,conversions,cost_per_conversion,cpm,ctr,frequency,impressions,inline_link_clicks,reach,spend,video_play_actions,video_thruplay_watched_actions,video_play_curve_actions,video_p50_watched_actions,video_p75_watched_actions,website_ctr',
+            'fields': AD_INSIGHTS_FIELDS,
             'limit': self.limit,
             'level': self.level,
             'action_attribution_windows': self.action_attribution_windows,
@@ -746,7 +832,7 @@ class GraphAPI:
             return {"status": "success", "data": data}
 
         except requests.exceptions.HTTPError as http_err:
-            error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
+            error_data = _http_error_json(http_err)
             error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
             error_code = error_obj.get("code")
             error_message = error_obj.get("message") or str(http_err)
@@ -793,7 +879,7 @@ class GraphAPI:
                 "effective_status": (str(data.get("effective_status") or "").upper() or None),
             }
         except requests.exceptions.HTTPError as http_err:
-            error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
+            error_data = _http_error_json(http_err)
             error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
             error_code = error_obj.get("code")
             error_message = error_obj.get("message") or str(http_err)
@@ -836,18 +922,11 @@ class GraphAPI:
         if result.get("status") != "success":
             return result
 
-        def _to_minor(value: Any) -> Optional[int]:
-            try:
-                minor = int(str(value))
-            except (TypeError, ValueError):
-                return None
-            return minor if minor > 0 else None
-
         data = result.get("data") or {}
         return {
             "status": "success",
-            "daily_budget": _to_minor(data.get("daily_budget")),
-            "lifetime_budget": _to_minor(data.get("lifetime_budget")),
+            "daily_budget": _budget_to_minor(data.get("daily_budget")),
+            "lifetime_budget": _budget_to_minor(data.get("lifetime_budget")),
         }
 
     def update_entity_budget(
@@ -925,6 +1004,255 @@ class GraphAPI:
             "daily_budget": verify.get("daily_budget"),
             "lifetime_budget": verify.get("lifetime_budget"),
         }
+
+    def _batch_graph(
+        self,
+        items: List[Tuple[str, Dict[str, Any]]],
+        operation_name: str,
+        *,
+        deadline: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Envia sub-requests pela Meta Batch API (chunks de 50) e devolve o desfecho POR id:
+        {"status": "success", "results": {id: {"ok": bool, "body": dict, "error": dict}}}.
+
+        Falha do chunk inteiro (HTTP/timeout) vira erro em cada id do chunk — o caller decide
+        o que isso significa (num write, "não sei se aplicou": o verify responde). auth_error
+        (#190) em qualquer ponto aborta e é propagado — levando em `results` o desfecho dos
+        chunks que JÁ foram (num write, eles podem ter sido aplicados).
+
+        `deadline` (time.monotonic) interrompe ENTRE chunks: os ids não enviados ficam
+        ausentes de `results`.
+
+        É o ÚNICO laço de Batch API do arquivo — status e orçamento passam por aqui, para que
+        uma correção de parse (corpo não-JSON, item None, #190) valha para todos de uma vez.
+        """
+        results: Dict[str, Dict[str, Any]] = {}
+        for i in range(0, len(items), 50):
+            if deadline is not None and time.monotonic() > deadline:
+                logger.warning("%s: deadline estourado no chunk %d — parcial", operation_name, i // 50)
+                break
+            chunk = items[i : i + 50]
+            try:
+                resp = requests.post(
+                    self.base_url,
+                    params={"access_token": self.access_token, "include_headers": "false"},
+                    data={"batch": json.dumps([item for _, item in chunk])},
+                    timeout=60,
+                )
+                resp.raise_for_status()
+                log_meta_usage(resp, operation_name)
+                payload = resp.json()
+                if not isinstance(payload, list):
+                    logger.warning("%s: resposta inesperada do Meta: %s", operation_name, payload)
+                    for entity_id, _ in chunk:
+                        results[entity_id] = {"ok": False, "body": {}, "error": {"message": "Resposta inesperada da Meta"}}
+                    continue
+                for (entity_id, _), item in zip(chunk, payload):
+                    if item is None:
+                        results[entity_id] = {"ok": False, "body": {}, "error": {"message": "Sem resposta da Meta para este item"}}
+                        continue
+                    body_raw = item.get("body", "{}")
+                    try:
+                        body = json.loads(body_raw) if isinstance(body_raw, str) else (body_raw or {})
+                    except Exception:
+                        body = {}
+                    err_obj = body.get("error", {}) if isinstance(body, dict) else {}
+                    if err_obj.get("code") == 190:
+                        return {"status": "auth_error", "message": err_obj.get("message", "Token expirado"), "error": err_obj, "results": results}
+                    ok = item.get("code") == 200 and not err_obj
+                    results[entity_id] = {"ok": ok, "body": body if isinstance(body, dict) else {}, "error": err_obj}
+            except requests.exceptions.HTTPError as http_err:
+                # Corpo pode não ser JSON (502 do proxy da Meta em HTML): um .json() solto
+                # aqui levantaria de dentro do except e derrubaria o lote inteiro em 500.
+                error_data = _http_error_json(http_err)
+                error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+                if error_obj.get("code") == 190:
+                    return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj, "results": results}
+                logger.warning("%s HTTP error no chunk %d: %s", operation_name, i // 50, http_err)
+                for entity_id, _ in chunk:
+                    results[entity_id] = {"ok": False, "body": {}, "error": error_obj or {"message": "Falha de comunicação com a Meta"}}
+            except Exception as err:
+                logger.exception("%s error no chunk %d: %s", operation_name, i // 50, err)
+                for entity_id, _ in chunk:
+                    results[entity_id] = {"ok": False, "body": {}, "error": {"message": "Sem resposta da Meta (tempo esgotado ou conexão caiu)"}}
+        return {"status": "success", "results": results}
+
+    def batch_get_budget_configs(self, ids: List[str], entity_type: str) -> Dict[str, Any]:
+        """
+        Lê daily/lifetime_budget de vários adsets/campanhas via Batch GET (1 req/50).
+
+        Retorna {"status": "success", "configs": {id: {"daily_budget", "lifetime_budget"}},
+        "errors": {id: mensagem}} — id ilegível fica em `errors`, nunca em `configs`.
+        """
+        fields = self._BUDGET_CONFIG_FIELDS.get(entity_type)
+        if not fields:
+            return {"status": "error", "message": f"entity_type inválido para budget: {entity_type}"}
+        read = self._batch_graph(
+            [(str(eid), {"method": "GET", "relative_url": f"{eid}?fields={fields}"}) for eid in ids],
+            "GraphAPI.batch_get_budget_configs",
+        )
+        if read.get("status") != "success":
+            return read
+
+        configs: Dict[str, Dict[str, Optional[int]]] = {}
+        errors: Dict[str, str] = {}
+        for eid, res in (read.get("results") or {}).items():
+            if res.get("ok"):
+                body = res.get("body") or {}
+                configs[eid] = {
+                    "daily_budget": _budget_to_minor(body.get("daily_budget")),
+                    "lifetime_budget": _budget_to_minor(body.get("lifetime_budget")),
+                }
+            else:
+                errors[eid] = _meta_error_text(res.get("error") or {}, "Não foi possível ler o orçamento na Meta")
+        return {"status": "success", "configs": configs, "errors": errors}
+
+    def batch_update_entity_budget(
+        self,
+        ids: List[str],
+        entity_type: str,
+        *,
+        mode: str,
+        percent: Optional[float] = None,
+        amount: Optional[int] = None,
+        budget_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Ajuste de orçamento em lote (percentual, soma ou valor fixo) — o mesmo contrato do
+        `update_entity_budget` individual, em 3 viagens de Batch API em vez de 3 por entidade:
+
+        1. Lê o orçamento VIGENTE de todos (o cálculo parte dele, nunca do valor da tela).
+        2. Calcula o alvo de cada um (`compute_budget_target`) e escreve só os que mudam.
+        3. Relê TODOS os que tentaram escrever — inclusive os que voltaram com erro: um
+           timeout pode ter sido aplicado do lado da Meta, e só a releitura sabe. É isso que
+           torna o "tentar de novo" seguro num ajuste percentual (nunca aplica +10% duas vezes).
+
+        Resultado parcial NÃO é desfeito: cada entidade tem o seu desfecho.
+
+        Retorna {"status": "success", "items": [{id, outcome, reason?, message?,
+        before_daily, before_lifetime, daily_budget, lifetime_budget, verified}]}, com
+        outcome ∈ updated | unchanged | skipped | failed. auth_error é propagado.
+        """
+        items: Dict[str, Dict[str, Any]] = {}
+        ordered = [str(i) for i in ids]
+
+        pre = self.batch_get_budget_configs(ordered, entity_type)
+        if pre.get("status") != "success":
+            return pre
+        configs = pre.get("configs") or {}
+        read_errors = pre.get("errors") or {}
+
+        writes: Dict[str, Tuple[str, int]] = {}
+        write_results: Dict[str, Dict[str, Any]] = {}
+        for eid in ordered:
+            if eid not in configs:
+                items[eid] = {
+                    "id": eid, "outcome": "failed", "reason": "read_failed",
+                    "message": read_errors.get(eid) or "Não foi possível ler o orçamento na Meta",
+                }
+                continue
+            cfg = configs[eid]
+            base = {
+                "id": eid,
+                "before_daily": cfg.get("daily_budget"),
+                "before_lifetime": cfg.get("lifetime_budget"),
+                "daily_budget": cfg.get("daily_budget"),
+                "lifetime_budget": cfg.get("lifetime_budget"),
+                "verified": True,
+            }
+            target = compute_budget_target(
+                cfg.get("daily_budget"), cfg.get("lifetime_budget"),
+                mode=mode, percent=percent, amount=amount, budget_type=budget_type,
+            )
+            outcome = target["outcome"]
+            if outcome == "write":
+                writes[eid] = (target["field"], int(target["value"]))
+                items[eid] = base
+            elif outcome == "unchanged":
+                items[eid] = {**base, "outcome": "unchanged"}
+            elif outcome == "skipped":
+                items[eid] = {**base, "outcome": "skipped", "reason": target["reason"]}
+            else:
+                items[eid] = {
+                    **base, "outcome": "failed", "reason": target["reason"],
+                    "message": "O valor resultante ficaria zero ou negativo.",
+                }
+
+        if writes:
+            write = self._batch_graph(
+                [(eid, {"method": "POST", "relative_url": eid, "body": f"{field}={value}"}) for eid, (field, value) in writes.items()],
+                f"GraphAPI.batch_update_{entity_type}_budget",
+            )
+            # Token caiu NO MEIO dos writes (ou no verify): os chunks anteriores podem ter sido
+            # aplicados. Devolver auth_error inteiro jogaria isso fora — a tela veria um 401
+            # "nada aconteceu" e ofereceria repetir um percentual já aplicado. Cada item sai com
+            # o desfecho que se sabe; o que ficou sem resposta vira "unconfirmed".
+            auth_lost = write.get("status") == "auth_error"
+            if write.get("status") not in ("success", "auth_error"):
+                return write
+            write_results = write.get("results") or {}
+
+            verified_configs: Dict[str, Dict[str, Optional[int]]] = {}
+            if not auth_lost:
+                verify = self.batch_get_budget_configs(list(writes.keys()), entity_type)
+                auth_lost = verify.get("status") == "auth_error"
+                if verify.get("status") == "success":
+                    verified_configs = verify.get("configs") or {}
+
+            for eid, (field, value) in writes.items():
+                wres = write_results.get(eid) or {"ok": False, "error": {}}
+                read_back = verified_configs.get(eid)
+                if read_back is not None:
+                    applied = read_back.get(field) == value
+                    if wres.get("ok") or applied:
+                        items[eid].update({
+                            "outcome": "updated", "verified": True,
+                            "daily_budget": read_back.get("daily_budget"),
+                            "lifetime_budget": read_back.get("lifetime_budget"),
+                        })
+                    else:
+                        # Recusado e a releitura confirma que nada mudou: vale o valor lido.
+                        items[eid].update({
+                            "outcome": "failed", "reason": "meta_error",
+                            "message": _meta_error_text(wres.get("error") or {}, "A Meta recusou a alteração"),
+                            "daily_budget": read_back.get("daily_budget"),
+                            "lifetime_budget": read_back.get("lifetime_budget"),
+                        })
+                elif wres.get("ok"):
+                    # Write aceito, releitura falhou: sem verdade lida — caller não persiste.
+                    items[eid].update({"outcome": "updated", "verified": False, "daily_budget": None, "lifetime_budget": None})
+                elif not (wres.get("error") or {}).get("code"):
+                    # Nem resposta da Meta no write nem releitura: pode ter sido aplicado.
+                    # Repetir um percentual às cegas aplicaria duas vezes — a UI avisa.
+                    items[eid].update({
+                        "outcome": "failed", "reason": "unconfirmed",
+                        "message": (
+                            "A conexão com o Facebook expirou no meio do lote: a alteração pode ter sido aplicada. Reconecte e confira o valor antes de repetir."
+                            if auth_lost
+                            else "Sem confirmação da Meta: a alteração pode ter sido aplicada. Confira o valor antes de tentar de novo."
+                        ),
+                    })
+                else:
+                    items[eid].update({
+                        "outcome": "failed", "reason": "meta_error",
+                        "message": _meta_error_text(wres.get("error") or {}, "A Meta recusou a alteração"),
+                    })
+
+        # Uma linha por falha, com o erro da Meta — o resumo do log de ação corta em 300
+        # caracteres, e é aqui que o suporte acha o code/subcode de cada item.
+        for eid in ordered:
+            item = items.get(eid) or {}
+            if item.get("outcome") != "failed":
+                continue
+            raw = (write_results.get(eid) or {}).get("error")
+            logger.warning(
+                "batch_update_entity_budget: %s %s falhou (%s): %s | meta=%s",
+                entity_type, eid, item.get("reason"), item.get("message"),
+                sanitize_error_dict_for_log(raw) if raw else None,
+            )
+
+        return {"status": "success", "items": [items[eid] for eid in ordered if eid in items]}
 
     # effective_status que indicam pausa herdada de um PAI, por tipo de entidade.
     # Ativar a própria entidade não resolve entrega nesses casos — o pai é o bloqueador.
@@ -1112,53 +1440,17 @@ class GraphAPI:
         statuses: Dict[str, Any] = {}
         if not ad_ids:
             return {"status": "success", "statuses": statuses}
-
-        batch_url = self.base_url  # https://graph.facebook.com/v24.0/
-        for i in range(0, len(ad_ids), 50):
-            if deadline is not None and time.monotonic() > deadline:
-                logger.warning("batch_get_effective_status: deadline estourado no chunk %d — parcial fail-open", i // 50)
-                break
-            chunk = ad_ids[i : i + 50]
-            batch_items = [
-                {"method": "GET", "relative_url": f"{ad_id}?fields=effective_status"}
-                for ad_id in chunk
-            ]
-            try:
-                resp = requests.post(
-                    batch_url,
-                    params={"access_token": self.access_token, "include_headers": "false"},
-                    data={"batch": json.dumps(batch_items)},
-                    timeout=60,
-                )
-                resp.raise_for_status()
-                log_meta_usage(resp, "GraphAPI.batch_get_effective_status")
-                results = resp.json()
-                if not isinstance(results, list):
-                    logger.warning("batch_get_effective_status: resposta inesperada do Meta: %s", results)
-                    continue  # fail-open: chunk sem status → não bloqueia
-                for ad_id, item in zip(chunk, results):
-                    if item is None:
-                        continue
-                    body_raw = item.get("body", "{}")
-                    try:
-                        body_data = json.loads(body_raw) if isinstance(body_raw, str) else (body_raw or {})
-                    except Exception:
-                        body_data = {}
-                    err_obj = body_data.get("error", {}) if isinstance(body_data, dict) else {}
-                    if err_obj.get("code") == 190:
-                        return {"status": "auth_error", "message": err_obj.get("message", "Token expirado"), "error": err_obj}
-                    if item.get("code") == 200 and isinstance(body_data, dict):
-                        statuses[str(ad_id)] = str(body_data.get("effective_status") or "").upper() or None
-                    # code != 200 → deixa ausente (fail-open)
-            except requests.exceptions.HTTPError as http_err:
-                error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
-                error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
-                if error_obj.get("code") == 190:
-                    return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj}
-                logger.warning("batch_get_effective_status HTTP error no chunk %d: %s", i // 50, http_err)
-                # fail-open: chunk inteiro fica ausente → não bloqueia
-            except Exception as err:
-                logger.exception("batch_get_effective_status error no chunk %d: %s", i // 50, err)
+        read = self._batch_graph(
+            [(str(ad_id), {"method": "GET", "relative_url": f"{ad_id}?fields=effective_status"}) for ad_id in ad_ids],
+            "GraphAPI.batch_get_effective_status",
+            deadline=deadline,
+        )
+        if read.get("status") != "success":
+            return {key: value for key, value in read.items() if key != "results"}
+        for ad_id, res in (read.get("results") or {}).items():
+            # Falha de leitura → ausente (fail-open: não bloqueia o write).
+            if res.get("ok"):
+                statuses[ad_id] = str((res.get("body") or {}).get("effective_status") or "").upper() or None
         return {"status": "success", "statuses": statuses}
 
     def get_ad_statuses_by_parent(
@@ -1222,7 +1514,7 @@ class GraphAPI:
                 params = {}
             return {"status": "success", "statuses": statuses}
         except requests.exceptions.HTTPError as http_err:
-            error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
+            error_data = _http_error_json(http_err)
             error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
             if error_obj.get("code") == 190:
                 return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj}
@@ -1277,7 +1569,7 @@ class GraphAPI:
                     if row_id:
                         statuses[row_id] = str(row.get("effective_status") or "").upper() or None
             except requests.exceptions.HTTPError as http_err:
-                error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
+                error_data = _http_error_json(http_err)
                 error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
                 if error_obj.get("code") == 190:
                     return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj}
@@ -1368,7 +1660,7 @@ class GraphAPI:
                 params = {}
             return {"status": "success", "statuses": statuses}
         except requests.exceptions.HTTPError as http_err:
-            error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
+            error_data = _http_error_json(http_err)
             error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
             if error_obj.get("code") == 190:
                 return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj}
@@ -1515,79 +1807,23 @@ class GraphAPI:
         failed_ids: List[str] = []
         if not ad_ids:
             return {"status": "success", "updated_ids": updated_ids, "failed_ids": failed_ids}
-
-        batch_url = self.base_url  # https://graph.facebook.com/v24.0/
-        for i in range(0, len(ad_ids), 50):
-            chunk = ad_ids[i : i + 50]
-            batch_items = [
-                {"method": "POST", "relative_url": str(ad_id), "body": f"status={status}"}
-                for ad_id in chunk
-            ]
-            try:
-                resp = requests.post(
-                    batch_url,
-                    params={"access_token": self.access_token, "include_headers": "false"},
-                    data={"batch": json.dumps(batch_items)},
-                    timeout=60,
-                )
-                resp.raise_for_status()
-                log_meta_usage(resp, "GraphAPI.batch_update_ad_status")
-                results = resp.json()
-
-                if not isinstance(results, list):
-                    logger.warning("batch_update_ad_status: resposta inesperada do Meta: %s", results)
-                    for ad_id in chunk:
-                        failed_ids.append(str(ad_id))
-                    continue
-
-                for ad_id, item in zip(chunk, results):
-                    if item is None:
-                        failed_ids.append(str(ad_id))
-                        continue
-
-                    code = item.get("code")
-                    body_raw = item.get("body", "{}")
-                    try:
-                        body_data = json.loads(body_raw) if isinstance(body_raw, str) else (body_raw or {})
-                    except Exception:
-                        body_data = {}
-
-                    err_obj = body_data.get("error", {}) if isinstance(body_data, dict) else {}
-                    if err_obj.get("code") == 190:
-                        return {"status": "auth_error", "message": err_obj.get("message", "Token expirado"), "error": err_obj}
-
-                    if code == 200 and not err_obj:
-                        updated_ids.append(str(ad_id))
-                    else:
-                        logger.warning("batch_update_ad_status: ad_id=%s code=%s erro=%s", ad_id, code, err_obj)
-                        failed_ids.append(str(ad_id))
-
-            except requests.exceptions.HTTPError as http_err:
-                error_data = http_err.response.json() if http_err.response is not None and http_err.response.content else {}
-                error_obj = error_data.get("error", {}) if isinstance(error_data, dict) else {}
-                if error_obj.get("code") == 190:
-                    return {"status": "auth_error", "message": error_obj.get("message", "Token expirado"), "error": error_obj}
-                logger.warning("batch_update_ad_status HTTP error no chunk %d: %s", i // 50, http_err)
-                for ad_id in chunk:
-                    failed_ids.append(str(ad_id))
-            except Exception as err:
-                logger.exception("batch_update_ad_status error no chunk %d: %s", i // 50, err)
-                for ad_id in chunk:
-                    failed_ids.append(str(ad_id))
-
+        write = self._batch_graph(
+            [(str(ad_id), {"method": "POST", "relative_url": str(ad_id), "body": f"status={status}"}) for ad_id in ad_ids],
+            "GraphAPI.batch_update_ad_status",
+        )
+        if write.get("status") != "success":
+            return {key: value for key, value in write.items() if key != "results"}
+        results = write.get("results") or {}
+        for ad_id in (str(a) for a in ad_ids):
+            res = results.get(ad_id) or {"ok": False, "error": {}}
+            if res.get("ok"):
+                updated_ids.append(ad_id)
+            else:
+                logger.warning("batch_update_ad_status: ad_id=%s erro=%s", ad_id, sanitize_error_dict_for_log(res.get("error") or {}))
+                failed_ids.append(ad_id)
         return {"status": "success", "updated_ids": updated_ids, "failed_ids": failed_ids}
 
     ## BULK CREATE ADS
-
-    def get_ad_parent_info(self, ad_id: str) -> Dict[str, Any]:
-        """Retorna campaign_id, adset_id e account_id de um anuncio."""
-        return self._handle_graph_request(
-            method="GET",
-            path=ad_id,
-            operation_name="GraphAPI.get_ad_parent_info",
-            params={"fields": "id,name,campaign_id,adset_id,account_id"},
-            timeout=30,
-        )
 
     def get_ad_account(self, act_id: str) -> Dict[str, Any]:
         """Valida se o token atual possui acesso a uma conta de anúncios."""
@@ -1641,23 +1877,28 @@ class GraphAPI:
             "dsa_beneficiary,dsa_payor,"
             "regional_regulated_categories,regional_regulation_identities"
         )
-        return self._handle_graph_request(
-            method="GET",
-            path=f"{campaign_id}/adsets",
-            operation_name="GraphAPI.get_adsets_for_campaign",
-            params={"fields": fields, "limit": 50},
-            timeout=30,
-        )
-
-    def create_campaign(self, act_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Cria uma nova campanha na conta de anuncios."""
-        return self._handle_graph_request(
-            method="POST",
-            path=f"{act_id}/campaigns",
-            operation_name="GraphAPI.create_campaign",
-            json_payload=params,
-            timeout=60,
-        )
+        # shortcut: segue o cursor até 20 páginas de 50 (1.000 conjuntos); campanha maior fica truncada.
+        rows: List[Dict[str, Any]] = []
+        after: Optional[str] = None
+        for _ in range(20):
+            params: Dict[str, Any] = {"fields": fields, "limit": 50}
+            if after:
+                params["after"] = after
+            result = self._handle_graph_request(
+                method="GET",
+                path=f"{campaign_id}/adsets",
+                operation_name="GraphAPI.get_adsets_for_campaign",
+                params=params,
+                timeout=30,
+            )
+            if result.get("status") != "success":
+                return result
+            body = result.get("data") or {}
+            rows.extend(body.get("data") or [])
+            after = ((body.get("paging") or {}).get("cursors") or {}).get("after")
+            if not (body.get("paging") or {}).get("next") or not after:
+                break
+        return {"status": "success", "data": {"data": rows}}
 
     def copy_adset(self, source_adset_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """Copia um adset existente para outra campanha via POST /{id}/copies."""
@@ -1667,6 +1908,17 @@ class GraphAPI:
             operation_name="GraphAPI.copy_adset",
             json_payload=params,
             timeout=60,
+        )
+
+    def get_copies(self, source_id: str) -> Dict[str, Any]:
+        """GET /{id}/copies (campanha, conjunto ou anúncio): cópias já feitas do objeto.
+        Serve para achar a cópia criada por um POST /copies cuja resposta se perdeu."""
+        return self._handle_graph_request(
+            method="GET",
+            path=f"{source_id}/copies",
+            operation_name="GraphAPI.get_copies",
+            params={"fields": "id,name,created_time", "limit": 100},
+            timeout=30,
         )
 
     def copy_campaign(self, source_campaign_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1691,17 +1943,6 @@ class GraphAPI:
             timeout=60,
         )
 
-    def get_async_session(self, session_id: str) -> Dict[str, Any]:
-        """Le o estado de uma async session (usado para pollar deep copies)."""
-        fields = "id,status,percent_completed,result,error_code,exception,complete_time,start_time,method,uri"
-        return self._handle_graph_request(
-            method="GET",
-            path=session_id,
-            operation_name="GraphAPI.get_async_session",
-            params={"fields": fields},
-            timeout=15,
-        )
-
     def update_campaign(self, campaign_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """PATCH-like: POST /{campaign_id} com os campos a alterar (name, daily_budget, status, ...)."""
         return self._handle_graph_request(
@@ -1722,40 +1963,6 @@ class GraphAPI:
             timeout=30,
         )
 
-    def delete_object(self, object_id: str) -> Dict[str, Any]:
-        """DELETE /{id} — usado para apagar adsets nao-selecionados e ads copiados."""
-        return self._handle_graph_request(
-            method="DELETE",
-            path=object_id,
-            operation_name="GraphAPI.delete_object",
-            timeout=30,
-        )
-
-    def list_campaign_adsets_with_source(self, campaign_id: str) -> Dict[str, Any]:
-        """
-        Lista adsets de uma campanha incluindo source_adset (entidade da qual foram copiados).
-        Usado apos /copies pra mapear source_adset_id -> copied_adset_id.
-        """
-        fields = "id,name,status,end_time,start_time,source_adset{id}"
-        return self._handle_graph_request(
-            method="GET",
-            path=f"{campaign_id}/adsets",
-            operation_name="GraphAPI.list_campaign_adsets_with_source",
-            params={"fields": fields, "limit": 100},
-            timeout=30,
-        )
-
-    def list_adset_ads_with_source(self, adset_id: str) -> Dict[str, Any]:
-        """Lista ads de um adset incluindo source_ad — usado pra DELETE em massa pos-copia."""
-        fields = "id,name,status,source_ad{id}"
-        return self._handle_graph_request(
-            method="GET",
-            path=f"{adset_id}/ads",
-            operation_name="GraphAPI.list_adset_ads_with_source",
-            params={"fields": fields, "limit": 100},
-            timeout=30,
-        )
-
     def create_adset(self, act_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """Cria um novo conjunto de anuncios na conta."""
         return self._handle_graph_request(
@@ -1766,18 +1973,55 @@ class GraphAPI:
             timeout=60,
         )
 
-    def get_ad_creative_details(self, ad_id: str) -> Dict[str, Any]:
-        # dsa_* nao sao campos do no AdCreative na Graph API (usar nivel de anuncio/conta se necessario).
+    def get_launch_template_ad(self, ad_id: str) -> Dict[str, Any]:
+        """Anúncio modelo da duplicação: hierarquia + campos de fidelidade (ad e criativo).
+
+        Nomes validados no SDK oficial v26 (ad.py / adcreative.py). O criativo inclui
+        degrees_of_freedom_spec e contextual_multi_ads para o fallback de criação
+        manual; o caminho principal (POST /{ad_id}/copies) herda tudo por construção.
+        """
         fields = (
-            "id,name,creative{actor_id,body,title,call_to_action,call_to_action_type,"
-            "link_url,url_tags,object_type,asset_feed_spec,image_hash,"
-            "image_url,video_id,thumbnail_url,object_story_spec}"
+            "id,name,campaign_id,adset_id,account_id,tracking_specs,conversion_domain,"
+            "creative{id,name,body,title,call_to_action_type,link_url,url_tags,object_type,"
+            "asset_feed_spec,image_hash,image_url,video_id,thumbnail_url,object_story_spec,"
+            "instagram_user_id,degrees_of_freedom_spec,contextual_multi_ads,media_sourcing_spec}"
         )
         return self._handle_graph_request(
             method="GET",
             path=ad_id,
-            operation_name="GraphAPI.get_ad_creative_details",
+            operation_name="GraphAPI.get_launch_template_ad",
             params={"fields": fields},
+            timeout=30,
+        )
+
+    def copy_ad(self, source_ad_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """POST /{ad_id}/copies — params: adset_id, status_option, rename_options,
+        creative_parameters (sobrescrita de nível de cima do criativo)."""
+        return self._handle_graph_request(
+            method="POST",
+            path=f"{source_ad_id}/copies",
+            operation_name="GraphAPI.copy_ad",
+            json_payload=params,
+            timeout=60,
+        )
+
+    def update_ad(self, ad_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """PATCH-like: POST /{ad_id} com os campos a alterar (name, status, ...)."""
+        return self._handle_graph_request(
+            method="POST",
+            path=ad_id,
+            operation_name="GraphAPI.update_ad",
+            json_payload=params,
+            timeout=30,
+        )
+
+    def get_video_thumbnails(self, video_id: str) -> Dict[str, Any]:
+        """Frames que a Meta gerou para o vídeo (is_preferred marca a capa sugerida)."""
+        return self._handle_graph_request(
+            method="GET",
+            path=f"{video_id}/thumbnails",
+            operation_name="GraphAPI.get_video_thumbnails",
+            params={"fields": "id,is_preferred,uri,width,height"},
             timeout=30,
         )
 

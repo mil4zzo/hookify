@@ -15,7 +15,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 TS = ROOT / "frontend" / "lib" / "metrics" / "definitions.ts"
 MD = ROOT / "backend" / "app" / "services" / "chat" / "metrics_dictionary.md"
-EXCLUDED = {"score"}
+from app.services.chat.criteria import NOT_IN_CHAT_METRICS
+
+# score: nota do Explorer; NOT_IN_CHAT_METRICS: economia do lead, dita "fora do alcance" no .md
+EXCLUDED = {"score", *NOT_IN_CHAT_METRICS}
 
 
 def _registry_keys() -> set:

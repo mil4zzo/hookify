@@ -1,12 +1,17 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { EMPTY_RULE_TREE, type RuleTree } from "@/lib/rules/types";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { IconArrowsMaximize, IconArrowsMinimize } from "@tabler/icons-react";
 import { AppDialog } from "@/components/common/AppDialog";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils/cn";
 import { ExpandedChildrenRow } from "@/components/manager/ExpandedChildrenRow";
 import { CampaignChildrenRow } from "@/components/manager/CampaignChildrenRow";
-import { ManagerDrillBreadcrumb, KIND_LABEL, type DrillCrumb } from "@/components/manager/ManagerDrillBreadcrumb";
+import { ManagerDrillBreadcrumb, type DrillCrumb } from "@/components/manager/ManagerDrillBreadcrumb";
 import { useDrillState } from "@/lib/manager/useDrillState";
 import { useAdVariations, useAdsetChildren } from "@/lib/api/hooks";
 import type { ManagerColumnType } from "@/components/common/ManagerColumnFilter";
@@ -28,12 +33,6 @@ interface ManagerDrillModalProps {
   onSelectAd: (ad: RankingsItem) => void;
 }
 
-const KIND_TITLE: Record<"campaign" | "adset" | "adname", string> = {
-  campaign: "Conjuntos da campanha",
-  adset: "Anúncios do conjunto",
-  adname: "Variações do anúncio",
-};
-
 export function ManagerDrillModal({
   dateStart,
   dateStop,
@@ -47,7 +46,24 @@ export function ManagerDrillModal({
   mqlLeadscoreMin = null,
   onSelectAd,
 }: ManagerDrillModalProps) {
-  const { stack, isOpen, current, push, popTo, close } = useDrillState();
+  const t = useTranslations("manager.drill");
+  const { stack, isOpen, current, push, popTo, close: closeDrill } = useDrillState();
+  const queryClient = useQueryClient();
+
+  // Pausar/ativar dentro do drill patcha só as linhas de anúncio e marca as linhas de grupo
+  // (ad_name, conjunto, campanha) como obsoletas SEM refetch — o contador "ativos / total" da
+  // tabela de trás continuava velho porque ela já estava montada e nada a recarregava. Ao
+  // fechar, recarrega só o que foi marcado (sem pausa no drill = zero request extra).
+  const close = () => {
+    closeDrill();
+    void queryClient.refetchQueries({
+      queryKey: ["analytics", "rankings"],
+      type: "active",
+      predicate: (query) => query.state.isInvalidated,
+    });
+  };
+  // Tela cheia = o modal ocupa a janela inteira menos uma margem de 1rem (nunca encosta nas bordas).
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Filtros locais de coluna por nível atual — resetam ao trocar de step (chave de currentKey).
   const currentKey = current ? `${current.kind}:${current.id}` : null;
@@ -57,9 +73,9 @@ export function ManagerDrillModal({
   }, [currentKey]);
 
   const title = useMemo(() => {
-    if (!current) return "Drill";
-    return KIND_TITLE[current.kind];
-  }, [current]);
+    if (!current) return t("fallbackTitle");
+    return t(`title.${current.kind}`);
+  }, [current, t]);
 
   // Nomes dos ancestrais vêm das linhas-filhas já carregadas pelo corpo do modal (mesma
   // queryKey → cache do TanStack, sem request extra). É a única fonte que sabe se o nível
@@ -83,8 +99,6 @@ export function ManagerDrillModal({
     return { campaign: [...campaigns], adset: [...adsets] };
   }, [childrenRows]);
 
-  const currentNoun = current ? KIND_LABEL[current.kind].toLowerCase() : "item";
-
   const crumbs = useMemo<DrillCrumb[]>(
     () =>
       stack.map((step, index) => {
@@ -93,19 +107,18 @@ export function ManagerDrillModal({
         // descrevem o próprio nível, não o pai.
         const observed = !isLast && step.kind !== "adname" ? parentNames?.[step.kind] : undefined;
         if (observed && observed.length > 1) {
-          const noun = step.kind === "campaign" ? "campanhas" : "conjuntos";
           return {
             kind: step.kind,
-            label: `Vários (${observed.length})`,
+            label: t("many", { count: observed.length }),
             interactive: false,
-            hint: `Este ${currentNoun} existe em ${observed.length} ${noun}`,
+            hint: t("manyHint", { current: current?.kind ?? "adname", count: observed.length, parent: step.kind }),
           };
         }
         const cached = step.name?.trim() || "";
-        const label = cached || (observed?.length === 1 ? observed[0] : "") || `${KIND_LABEL[step.kind]} #${step.id}`;
+        const label = cached || (observed?.length === 1 ? observed[0] : "") || `${t(`kind.${step.kind}`)} #${step.id}`;
         return { kind: step.kind, label };
       }),
-    [stack, parentNames, currentNoun],
+    [stack, parentNames, current, t],
   );
 
   if (!isOpen || !current) return null;
@@ -192,13 +205,29 @@ export function ManagerDrillModal({
       size="5xl"
       padding="none"
       mobileVariant="bottom-sheet"
-      className="flex h-[90dvh] min-h-0 flex-col overflow-hidden"
+      className={cn(
+        "flex min-h-0 flex-col overflow-hidden md:mx-0",
+        isFullscreen ? "h-[calc(100dvh-2rem)] md:h-[calc(100dvh-2rem)] md:max-h-none md:w-[calc(100vw-2rem)] md:max-w-none" : "h-[90dvh]",
+      )}
       bodyClassName="flex min-h-0 flex-1 flex-col"
     >
-      <header className="flex items-start border-b border-border px-6 py-4 pr-12">
+      <header className="flex items-start border-b border-border px-6 py-4 pr-28">
         <ManagerDrillBreadcrumb crumbs={crumbs} onNavigate={popTo} />
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card">
+      {/* Alinhado com o X do AppDialog (right-4 top-4, 16px): centro a 24px do topo. */}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="absolute right-10 top-1 z-10 focus-inset"
+        onClick={() => setIsFullscreen((previous) => !previous)}
+        aria-label={isFullscreen ? "Reduzir janela" : "Expandir janela"}
+        title={isFullscreen ? "Reduzir janela" : "Expandir janela"}
+      >
+        {isFullscreen ? <IconArrowsMinimize className="h-4 w-4" /> : <IconArrowsMaximize className="h-4 w-4" />}
+      </Button>
+      {/* A tabela/filtros sao reusados sem padding (asContent) — o respiro do modal e daqui. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card px-6 pb-6 pt-4">
         {body}
       </div>
     </AppDialog>

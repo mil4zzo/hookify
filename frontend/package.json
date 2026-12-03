@@ -9,13 +9,20 @@
     "lint": "next lint",
     "generate:themes": "npx tsx scripts/generate-theme-css.ts",
     "check:design-system": "npx tsx scripts/check-design-system.ts",
+    "check:i18n": "npx tsx scripts/check-i18n.ts",
     "test": "tsx --test \"**/__tests__/*.test.ts\"",
     "prepare": "cd .. && husky frontend/.husky"
   },
-  "//overrides": "Força versões corrigidas em deps transitivas que os pais ainda pinam vulneráveis. postcss: next@15.5.20 pina 8.4.31 (GHSA-qx2v-qp2m-jg93, XSS no stringify) — 8.5.x é minor compatível. esbuild: tsx@4.21 pina 0.27.3 (GHSA de leitura de arquivo no dev server). Remover cada entrada quando o pai subir a sua própria dep.",
+  "//overrides": "Força versões corrigidas em deps transitivas que os pais ainda pinam vulneráveis. postcss: next@15.5.20 pina 8.4.31 (GHSA-qx2v-qp2m-jg93, XSS no stringify) — 8.5.x é minor compatível. esbuild: tsx@4.21 pina 0.27.3 (GHSA de leitura de arquivo no dev server). glob: @sentry/bundler-plugins@10.x pina glob 13 (GHSA-3g3m-2fjr-6pw4, abort do walk continua lendo disco; só roda no build do Sentry, sem AbortSignal) — corrigido em 14.0.2+; fixado em 14.0.3 com minimatch 11.0.3 e brace-expansion 5.0.12 (as versões mais novas saíram há 1–2 dias). Remover cada entrada quando o pai subir a sua própria dep.",
   "overrides": {
     "postcss": "$postcss",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "glob": {
+      ".": "14.0.3",
+      "minimatch": "11.0.3",
+      "brace-expansion": "5.0.12",
+      "@isaacs/nonrecursive-glob-match": "1.0.3"
+    }
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -31,7 +38,7 @@
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-toggle": "^1.1.10",
     "@radix-ui/react-tooltip": "^1.2.8",
-    "@sentry/nextjs": "^10.42.0",
+    "@sentry/nextjs": "^10.76.2",
     "@supabase/ssr": "^0.5.1",
     "@supabase/supabase-js": "^2.47.10",
     "@tabler/icons-react": "^3.47.0",
@@ -42,14 +49,15 @@
     "@tanstack/react-virtual": "^3.13.14",
     "@visx/annotation": "^3.12.0",
     "@visx/visx": "^3.12.0",
-    "axios": "^1.18.1",
+    "axios": "^1.20.0",
     "class-variance-authority": "^0.7.0",
     "classnames": "^2.5.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "framer-motion": "^12.23.24",
     "lucide-react": "^0.441.0",
-    "next": "^15.5.20",
+    "next": "^15.5.28",
+    "next-intl": "^4.14.9",
     "react": "^18.3.1",
     "react-day-picker": "^9.11.1",
     "react-dom": "^18.3.1",

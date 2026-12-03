@@ -1,7 +1,9 @@
 import { apiClient } from './client'
-import type { PackFolder, PackFolderMembers } from '@/lib/types'
+import type { DirectShareEntry, FolderAccessChanges, FolderShareDetail, FolderShareEntry, FolderShareScope, PackFolder, PackFolderMembers } from '@/lib/types'
 import { getActiveCustomColumns } from '@/lib/metrics/customColumnsRegistry'
+import { attachLeadPeriodCuts } from '@/lib/utils/leadEconomics'
 import { asRowPayload, type ColumnarPayload } from './managerColumns'
+import type { DriveFile, LaunchProgress, LaunchRequest, LaunchTemplate, LibraryMedia } from '@/lib/campaignLaunch/types'
 import { ANALYTICS_REQUEST_TIMEOUT_MS } from './limits'
 import {
   GetMeResponse,
@@ -36,16 +38,10 @@ import {
   SheetColumnMapping,
   UpdateEntityStatusResponse,
   UpdateEntityBudgetResponse,
+  BatchBudgetResponse,
   BatchStatusResponse,
   StatusSyncResponse,
-  AdsTreeResponse,
   AdsSearchResponse,
-  AdCreativeDetailResponse,
-  BulkAdConfig,
-  BulkAdProgressResponse,
-  CampaignTemplateResponse,
-  CampaignBulkConfig,
-  CampaignBulkProgressResponse,
   AdTranscriptionResponse,
   PackTranscriptionStatus,
   MetaUsageSummaryResponse,
@@ -64,9 +60,12 @@ import {
   ChatMessagesResponse,
   ChatSendMessageResponse,
 } from './schemas'
-import type { RevalidatedSheetName } from './schemas'
+import type { BulkSheetIntegrationResponse, BulkSheetSyncProgress, RevalidatedSheetName } from './schemas'
 import { env } from '@/lib/config/env'
 import type { CreateSharePayload, CreateShareResponse, ShareSummary } from '@/lib/share/types'
+import type { LeadEconomics } from '@/lib/utils/leadEconomics'
+import type { BulkPackJudgmentPayload, BulkPackJudgmentResponse, BulkPackJudgmentResult } from '@/lib/utils/packJudgmentBulk'
+import type { JudgmentGovernor } from '@/lib/utils/folderJudgment'
 
 // Tipos simples para o fluxo de onboarding inicial
 export interface OnboardingStatusResponse {
@@ -93,6 +92,22 @@ export interface SuccessResponse {
  */
 function appendIncludeCustom(qs: URLSearchParams): void {
   if (getActiveCustomColumns().length > 0) qs.append('include_custom', 'true')
+}
+
+/** 184 (D33): cortes de vigência da economia do lead — só quando algum pack tem vigências. */
+function appendLeadPeriodStarts(qs: URLSearchParams, starts: readonly string[] | undefined): void {
+  starts?.forEach((start) => qs.append('lead_period_starts', start))
+}
+
+function withRowLeadPeriodCuts(response: RankingsResponse, starts: readonly string[] | undefined): RankingsResponse {
+  withLeadPeriodCuts(response.data, starts)
+  return response
+}
+
+/** Linhas da resposta com os trechos de vigência ligados aos cortes que a consulta mandou. */
+function withLeadPeriodCuts<T>(rows: T, starts: readonly string[] | undefined): T {
+  attachLeadPeriodCuts(Array.isArray(rows) ? rows : [rows], starts)
+  return rows
 }
 
 export const api = {
@@ -177,8 +192,9 @@ export const api = {
       apiClient.get(`/facebook/packs/${packId}/transcription-status`),
 
     /** Inicia apenas a transcrição dos vídeos do pack (sem refresh). Retorna transcription_job_id para polling.
-     * forceNoAudio retenta também os failed-sem-áudio (escape para falsos positivos). */
-    startPackTranscription: (packId: string, adNames?: string[], forceNoAudio?: boolean): Promise<{ message: string; pack_id: string; pack_name: string; transcription_job_id: string | null }> =>
+     * forceNoAudio retenta também os failed-sem-áudio (escape para falsos positivos).
+     * already_running: já havia um job vivo deste pack — o id devolvido é o dele, nenhum job novo foi criado. */
+    startPackTranscription: (packId: string, adNames?: string[], forceNoAudio?: boolean): Promise<{ message: string; pack_id: string; pack_name: string; transcription_job_id: string | null; already_running?: boolean }> =>
       apiClient.post(`/facebook/packs/${packId}/transcribe`, {
         ...(adNames ? { ad_names: adNames } : {}),
         ...(forceNoAudio ? { force_no_audio: true } : {}),
@@ -220,6 +236,17 @@ export const api = {
     updateCampaignBudget: (campaignId: string, budget: { daily_budget?: number; lifetime_budget?: number }, packIds?: string[]): Promise<UpdateEntityBudgetResponse> =>
       apiClient.post(`/facebook/campaigns/${encodeURIComponent(campaignId)}/budget`, { ...budget, pack_ids: packIds }),
 
+    /**
+     * Ajuste de orçamento em lote. percent sobre o valor vigente de cada um; delta/fixed em
+     * SUBUNIDADE e com budget_type (quem tiver o outro tipo é pulado).
+     */
+    batchUpdateBudget: (
+      entityType: "adset" | "campaign",
+      body: { ids: string[]; mode: "percent" | "delta" | "fixed"; percent?: number; amount?: number; budget_type?: "daily" | "lifetime" },
+      packIds?: string[],
+    ): Promise<BatchBudgetResponse> =>
+      apiClient.post(`/facebook/${entityType === "adset" ? "adsets" : "campaigns"}/batch-budget`, { ...body, pack_ids: packIds }),
+
     batchUpdateAdStatus: (adIds: string[], status: "PAUSED" | "ACTIVE", packIds?: string[]): Promise<BatchStatusResponse> =>
       apiClient.post("/facebook/ads/batch-status", { ad_ids: adIds, status, pack_ids: packIds }),
 
@@ -235,8 +262,6 @@ export const api = {
   },
 
   bulkAds: {
-    getAdsTree: (): Promise<AdsTreeResponse> =>
-      apiClient.get('/facebook/ads/tree'),
     searchAds: (params: {
       q?: string
       q_adset?: string
@@ -255,53 +280,75 @@ export const api = {
       const query = qs.toString()
       return apiClient.get(`/facebook/ads/search${query ? `?${query}` : ''}`)
     },
-    getAdCreative: (adId: string): Promise<AdCreativeDetailResponse> =>
-      apiClient.get(`/facebook/ads/${encodeURIComponent(adId)}/creative`),
-    start: (
-      files: File[],
-      config: BulkAdConfig,
-    ): Promise<{ job_id: string; status: string; message: string; total_items: number }> => {
-      const formData = new FormData()
-      files.forEach((file) => formData.append('files', file))
-      formData.append('config', JSON.stringify(config))
-      return apiClient.postMultipart('/facebook/bulk-ads', formData)
-    },
-    getProgress: (jobId: string): Promise<BulkAdProgressResponse> =>
-      apiClient.getWithTimeout(`/facebook/bulk-ads/${encodeURIComponent(jobId)}`, 60000),
-    retry: (
-      jobId: string,
-      itemIds: string[],
-    ): Promise<{ job_id: string; status: string; message: string; total_items: number }> =>
-      apiClient.post(`/facebook/bulk-ads/${encodeURIComponent(jobId)}/retry`, {
-        job_id: jobId,
-        item_ids: itemIds,
-      }),
   },
 
-  campaignBulk: {
-    getCampaignTemplate: (adId: string): Promise<CampaignTemplateResponse> =>
-      apiClient.get(`/facebook/campaign-template/${encodeURIComponent(adId)}`),
+  // Duplicação de campanha com criativos novos (backend/app/routes/campaign_launch.py)
+  campaignLaunch: {
+    getTemplate: (adId: string): Promise<LaunchTemplate> =>
+      apiClient.getWithTimeout(`/campaign-launch/template/${encodeURIComponent(adId)}`, 60000),
 
-    start: (
-      files: File[],
-      config: CampaignBulkConfig,
-    ): Promise<{ job_id: string; status: string; message: string; total_items: number }> => {
+    launch: (request: LaunchRequest): Promise<{ job_id: string; total_items: number }> =>
+      apiClient.post('/campaign-launch', request, { timeout: 120000 }),
+
+    getLatest: (): Promise<{ launch: LaunchProgress | null }> => apiClient.get('/campaign-launch/latest'),
+
+    getProgress: (jobId: string): Promise<LaunchProgress> =>
+      apiClient.getWithTimeout(`/campaign-launch/${encodeURIComponent(jobId)}`, 60000),
+
+    retry: (jobId: string, itemIds?: string[]): Promise<{ job_id: string; retried: number }> =>
+      apiClient.post(`/campaign-launch/${encodeURIComponent(jobId)}/retry`, { item_ids: itemIds ?? null }),
+
+    uploadImage: (
+      file: File,
+      fields: { account_id: string; fingerprint: string; width?: number | null; height?: number | null },
+      signal?: AbortSignal,
+    ): Promise<LibraryMedia> => {
       const formData = new FormData()
-      files.forEach((file) => formData.append('files', file))
-      formData.append('config', JSON.stringify(config))
-      return apiClient.postMultipart('/facebook/campaign-bulk', formData)
+      formData.append('file', file)
+      formData.append('account_id', fields.account_id)
+      formData.append('fingerprint', fields.fingerprint)
+      if (fields.width) formData.append('width', String(fields.width))
+      if (fields.height) formData.append('height', String(fields.height))
+      return apiClient.postMultipart('/campaign-launch/media/image', formData, { signal })
     },
 
-    getProgress: (jobId: string): Promise<CampaignBulkProgressResponse> =>
-      apiClient.getWithTimeout(`/facebook/campaign-bulk/${encodeURIComponent(jobId)}`, 60000),
+    startVideo: (body: {
+      account_id: string
+      fingerprint: string
+      file_name: string
+      content_type: string
+      size_bytes: number
+      width?: number | null
+      height?: number | null
+      duration_ms?: number | null
+    }): Promise<LibraryMedia> => apiClient.post('/campaign-launch/media/video/start', body, { timeout: 60000 }),
 
-    retry: (
-      jobId: string,
-      itemIds: string[],
-    ): Promise<{ job_id: string; status: string; message: string; total_items: number }> =>
-      apiClient.post(`/facebook/campaign-bulk/${encodeURIComponent(jobId)}/retry`, {
-        job_id: jobId,
-        item_ids: itemIds,
+    sendVideoChunk: (mediaId: string, startOffset: number, chunk: Blob, signal?: AbortSignal): Promise<LibraryMedia> => {
+      const formData = new FormData()
+      formData.append('start_offset', String(startOffset))
+      formData.append('chunk', chunk, 'chunk')
+      return apiClient.postMultipart(`/campaign-launch/media/video/${encodeURIComponent(mediaId)}/chunk`, formData, { signal })
+    },
+
+    getMedia: (ids: string[]): Promise<{ media: LibraryMedia[] }> =>
+      apiClient.get(`/campaign-launch/media?ids=${encodeURIComponent(ids.join(','))}`),
+
+    listDriveFolder: (url: string): Promise<{ folder: { id: string; name: string }; files: DriveFile[] }> =>
+      apiClient.getWithTimeout(`/campaign-launch/drive/folder?url=${encodeURIComponent(url)}`, 60000),
+
+    importFromDrive: (accountId: string, files: DriveFile[]): Promise<{ media: LibraryMedia[] }> =>
+      apiClient.post('/campaign-launch/drive/import', {
+        account_id: accountId,
+        files: files.map((f) => ({
+          id: f.id,
+          name: f.name,
+          mime_type: f.mime_type,
+          size_bytes: f.size_bytes,
+          md5: f.md5,
+          width: f.width,
+          height: f.height,
+          duration_ms: f.duration_ms,
+        })),
       }),
   },
 
@@ -317,14 +364,14 @@ export const api = {
     // formato de sempre. Colunas trafegam ~45% menores; o navegador usa linhas.
     // Ver lib/api/managerColumns.ts.
     getRankings: async (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
-      asRowPayload(
+      withRowLeadPeriodCuts(asRowPayload(
         await apiClient.post<RankingsResponse | ColumnarPayload | unknown[]>('/analytics/rankings', { ...params, format: 'columns' }, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
-      ) as RankingsResponse,
+      ) as RankingsResponse, params.lead_period_starts),
     // Alias semântico para evolução futura: mesma payload, rota nova
     getAdPerformance: async (params: RankingsRequest, options?: { signal?: AbortSignal }): Promise<RankingsResponse> =>
-      asRowPayload(
+      withRowLeadPeriodCuts(asRowPayload(
         await apiClient.post<RankingsResponse | ColumnarPayload | unknown[]>('/analytics/ad-performance', { ...params, format: 'columns' }, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
-      ) as RankingsResponse,
+      ) as RankingsResponse, params.lead_period_starts),
     getRankingsSeries: (params: RankingsSeriesRequest, options?: { signal?: AbortSignal }): Promise<RankingsSeriesResponse> =>
       apiClient.post('/analytics/rankings/series', params, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }),
     getRankingsRetention: (params: RankingsRetentionRequest, options?: { signal?: AbortSignal }): Promise<RankingsRetentionResponse> =>
@@ -334,7 +381,7 @@ export const api = {
     // (o registro ativo é publicado pela página que conhece os packs).
     getRankingsChildren: (
       adName: string,
-      params: { date_start: string; date_stop: string; order_by?: string; pack_ids?: string[] },
+      params: { date_start: string; date_stop: string; lead_period_starts?: string[]; order_by?: string; pack_ids?: string[] },
       options?: { signal?: AbortSignal }
     ): Promise<{ data: any[] }> => {
       const qs = new URLSearchParams()
@@ -345,11 +392,15 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
+      appendLeadPeriodStarts(qs, params.lead_period_starts)
+      return (apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }) as Promise<{ data: any[] }>).then((response) => {
+        withLeadPeriodCuts(response?.data, params.lead_period_starts)
+        return response
+      })
     },
     getAdDetails: (
       adId: string,
-      params: { date_start: string; date_stop: string; pack_ids?: string[] },
+      params: { date_start: string; date_stop: string; lead_period_starts?: string[]; pack_ids?: string[] },
       options?: { signal?: AbortSignal }
     ): Promise<RankingsChildrenItem> => {
       const qs = new URLSearchParams()
@@ -359,7 +410,8 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
+      appendLeadPeriodStarts(qs, params.lead_period_starts)
+      return (apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }) as Promise<RankingsChildrenItem>).then((item) => withLeadPeriodCuts(item, params.lead_period_starts))
     },
     getAdCreative: (adId: string, options?: { signal?: AbortSignal; packIds?: string[] }): Promise<AdCreativeResponse> =>
       apiClient.get(`/analytics/rankings/ad-id/${encodeURIComponent(adId)}/creative`, {
@@ -382,7 +434,7 @@ export const api = {
     },
     getAdNameDetails: (
       adName: string,
-      params: { date_start: string; date_stop: string; pack_ids?: string[] },
+      params: { date_start: string; date_stop: string; lead_period_starts?: string[]; pack_ids?: string[] },
       options?: { signal?: AbortSignal }
     ): Promise<RankingsChildrenItem> => {
       const qs = new URLSearchParams()
@@ -392,7 +444,8 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/details?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
+      appendLeadPeriodStarts(qs, params.lead_period_starts)
+      return (apiClient.get(`/analytics/rankings/ad-name/${encodeURIComponent(adName)}/details?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }) as Promise<RankingsChildrenItem>).then((item) => withLeadPeriodCuts(item, params.lead_period_starts))
     },
     getAdNameHistory: (
       adName: string,
@@ -436,7 +489,7 @@ export const api = {
     },
     getAdsetChildren: (
       adsetId: string,
-      params: { date_start: string; date_stop: string; order_by?: string; pack_ids?: string[] },
+      params: { date_start: string; date_stop: string; lead_period_starts?: string[]; order_by?: string; pack_ids?: string[] },
       options?: { signal?: AbortSignal }
     ): Promise<{ data: any[] }> => {
       const qs = new URLSearchParams()
@@ -447,11 +500,15 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
-      return apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
+      appendLeadPeriodStarts(qs, params.lead_period_starts)
+      return (apiClient.get(`/analytics/rankings/adset-id/${encodeURIComponent(adsetId)}/children?${qs.toString()}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }) as Promise<{ data: any[] }>).then((response) => {
+        withLeadPeriodCuts(response?.data, params.lead_period_starts)
+        return response
+      })
     },
     getCampaignChildren: (
       campaignId: string,
-      params: { date_start: string; date_stop: string; order_by?: string; action_type?: string; pack_ids?: string[] },
+      params: { date_start: string; date_stop: string; lead_period_starts?: string[]; order_by?: string; action_type?: string; pack_ids?: string[] },
       options?: { signal?: AbortSignal }
     ): Promise<{ data: any[] }> => {
       const qs = new URLSearchParams()
@@ -463,8 +520,12 @@ export const api = {
         if (packId) qs.append('pack_ids', packId)
       })
       appendIncludeCustom(qs)
+      appendLeadPeriodStarts(qs, params.lead_period_starts)
       const query = qs.toString()
-      return apiClient.get(`/analytics/rankings/campaign-id/${encodeURIComponent(campaignId)}/children${query ? `?${query}` : ''}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS })
+      return (apiClient.get(`/analytics/rankings/campaign-id/${encodeURIComponent(campaignId)}/children${query ? `?${query}` : ''}`, { signal: options?.signal, timeout: ANALYTICS_REQUEST_TIMEOUT_MS }) as Promise<{ data: any[] }>).then((response) => {
+        withLeadPeriodCuts(response?.data, params.lead_period_starts)
+        return response
+      })
     },
     listPacks: (includeAds?: boolean): Promise<{ success: boolean; packs: any[] }> =>
       apiClient.get('/analytics/packs', { params: { include_ads: includeAds || false } }),
@@ -494,9 +555,23 @@ export const api = {
       judgment: {
         mql_leadscore_min?: number | null
         target_cpr?: Record<string, number> | null
+        // Documento inteiro (produtos + faixas); o backend valida com as mesmas
+        // regras de `validateLeadEconomics`. `null` limpa o cadastro.
+        lead_economics?: LeadEconomics | null
       }
     ): Promise<{ success: boolean; pack_id: string; judgment: Record<string, unknown> }> =>
       apiClient.patch(`/analytics/packs/${packId}/judgment`, judgment),
+    /**
+     * Os mesmos critérios para N packs (Biblioteca → Mais → Critérios de julgamento).
+     * Chave ausente = não mexe em nenhum pack. `target_cpr` é PATCH por evento (valor
+     * define, null remove; os outros eventos de cada pack ficam). Dono e editor
+     * recebem; viewer e pack sem acesso voltam como `skipped`.
+     */
+    /** Packs com campos do critério definidos por uma pasta (dono único): {pack_id: pasta + o que ela define}. */
+    getJudgmentGovernors: (packIds: string[]): Promise<{ governors: Record<string, JudgmentGovernor> }> =>
+      apiClient.post('/analytics/packs/judgment-governors', { pack_ids: packIds }),
+    updatePackJudgmentBulk: (payload: { pack_ids: string[]; folder_id?: string } & BulkPackJudgmentPayload): Promise<BulkPackJudgmentResponse> =>
+      apiClient.post('/analytics/packs/bulk-judgment', payload),
     /**
      * Histórico de ações do pack (P3.5). Qualquer membro lê — todos já veem os
      * efeitos das ações; esconder o autor não protegeria nada.
@@ -574,7 +649,7 @@ export const api = {
     lookupUser: (email: string): Promise<{ found: boolean; user_id?: string | null; display_name?: string | null }> =>
       apiClient.get(`/pack-shares/lookup?email=${encodeURIComponent(email)}`),
     /** Convidados de um pack. Só o dono enxerga (404 para os demais). */
-    listShares: (packId: string): Promise<{ success: boolean; pack_id: string; shares: Array<{ id: string; grantee_id: string; display_name: string | null; role: 'editor' | 'viewer'; created_at: string }> }> =>
+    listShares: (packId: string): Promise<{ success: boolean; pack_id: string; shares: Array<{ id: string; grantee_id: string; display_name: string | null; role: 'editor' | 'viewer'; created_at: string; source_folder_id: string | null; source_folder_name: string | null }> }> =>
       apiClient.get(`/pack-shares/${packId}`),
     create: (packId: string, granteeId: string, role: 'editor' | 'viewer'): Promise<{ success: boolean }> =>
       apiClient.post(`/pack-shares/${packId}`, { grantee_id: granteeId, role }),
@@ -589,30 +664,56 @@ export const api = {
 
   /**
    * Pastas da Biblioteca (migration 168). A pasta e de QUEM ORGANIZA, nao do
-   * pack: nao ha pack_ids de contexto aqui como em /tags, porque nao existe silo
-   * a resolver — o dono da pasta e sempre o ator.
+   * pack: nao ha pack_ids de contexto aqui como em /tags.
    *
-   * NAO existe compartilhamento de pasta. "Compartilhar pasta" na UI e acucar
-   * sobre /pack-shares, um pack de cada vez, com o conteudo daquele momento.
+   * Pasta compartilhada (migration 181), como no Drive: a lista traz tambem as pastas
+   * compartilhadas com o usuario (a arvore do dono, com o papel dele em `access`), e o
+   * editor age nelas pelas mesmas rotas. O banco transforma quem tem a pasta em acesso
+   * por pack; por isso os gestos de pasta devolvem `access_changes`.
    */
   folders: {
-    /** Pastas + vinculo {pack_id: folder_id} na mesma resposta: a tela desenha uma vez so. */
-    list: (options?: { signal?: AbortSignal }): Promise<{ success: boolean; folders: PackFolder[]; members: PackFolderMembers }> =>
+    /** Pastas + vinculo {pack_id: folder_id} + quem tem cada pasta, na mesma resposta: a tela desenha uma vez so. */
+    list: (options?: { signal?: AbortSignal }): Promise<{ success: boolean; folders: PackFolder[]; members: PackFolderMembers; folder_shares?: FolderShareEntry[]; direct_shares?: DirectShareEntry[] }> =>
       apiClient.get('/folders', { signal: options?.signal }),
-    create: (name: string, packIds: string[] = [], parentId: string | null = null): Promise<{ success: boolean; folder: PackFolder; moved: number }> =>
+    create: (name: string, packIds: string[] = [], parentId: string | null = null): Promise<{ success: boolean; folder: PackFolder; moved: number; access_changes?: FolderAccessChanges }> =>
       apiClient.post('/folders', { name, pack_ids: packIds, parent_id: parentId }),
     rename: (folderId: string, name: string): Promise<{ success: boolean; folder: PackFolder }> =>
       apiClient.patch(`/folders/${folderId}`, { name }),
-    /** Desfaz a pasta. Os packs FICAM — voltam para "soltos" pela cascata da FK. */
     /** Desfaz: subpastas e packs sobem um nível. Devolve quanto subiu. */
-    remove: (folderId: string): Promise<{ success: boolean; deleted: boolean; id: string; parent_id: string | null; folders_moved: number; packs_moved: number }> =>
+    remove: (folderId: string): Promise<{ success: boolean; deleted: boolean; id: string; parent_id: string | null; folders_moved: number; packs_moved: number; access_changes?: FolderAccessChanges }> =>
       apiClient.delete(`/folders/${folderId}`),
     /** Muda o pai (null = raiz) e grava a ordem COMPLETA dos irmãos no destino — uma ida só. */
-    place: (folderId: string, parentId: string | null, siblingIds: string[]): Promise<{ success: boolean; changed: number; parent_id: string | null }> =>
+    place: (folderId: string, parentId: string | null, siblingIds: string[]): Promise<{ success: boolean; changed: number; parent_id: string | null; access_changes?: FolderAccessChanges; judgment_inherited?: BulkPackJudgmentResult[] | null; judgment_reconciled?: boolean; judgment_reconcile_failed?: boolean }> =>
       apiClient.post(`/folders/${folderId}/place`, { parent_id: parentId, sibling_ids: siblingIds }),
     /** `folderId` nulo tira os packs da pasta (voltam para soltos). */
-    move: (packIds: string[], folderId: string | null): Promise<{ success: boolean; moved: number; folder_id: string | null }> =>
+    /** O critério guardado NA pasta (sem subir pelos pais): a edição da pasta parte dele. */
+    getJudgment: (folderId: string): Promise<{ judgment: JudgmentGovernor['judgment'] | null }> =>
+      apiClient.get(`/folders/${folderId}/judgment`),
+    /** Packs compartilhados dentro da pasta (e subpastas): com eles ela não pode definir critério (187). `name` nulo = pack que você não enxerga. */
+    getJudgmentBlockers: (folderId: string): Promise<{ packs: Array<{ id: string; name: string | null }>; message: string | null }> =>
+      apiClient.get(`/folders/${folderId}/judgment-blockers`),
+    move: (packIds: string[], folderId: string | null): Promise<{ success: boolean; moved: number; folder_id: string | null; access_changes?: FolderAccessChanges; judgment_inherited?: BulkPackJudgmentResult[] | null }> =>
       apiClient.post('/folders/move', { pack_ids: packIds, folder_id: folderId }),
+  },
+
+  /**
+   * Compartilhar uma PASTA (com subpastas e packs, de hoje e de depois). Só o dono da
+   * pasta convida; quem recebe sai sozinho (`leave`). O convite reaproveita
+   * `packShares.lookupUser` (e-mail exato).
+   */
+  folderShares: {
+    /** Quem tem a pasta, o que ela cobre e o que vem herdado das pastas de cima. */
+    list: (folderId: string): Promise<FolderShareDetail> =>
+      apiClient.get(`/folder-shares/${folderId}`),
+    create: (folderId: string, granteeId: string, role: 'editor' | 'viewer'): Promise<{ success: boolean; access_changes: FolderAccessChanges; absorbed: number; scope: FolderShareScope }> =>
+      apiClient.post(`/folder-shares/${folderId}`, { grantee_id: granteeId, role }),
+    updateRole: (folderId: string, granteeId: string, role: 'editor' | 'viewer'): Promise<{ success: boolean; access_changes: FolderAccessChanges }> =>
+      apiClient.patch(`/folder-shares/${folderId}/${granteeId}`, { role }),
+    revoke: (folderId: string, granteeId: string): Promise<{ success: boolean; access_changes: FolderAccessChanges }> =>
+      apiClient.delete(`/folder-shares/${folderId}/${granteeId}`),
+    /** Quem recebeu a pasta sai dela inteira (de um pack só dela, não dá: voltaria pela pasta). */
+    leave: (folderId: string): Promise<{ success: boolean; left: boolean; access_changes: FolderAccessChanges }> =>
+      apiClient.delete(`/folder-shares/${folderId}/me`),
   },
 
   /**
@@ -754,6 +855,24 @@ export const api = {
 
       startSyncJob: (integrationId: string): Promise<{ job_id: string }> =>
         apiClient.post(`/integrations/google/ad-sheet-integrations/${integrationId}/sync-job`),
+
+      // Mesma configuração aplicada a N packs (cria onde não há, substitui onde há).
+      // Só packs do próprio usuário; os demais voltam `skipped` / `not_owner`.
+      saveSheetIntegrationsBulk: (payload: {
+        pack_ids: string[]
+        config: Omit<SheetIntegrationRequest, 'pack_id'>
+        // ausente = não mexe no corte; null = limpa (mesma semântica do julgamento)
+        mql_leadscore_min?: number | null
+      }): Promise<BulkSheetIntegrationResponse> =>
+        apiClient.post('/integrations/google/ad-sheet-integrations/bulk', payload),
+
+      // Um job que sincroniza N integrações em série, lendo cada arquivo uma vez.
+      // Acompanhamento pelo mesmo GET /sync-jobs/{id} (`getBulkSyncJobProgress`).
+      startBulkSyncJob: (integrationIds: string[]): Promise<{ job_id: string; integration_ids: string[] }> =>
+        apiClient.post('/integrations/google/ad-sheet-integrations/bulk-sync-job', { integration_ids: integrationIds }),
+
+      getBulkSyncJobProgress: (jobId: string): Promise<BulkSheetSyncProgress> =>
+        apiClient.get(`/integrations/google/sync-jobs/${encodeURIComponent(jobId)}`),
 
       getSyncJobProgress: (jobId: string): Promise<SheetSyncJobProgress> =>
         apiClient.get(`/integrations/google/sync-jobs/${encodeURIComponent(jobId)}`),

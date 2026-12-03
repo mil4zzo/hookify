@@ -1,5 +1,7 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+import type { ManagerItemKind } from "./managerItemKind";
 import React, { useMemo, useState, useEffect, useCallback, useRef, startTransition, useDeferredValue } from "react";
 import { Button } from "@/components/ui/button";
 import { AppDialog } from "@/components/common/AppDialog";
@@ -12,13 +14,14 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { IconDeviceTablet, IconBorderAll, IconFolder, IconPlayCardA, IconLoader2, IconDownload, IconMaximize, IconMinimize, IconAdjustmentsHorizontal, IconChevronDown, IconShare2 } from "@tabler/icons-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
-import { TriStateToggle } from "@/components/common/TriStateToggle";
-import { MANAGER_CELL_MODE_OPTIONS, type ManagerCellMode } from "@/components/manager/managerCellMode";
+import { TriStateToggle, type TriStateToggleOption } from "@/components/common/TriStateToggle";
+import { MANAGER_CELL_MODES, type ManagerCellMode } from "@/components/manager/managerCellMode";
 import { ManagerExportDialog } from "@/components/manager/ManagerExportDialog";
 import { ShareCreateDialog } from "@/components/manager/ShareCreateDialog";
 import { toast } from "sonner";
 import { RankingsItem, type RankingsRowTag } from "@/lib/api/schemas";
 import { useMqlLeadscore } from "@/lib/hooks/useMqlLeadscore";
+import { useLeadEconomicsByPack } from "@/lib/hooks/useLeadEconomics";
 import { useSettingsModalStore } from "@/lib/store/settingsModal";
 import { useManagerAverages } from "@/lib/hooks/useManagerAverages";
 import { useFilteredAverages } from "@/lib/hooks/useFilteredAverages";
@@ -33,6 +36,7 @@ import { FilterBar } from "@/components/manager/FilterBar";
 import { BulkActionsBar } from "@/components/common/BulkActionsBar";
 import { buildManagerBulkActions } from "@/components/manager/managerBulkActions";
 import { BulkTagDialog } from "@/components/manager/BulkTagDialog";
+import { useBulkBudgetJobStore } from "@/lib/store/bulkBudgetJob";
 import { TagScopeProvider } from "@/components/manager/TagScopeProvider";
 import { ManagerColumnFilter, type ManagerColumnType } from "@/components/common/ManagerColumnFilter";
 import { MANAGER_COLUMN_RENDER_ORDER } from "@/components/manager/managerColumns";
@@ -48,13 +52,16 @@ import {
   countRestrictiveConditions,
   getFilteredFieldIds,
   getManagerRulesStorageKey,
+  isManagerRuleFieldVisible,
   loadManagerRules,
   pruneRulesForVisibleFields,
+  toggleManagerBelowTargetFilter,
 } from "@/lib/manager/managerRules";
+import { hasBelowTargetFilter } from "@/lib/rules/leadMarginFilter";
 import { isEmptyRuleTree, type RuleConditionLeaf, type RuleTree } from "@/lib/rules/types";
 import type { RuleNameDictionary } from "@/lib/rules/evaluate";
 import { buildGroupedMetricBaseSeries, formatManagerAverageValue, type ManagerAverages } from "@/lib/metrics";
-import { loadManagerColumnPreferences, normalizeManagerColumnOrder, saveManagerColumnPreferences, type ManagerColumnPreferences } from "@/components/manager/managerColumnPreferences";
+import { isManagerColumnAvailable, loadManagerColumnPreferences, normalizeManagerColumnOrder, saveManagerColumnPreferences, type ManagerColumnPreferences } from "@/components/manager/managerColumnPreferences";
 
 /** Referência estável para "nenhuma coluna vinculada" — evita re-normalizar as preferências a cada render. */
 const EMPTY_CUSTOM_COLUMNS: ReadonlyArray<CustomColumnDef> = [];
@@ -62,7 +69,7 @@ import { useProvenanceIndex } from "@/lib/manager/provenance";
 import { computeBudgetTotals, EMPTY_MANAGER_BUDGET_TOTALS, type BudgetSubsetTotals, type ManagerBudgetTotals } from "@/lib/manager/budget";
 import { buildRuleDimensionOptions } from "@/lib/rules/dimensionOptions";
 import { useAdAccountsDb } from "@/lib/api/hooks";
-import { BULK_ENTITY_NOUN, isTerminalEntityStatus, useBulkEntityStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
+import { isTerminalEntityStatus, useBulkEntityStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
 import { cn } from "@/lib/utils/cn";
 
 type Ad = RankingsItem;
@@ -154,18 +161,29 @@ const EMPTY_SERIES_MAP = new Map<string, any>();
 // Tipo para o modo de visualização
 type ViewMode = "detailed" | "minimal";
 
-const MANAGER_TABS: TabItem[] = [
-  { value: "por-anuncio", label: "Criativos", icon: IconPlayCardA },
-  { value: "por-campanha", label: "Por campanha", icon: IconFolder },
-  { value: "por-conjunto", label: "Por conjunto", icon: IconBorderAll },
-  { value: "individual", label: "Por anúncio", icon: IconDeviceTablet },
-];
+const MANAGER_TABS = [
+  { value: "por-anuncio", labelKey: "creatives", icon: IconPlayCardA },
+  { value: "por-campanha", labelKey: "byCampaign", icon: IconFolder },
+  { value: "por-conjunto", labelKey: "byAdset", icon: IconBorderAll },
+  { value: "individual", labelKey: "byAd", icon: IconDeviceTablet },
+] as const;
 
 // SortIcon foi movido para `managerTableMetricColumns.tsx` junto do factory de colunas.
 
 // ExpandedChildrenRow / CampaignChildrenRow são reusados como conteúdo do ManagerDrillModal.
 
 export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange, adsIndividual, isLoadingIndividual, adsAdset, isLoadingAdset, adsCampaign, isLoadingCampaign, actionType = "", selectedPackIds = [], endDate, dateStart, dateStop, availableConversionTypes = [], cellMode = "trend", onCellModeChange, averagesOverride, hasSheetIntegration = false, customColumns = EMPTY_CUSTOM_COLUMNS, names, isLoading = false, isError = false, initialFilters, onVisibleGroupKeysChange, serverTotal }: ManagerTableProps) {
+  const t = useTranslations("manager");
+  const tBulk = useTranslations("manager.bulk");
+  const tTabs = useTranslations("manager.tabs");
+  const cellModeOptions = useMemo(
+    () => MANAGER_CELL_MODES.map((value) => ({ value, label: t(`cellMode.${value}.label`), hint: t(`cellMode.${value}.hint`) })) as unknown as readonly [TriStateToggleOption<ManagerCellMode>, TriStateToggleOption<ManagerCellMode>, TriStateToggleOption<ManagerCellMode>],
+    [t],
+  );
+  const managerTabs: TabItem[] = useMemo(
+    () => MANAGER_TABS.map((tab) => ({ value: tab.value, label: tTabs(tab.labelKey), icon: tab.icon })),
+    [tTabs],
+  );
   type ManagerTab = "individual" | "por-anuncio" | "por-conjunto" | "por-campanha";
   const initialTab = (activeTab ?? "por-anuncio") as ManagerTab;
   const [internalTab, setInternalTab] = useState<ManagerTab>(initialTab);
@@ -267,6 +285,12 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     }
   }, []);
 
+  // Economia do lead de cada pack selecionado (D27): CPL Max e Margem se resolvem
+  // por linha. Direto do store, como o corte de MQL mais abaixo. As duas colunas NÃO
+  // entram nem saem de `activeColumns` sozinhas (ao contrário de cpmql/mqls logo abaixo):
+  // a escolha do usuário fica guardada, e `isManagerColumnAvailable` decide se existem.
+  const { byPack: leadEconomicsByPack, hasLeadEconomics } = useLeadEconomicsByPack();
+
   // Remover automaticamente cpmql e mqls quando hasSheetIntegration for false
   useEffect(() => {
     if (!hasSheetIntegration) {
@@ -304,10 +328,9 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     (columnId: ManagerColumnType) => {
       // 140: coluna vinculada só existe enquanto algum pack selecionado tem o vínculo.
       if (isCustomColumnKey(columnId)) return customColumnIds.has(columnId);
-      if (columnId === "cpmql" || columnId === "mqls" || columnId === "leadscore_avg" || columnId === "mql_rate") return hasSheetIntegration;
-      return true;
+      return isManagerColumnAvailable(columnId, { hasSheetIntegration, hasLeadEconomics });
     },
-    [hasSheetIntegration, customColumnIds],
+    [hasSheetIntegration, hasLeadEconomics, customColumnIds],
   );
 
   const handleToggleColumn = useCallback(
@@ -402,8 +425,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         <div className="flex items-center gap-3">
           <IconLoader2 className="h-5 w-5 animate-spin flex-shrink-0 text-muted-foreground" />
           <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <span className="text-xs text-muted-foreground">Uau, muitos dados!</span>
-            <span className="text-sm text-foreground">O carregamento pode demorar alguns minutos devido ao alto volume. Isso é ótimo, continue escalando!</span>
+            <span className="text-xs text-muted-foreground">{t("slowLoading.title")}</span>
+            <span className="text-sm text-foreground">{t("slowLoading.body")}</span>
           </div>
         </div>,
         { id: SLOW_LOADING_TOAST_ID, duration: Infinity },
@@ -412,7 +435,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       toast.dismiss(SLOW_LOADING_TOAST_ID);
     }
     return () => { toast.dismiss(SLOW_LOADING_TOAST_ID); };
-  }, [showSlowLoadingHint]);
+  }, [showSlowLoadingHint, t]);
 
   const [selectedAd, setSelectedAd] = useState<Ad | null>(null);
   const [selectedAdset, setSelectedAdset] = useState<{ adsetId: string; adsetName?: string | null } | null>(null);
@@ -569,11 +592,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     }
 
     // Regra: soltar condições de colunas que saíram de vista, para não deixar
-    // filtro invisível encolhendo a tabela sem explicação. `ad_name` e `status`
-    // existem independentemente da escolha de colunas.
-    setRules((prev) =>
-      pruneRulesForVisibleFields(prev, (fieldId) => fieldId === "ad_name" || fieldId === "status" || enabledColumns.has(fieldId as ManagerColumnType)),
-    );
+    // filtro invisível encolhendo a tabela sem explicação (`isManagerRuleFieldVisible`).
+    setRules((prev) => pruneRulesForVisibleFields(prev, (fieldId) => isManagerRuleFieldVisible(fieldId, enabledColumns)));
 
     // Sorting: manter apenas sorting de colunas visíveis; se ficar vazio, escolher fallback visível
     // status é coluna fixa (não está em activeColumns) nas abas individual / por-conjunto / por-campanha
@@ -678,6 +698,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     actionType,
     hasSheetIntegration,
     mqlLeadscoreMin,
+    leadEconomicsByPack,
     customColumns,
   });
 
@@ -738,6 +759,14 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         sumThruplays: computedAverages.sumThruplays,
         sumResults: computedAverages.sumResults,
         sumMqls: computedAverages.sumMqls,
+        // Economia do lead: só o cliente tem a economia de cada pack (D27) — o override
+        // do backend não a conhece. Sem estas linhas, o cabeçalho ficava sem média.
+        cpl_ceiling: computedAverages.cpl_ceiling,
+        cpl_actual: computedAverages.cpl_actual,
+        leads_scored: computedAverages.leads_scored,
+        lead_margin: computedAverages.lead_margin,
+        lead_margin_target: computedAverages.lead_margin_target,
+        lead_economics_rows: computedAverages.lead_economics_rows,
       } as ManagerAverages;
     }
     return computedAverages;
@@ -845,6 +874,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
 
   const columns = useMemo<ColumnDef<Ad, any>[]>(() => {
     return createManagerTableColumns({
+      t,
       columnHelper: columnHelper as any,
       activeColumns,
       groupByAdNameEffective,
@@ -869,6 +899,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       provenanceIndex,
       hasSheetIntegration,
       mqlLeadscoreMin,
+      leadEconomicsByPack,
+      hasLeadEconomics,
       customColumns,
       actionTypeRef,
       selectionAnchorRef,
@@ -876,9 +908,9 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       filteredFieldIdsRef,
       onRevealField: handleRevealField,
       globalFilterRef,
-      ruleContext: { actionType, mqlLeadscoreMin, names },
+      ruleContext: { actionType, mqlLeadscoreMin, leadEconomicsByPack, names },
     });
-  }, [activeColumns, groupByAdNameEffective, byKey, endDate, cellMode, formatPct, viewMode, colorMetricValue, provenanceIndex, hasSheetIntegration, mqlLeadscoreMin, customColumns, getRowKey, handleRevealField, currentTab, openSettings, actionType, handleOpenDrill, packCtxIds, names]);
+  }, [t, activeColumns, groupByAdNameEffective, byKey, endDate, cellMode, formatPct, viewMode, colorMetricValue, provenanceIndex, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, hasLeadEconomics, customColumns, getRowKey, handleRevealField, currentTab, openSettings, actionType, handleOpenDrill, packCtxIds, names]);
 
   // Handler que garante que sempre haja pelo menos uma ordenação
   const handleSortingChange = useCallback((updater: SortingState | ((old: SortingState) => SortingState)) => {
@@ -991,6 +1023,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     actionType,
     hasSheetIntegration,
     mqlLeadscoreMin,
+    leadEconomicsByPack,
     customColumns,
   });
 
@@ -1011,6 +1044,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     actionType,
     hasSheetIntegration,
     mqlLeadscoreMin,
+    leadEconomicsByPack,
     customColumns,
   });
 
@@ -1087,10 +1121,10 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
   const searchBar = useMemo(() => {
     const placeholder =
       currentTab === "por-conjunto"
-        ? "Buscar por nome do conjunto..."
+        ? t("search.adset")
         : currentTab === "por-campanha"
-          ? "Buscar por nome da campanha..."
-          : "Buscar por nome do anúncio...";
+          ? t("search.campaign")
+          : t("search.ad");
     return (
       <SearchInputWithClear
         value={globalFilter}
@@ -1100,10 +1134,55 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         inputClassName="bg-background rounded-none border-b border-r-0 border-l-0 border-t-0 border-border w-full focus-visible:border-b-primary focus-visible:ring-0 focus-visible:ring-offset-0"
       />
     );
-  }, [currentTab, globalFilter]);
+  }, [currentTab, globalFilter, t]);
 
-  const filterBarItemLabel = currentTab === "por-conjunto" ? "conjuntos" : currentTab === "por-campanha" ? "campanhas" : "anúncios";
+  const filterBarItemKind: ManagerItemKind = currentTab === "por-conjunto" ? "adsets" : currentTab === "por-campanha" ? "campaigns" : "ads";
   const filterBarFilteredCount = table.getFilteredRowModel().rows.length;
+
+  // "7 de 23 abaixo da meta de margem", ao lado da contagem — só com uma das colunas da
+  // economia ligada: sem elas, a frase apontaria para um número que não está na tela.
+  // Sobre o que está na tela (a média filtrada, quando há filtro).
+  const leadEconomicsRowsSummary = (filteredAverages ?? computedAverages).lead_economics_rows;
+  const showsLeadEconomicsColumn =
+    hasSheetIntegration && hasLeadEconomics && (activeColumns.has("lead_margin") || activeColumns.has("cpl_ceiling") || activeColumns.has("cpl_actual"));
+  const belowTargetCount = leadEconomicsRowsSummary?.rowsBelowTarget ?? 0;
+  const withMarginCount = leadEconomicsRowsSummary?.rowsWithMargin ?? 0;
+  // O texto é um link: o clique liga (ou desliga) o filtro "Margem vs meta" com
+  // essas linhas — uma condição comum, que aparece no "Filtros (N)".
+  const belowTargetFilterOn = hasBelowTargetFilter(rules);
+  const toggleBelowTargetFilter = useCallback(() => setRules(toggleManagerBelowTargetFilter), [setRules]);
+  const leadEconomicsSummarySlot = useMemo(
+    () =>
+      showsLeadEconomicsColumn && (withMarginCount > 0 || belowTargetFilterOn) ? (
+        // Link de texto na linha da contagem, como o "Limpar todos" dos filtros: um
+        // botão de 40px quebraria a linha. Ligado, fica na cor de ação e sublinhado.
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "whitespace-nowrap rounded-sm text-xs underline-offset-4 focus-inset focus-visible:outline-none",
+                  belowTargetFilterOn ? "text-primary underline" : "text-muted-foreground underline decoration-dotted hover:text-foreground",
+                )}
+                aria-pressed={belowTargetFilterOn}
+                onClick={toggleBelowTargetFilter}
+              >
+                {t("belowTarget.chip", { below: belowTargetCount, withMargin: withMarginCount })}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <p className="text-xs">
+                {belowTargetFilterOn
+                  ? t("belowTarget.on")
+                  : t("belowTarget.off")}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : null,
+    [showsLeadEconomicsColumn, belowTargetCount, withMarginCount, belowTargetFilterOn, toggleBelowTargetFilter, t],
+  );
 
   const controls = useMemo(
     () => (
@@ -1117,9 +1196,9 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
           {/* Exibição: agrupa toggles de exibição e exportação (ações esporádicas) */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="picker" className="gap-2" aria-label="Opções de exibição">
+              <Button variant="picker" className="gap-2" aria-label={t("display.menuAria")}>
                 <IconAdjustmentsHorizontal className="h-4 w-4" />
-                <span className="hidden text-sm sm:inline">Exibição</span>
+                <span className="hidden text-sm sm:inline">{t("display.menu")}</span>
                 <IconChevronDown className="h-4 w-4 opacity-60" />
               </Button>
             </DropdownMenuTrigger>
@@ -1130,7 +1209,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
                   id="menu-compact"
                   checked={viewMode === "minimal"}
                   onCheckedChange={(v) => handleViewModeChange(v ? "minimal" : "detailed")}
-                  label="Compacta"
+                  label={t("display.compact")}
                   variant="minimal"
                   size="sm"
                   className="w-full justify-start"
@@ -1143,9 +1222,9 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
                 <TriStateToggle
                   id="menu-cell-mode"
                   value={cellMode}
-                  options={MANAGER_CELL_MODE_OPTIONS}
+                  options={cellModeOptions}
                   onValueChange={(mode) => onCellModeChange?.(mode)}
-                  ariaLabel="Conteúdo das células"
+                  ariaLabel={t("display.cellContent")}
                   className="w-full"
                 />
               </div>
@@ -1154,7 +1233,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
                   id="menu-color-metrics"
                   checked={colorMetricValue}
                   onCheckedChange={handleColorMetricValueChange}
-                  label="Comparar com a média"
+                  label={t("display.compareAverage")}
                   variant="minimal"
                   size="sm"
                   className="w-full justify-start"
@@ -1162,9 +1241,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
               </div>
 
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => setIsExportOpen(true)}>
-                <IconDownload className="h-4 w-4 mr-2" />
-                Exportar…
+              <DropdownMenuItem icon={<IconDownload />} onClick={() => setIsExportOpen(true)}>
+                {t("display.export")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1173,19 +1251,19 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="outline" size="icon" onClick={() => setIsFullscreen((prev) => !prev)} aria-label={isFullscreen ? "Sair da tela cheia" : "Tela cheia"} aria-pressed={isFullscreen}>
+                <Button variant="outline" size="icon" onClick={() => setIsFullscreen((prev) => !prev)} aria-label={isFullscreen ? t("display.exitFullscreen") : t("display.fullscreen")} aria-pressed={isFullscreen}>
                   {isFullscreen ? <IconMinimize className="h-4 w-4" /> : <IconMaximize className="h-4 w-4" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                <p className="text-xs">{isFullscreen ? "Sair da tela cheia (Esc)" : "Tela cheia"}</p>
+                <p className="text-xs">{isFullscreen ? t("display.exitFullscreenEsc") : t("display.fullscreen")}</p>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
         </div>
       </>
     ),
-    [viewMode, handleViewModeChange, cellMode, onCellModeChange, colorMetricValue, handleColorMetricValueChange, activeColumns, columnOrder, handleToggleColumn, handleReorderColumns, handleSelectAllColumns, handleDeselectAllColumns, hasSheetIntegration, isFullscreen],
+    [t, cellModeOptions, viewMode, handleViewModeChange, cellMode, onCellModeChange, colorMetricValue, handleColorMetricValueChange, activeColumns, columnOrder, handleToggleColumn, handleReorderColumns, handleSelectAllColumns, handleDeselectAllColumns, hasSheetIntegration, isFullscreen],
   );
 
   // ── Compartilhamento (aba Criativos): seleção/preset → dialog → link público /s/{token} ──
@@ -1210,12 +1288,12 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         .sort((a, b) => Number((b as any)[metric] ?? 0) - Number((a as any)[metric] ?? 0))
         .slice(0, 5);
       if (top.length === 0) {
-        toast.info("Nenhum criativo visível para compartilhar.");
+        toast.info(t("share.none"));
         return;
       }
       setShareRows(top);
     },
-    [table],
+    [table, t],
   );
 
   // Memoizado por referência — o FilterBar (React.memo) compara trailingSlot por ===.
@@ -1226,20 +1304,20 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         <DropdownMenuTrigger asChild>
           <Button variant="outline" size="sm" className="gap-1.5 whitespace-nowrap">
             <IconShare2 className="h-4 w-4" />
-            Compartilhar
+            {t("share.button")}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem disabled={selectedCount === 0} onSelect={openShareFromSelection}>
-            Seleção atual ({selectedCount})
+            {t("share.selection", { count: selectedCount })}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => openShareFromPreset("spend")}>Top 5 por gasto</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => openShareFromPreset("ctr")}>Top 5 por CTR</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => openShareFromPreset("spend")}>{t("share.topSpend")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => openShareFromPreset("ctr")}>{t("share.topCtr")}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     );
-  }, [currentTab, selectedCount, openShareFromSelection, openShareFromPreset]);
+  }, [currentTab, selectedCount, openShareFromSelection, openShareFromPreset, t]);
 
   const tableContentProps = useMemo(
     () => ({
@@ -1263,6 +1341,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       columnOrder,
       hasSheetIntegration,
       mqlLeadscoreMin,
+      leadEconomicsByPack,
       sorting,
       rowSelection,
       pinSelectionToTop,
@@ -1274,7 +1353,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       isError: isError && currentTab === "por-anuncio",
       onOpenDrill: handleOpenDrill,
     }),
-    [table, isLoadingEffective, isError, getRowKey, groupByAdNameEffective, currentTab, handleSelectAd, handleSelectAdset, dateStart, dateStop, selectedPackIds, actionType, formatCurrency, formatPct, rules, setRules, deferredGlobalFilter, activeColumns, columnOrder, hasSheetIntegration, mqlLeadscoreMin, sorting, rowSelection, pinSelectionToTop, data, adsEffectiveRaw, cellMode, colorMetricValue, handleVisibleRowKeysChange, handleOpenDrill],
+    [table, isLoadingEffective, isError, getRowKey, groupByAdNameEffective, currentTab, handleSelectAd, handleSelectAdset, dateStart, dateStop, selectedPackIds, actionType, formatCurrency, formatPct, rules, setRules, deferredGlobalFilter, activeColumns, columnOrder, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, sorting, rowSelection, pinSelectionToTop, data, adsEffectiveRaw, cellMode, colorMetricValue, handleVisibleRowKeysChange, handleOpenDrill],
   );
 
   // Na aba Criativos a seleção existe para compartilhar, não para mexer em status — daí o
@@ -1302,17 +1381,34 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     return out;
   }, [canBulkTag, table, rowSelection, data]);
 
+  // Orçamento mora no conjunto (ABO) ou na campanha (CBO): só essas abas ajustam em massa.
+  const canBulkBudget = bulkEntityType === "adset" || bulkEntityType === "campaign";
+  const openBulkBudgetForm = useBulkBudgetJobStore((s) => s.openForm);
+  // O diálogo retrata a seleção no instante do clique: depois de aplicar, o cache muda os
+  // valores das linhas e a tela de resultado não pode "andar" por baixo.
+  const handleOpenBulkBudget = useCallback(() => {
+    openBulkBudgetForm({
+      entityType: bulkEntityType as "adset" | "campaign",
+      rows: table.getSelectedRowModel().rows.map((row) => row.original as RankingsItem),
+      packIds: packCtxIds,
+      // A seleção virou lote: limpa ao aplicar (o diálogo mora no AppLayout, fora daqui).
+      onStarted: () => setRowSelection({}),
+    });
+  }, [openBulkBudgetForm, bulkEntityType, table, packCtxIds]);
+
   const bulkActions = useMemo(
     () =>
       buildManagerBulkActions({
+        t: tBulk,
         onPause: isCreativesTab ? undefined : () => { bulkPause(selectedIds); setRowSelection({}); },
         onActivate: isCreativesTab ? undefined : () => { bulkActivate(selectedIds); setRowSelection({}); },
         onShare: isCreativesTab ? openShareFromSelection : undefined,
         onTags: canBulkTag ? () => setBulkTagOpen(true) : undefined,
+        onBudget: canBulkBudget ? handleOpenBulkBudget : undefined,
         onTogglePin: () => setPinSelectionToTop((prev) => !prev),
         isPinned: pinSelectionToTop,
       }),
-    [isCreativesTab, bulkPause, bulkActivate, openShareFromSelection, selectedIds, canBulkTag, pinSelectionToTop],
+    [tBulk, isCreativesTab, bulkPause, bulkActivate, openShareFromSelection, selectedIds, canBulkTag, canBulkBudget, handleOpenBulkBudget, pinSelectionToTop],
   );
 
   // Toolbar única compartilhada pelas 4 abas: busca (leadingSlot) + contagem + botão Filtros.
@@ -1332,7 +1428,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       serverTotal={serverTotal}
       filteredCount={filterBarFilteredCount}
       totalCount={adsEffectiveRaw.length}
-      itemLabel={filterBarItemLabel}
+      itemKind={filterBarItemKind}
+      summarySlot={leadEconomicsSummarySlot}
       leadingSlot={searchBar}
       trailingSlot={shareMenu}
     />
@@ -1349,7 +1446,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         value={currentTab}
         onValueChange={handleTabChange}
         variant="with-controls"
-        tabs={MANAGER_TABS}
+        tabs={managerTabs}
         controls={controls}
         tabsContainerClassName="flex-col items-stretch gap-3 md:flex-row md:items-center md:gap-4"
         tabsListClassName="w-full overflow-x-auto md:w-fit"
@@ -1406,7 +1503,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         totalCount={table.getRowModel().rows.length}
         isLoading={isBulkLoading}
         allSelected={table.getIsAllPageRowsSelected()}
-        entityNoun={isCreativesTab ? { singular: "criativo", plural: "criativos" } : BULK_ENTITY_NOUN[bulkEntityType]}
+        entityKind={isCreativesTab ? "creative" : bulkEntityType}
         actions={bulkActions}
         onToggleAll={(checked) => table.toggleAllPageRowsSelected(checked)}
         onClear={() => setRowSelection({})}
@@ -1418,6 +1515,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         selection={bulkTagSelection}
         onApplied={() => setRowSelection({})}
       />
+
       </div>
 
       {/* Drill Modal — substitui a expansão inline (campanha → conjuntos → anúncios) */}
@@ -1436,12 +1534,12 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       />
 
       {/* Details Dialog */}
-      <AppDialog isOpen={!!selectedAd} onClose={() => setSelectedAd(null)} title="Detalhes do anúncio" size="5xl" padding="md" className="flex h-[90dvh] min-h-0 flex-col overflow-hidden" bodyClassName="flex min-h-0 flex-1 flex-col">
+      <AppDialog isOpen={!!selectedAd} onClose={() => setSelectedAd(null)} title={t("dialogs.adDetails")} size="5xl" padding="md" className="flex h-[90dvh] min-h-0 flex-col overflow-hidden" bodyClassName="flex min-h-0 flex-1 flex-col">
         {selectedAd && <AdDetailsDialog ad={selectedAd} groupByAdName={groupByAdNameEffective} dateStart={dateStart} dateStop={dateStop} actionType={actionType} packIds={selectedPackIds} availableConversionTypes={availableConversionTypes} averages={averages} />}
       </AppDialog>
 
       {/* Adset Details Dialog */}
-      <AppDialog isOpen={!!selectedAdset} onClose={() => setSelectedAdset(null)} title="Detalhes do conjunto" size="4xl" padding="md">
+      <AppDialog isOpen={!!selectedAdset} onClose={() => setSelectedAdset(null)} title={t("dialogs.adsetDetails")} size="4xl" padding="md">
         {selectedAdset && <AdsetDetailsDialog adsetId={selectedAdset.adsetId} adsetName={selectedAdset.adsetName} dateStart={dateStart} dateStop={dateStop} actionType={actionType} packIds={selectedPackIds} />}
       </AppDialog>
 
@@ -1456,7 +1554,8 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         currentTab={currentTab}
         dateStart={dateStart}
         dateStop={dateStop}
-        metricContext={{ actionType, mqlLeadscoreMin }}
+        metricContext={{ actionType, mqlLeadscoreMin, leadEconomicsByPack }}
+        hasLeadEconomics={hasLeadEconomics}
         packIds={packCtxIds}
         customColumns={customColumns}
       />
@@ -1470,6 +1569,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         dateStop={dateStop ?? ""}
         actionType={actionType}
         mqlLeadscoreMin={mqlLeadscoreMin}
+        leadEconomicsByPack={leadEconomicsByPack}
         averages={averages}
         packIds={packCtxIds}
       />

@@ -1,5 +1,7 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+import type { ManagerItemKind } from "./managerItemKind";
 import { useEffect, useMemo, useState } from "react";
 import { IconArrowsSort, IconFilter } from "@tabler/icons-react";
 import type { RankingsChildrenItem } from "@/lib/api/schemas";
@@ -14,7 +16,7 @@ import { buildManagerBulkActions } from "@/components/manager/managerBulkActions
 import { useMultiSelect } from "@/lib/hooks/useMultiSelect";
 import { FilterBar } from "@/components/manager/FilterBar";
 import { StatusCell } from "@/components/manager/StatusCell";
-import { BULK_ENTITY_NOUN, isTerminalEntityStatus, useBulkEntityStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
+import { isTerminalEntityStatus, useBulkEntityStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
 import { getVisibleManagerColumns } from "@/components/manager/managerColumnPreferences";
 import { getAdThumbnail } from "@/lib/utils/thumbnailFallback";
 import { countRestrictiveConditions, getFilteredFieldIds } from "@/lib/manager/managerRules";
@@ -26,6 +28,7 @@ import { buildManagerComputedRow, compareManagerChildRows, formatManagerChildMet
 import { getCustomTopValue, isCustomColumnKey } from "@/lib/metrics/customColumns";
 import { getActiveCustomColumn, getActiveCustomColumns, getActiveCustomColumnsVersion } from "@/lib/metrics/customColumnsRegistry";
 import { isManagerMetricColumn } from "@/components/manager/managerColumns";
+import { useLeadEconomicsByPack } from "@/lib/hooks/useLeadEconomics";
 
 /** Tipo de filho renderizado: anúncios de um adset, variações de um ad name, ou adsets de uma campanha. */
 export type ChildrenEntity = "ads" | "variations" | "adsets";
@@ -35,8 +38,7 @@ export type ChildrenEntity = "ads" | "variations" | "adsets";
 const NOOP_SET_RULES: React.Dispatch<React.SetStateAction<RuleTree>> = () => {};
 
 type EntityConfig = {
-  plural: string;
-  nameHeader: string;
+  itemKind: ManagerItemKind;
   nameSortKey: string;
   statusTab: "individual" | "por-conjunto";
   /** Entidade-alvo do pausar/ativar em massa (ads/variations=ad, adsets=adset). */
@@ -49,19 +51,17 @@ type EntityConfig = {
   richNameCell: boolean;
   /** Injeta ad_count: 1 nas linhas (não para adsets, que têm ad_count real) */
   addAdCount: boolean;
-  textColumns: { id: string; label: string; isText: true }[];
+  /** Colunas de texto (ids) cujo filtro acende o funil do cabeçalho de nome. */
+  textColumns: { id: string }[];
   rowKey: (child: any) => string;
-  nameTitle: (child: any) => string;
+  /** Nome exibido da linha; `unnamed` é o texto traduzido para quando o dado vem sem nome. */
+  nameTitle: (child: any, unnamed: string) => string;
   colspanExtra: number;
-  emptyForSearch: (term: string) => string;
-  emptyForSearchAndFilters: (term: string) => string;
-  emptyForFilters: string;
 };
 
 const ENTITY_CONFIG: Record<ChildrenEntity, EntityConfig> = {
   ads: {
-    plural: "anúncios",
-    nameHeader: "Anúncios",
+    itemKind: "ads",
     nameSortKey: "ad_id",
     statusTab: "individual",
     bulkEntityType: "ad",
@@ -70,19 +70,15 @@ const ENTITY_CONFIG: Record<ChildrenEntity, EntityConfig> = {
     richNameCell: true,
     addAdCount: true,
     textColumns: [
-      { id: "ad_name", label: "Anúncio", isText: true },
-      { id: "campaign_name_filter", label: "Campanha", isText: true },
+      { id: "ad_name" },
+      { id: "campaign_name_filter" },
     ],
     rowKey: (child) => String(child.ad_id),
-    nameTitle: (child) => child.ad_name || "Sem nome",
+    nameTitle: (child, unnamed) => child.ad_name || unnamed,
     colspanExtra: 2,
-    emptyForSearch: (term) => `Nenhum anúncio encontrado para "${term}".`,
-    emptyForSearchAndFilters: (term) => `Nenhum anúncio encontrado para "${term}" com os filtros aplicados.`,
-    emptyForFilters: "Nenhum anúncio corresponde aos filtros aplicados.",
   },
   variations: {
-    plural: "variações",
-    nameHeader: "Variações",
+    itemKind: "variations",
     nameSortKey: "ad_id",
     statusTab: "individual",
     bulkEntityType: "ad",
@@ -91,19 +87,15 @@ const ENTITY_CONFIG: Record<ChildrenEntity, EntityConfig> = {
     richNameCell: true,
     addAdCount: true,
     textColumns: [
-      { id: "adset_name_filter", label: "Conjunto", isText: true },
-      { id: "campaign_name_filter", label: "Campanha", isText: true },
+      { id: "adset_name_filter" },
+      { id: "campaign_name_filter" },
     ],
     rowKey: (child) => String(child.ad_id),
-    nameTitle: (child) => child.adset_name || "Sem nome",
+    nameTitle: (child, unnamed) => child.adset_name || unnamed,
     colspanExtra: 1,
-    emptyForSearch: (term) => `Nenhuma variação encontrada para "${term}".`,
-    emptyForSearchAndFilters: (term) => `Nenhuma variação encontrada para "${term}" com os filtros aplicados.`,
-    emptyForFilters: "Nenhuma variação corresponde aos filtros aplicados.",
   },
   adsets: {
-    plural: "conjuntos",
-    nameHeader: "Conjuntos",
+    itemKind: "adsets",
     nameSortKey: "adset_name",
     statusTab: "por-conjunto",
     bulkEntityType: "adset",
@@ -111,13 +103,10 @@ const ENTITY_CONFIG: Record<ChildrenEntity, EntityConfig> = {
     searchFields: (child) => [String(child.adset_name || ""), String(child.adset_id || "")],
     richNameCell: false,
     addAdCount: false,
-    textColumns: [{ id: "adset_name_filter", label: "Conjunto", isText: true }],
+    textColumns: [{ id: "adset_name_filter" }],
     rowKey: (child) => String(child.adset_id || "") || String(child.adset_name || "") || String(child.ad_name || ""),
-    nameTitle: (child) => child.adset_name || child.ad_name || "Sem nome",
+    nameTitle: (child, unnamed) => child.adset_name || child.ad_name || unnamed,
     colspanExtra: 2,
-    emptyForSearch: (term) => `Nenhum conjunto encontrado para "${term}".`,
-    emptyForSearchAndFilters: (term) => `Nenhum conjunto encontrado para "${term}" com os filtros aplicados.`,
-    emptyForFilters: "Nenhum conjunto corresponde aos filtros aplicados.",
   },
 };
 
@@ -147,6 +136,9 @@ interface ManagerChildrenTableProps {
 
 /** Identificacao congelada: selecao, status e nome ficam parados enquanto as metricas passam. */
 const PINNED_CELL = "sticky z-10";
+/** Larguras das tres colunas congeladas (checkbox 2.5rem + status 5rem + nome 24rem): os `left-*` e a divisoria derivam delas. */
+const PINNED_NAME_LEFT = "left-[7.5rem]";
+const PINNED_NAME_WIDTH = "w-[24rem] min-w-[24rem] max-w-[24rem]";
 
 
 export function ManagerChildrenTable({
@@ -192,17 +184,25 @@ export function ManagerChildrenTable({
   // traz `custom_histograms` desde a v135. A lista vem do registro ativo, publicado pela
   // página; ligar/desligar a coluna muda `activeColumns`, que já re-renderiza.
   const customColumnsVersion = getActiveCustomColumnsVersion();
+  // Economia do lead (D27): cada variação se resolve pelos próprios `pack_ids` (a filha
+  // os traz desde a migration 134). Direto do store, como na tabela principal — passar
+  // por prop atravessaria três componentes com comparador de memo próprio.
+  const { byPack: leadEconomicsByPack, hasLeadEconomics } = useLeadEconomicsByPack();
   const visibleColumns = useMemo(
     () =>
-      getVisibleManagerColumns({ activeColumns, columnOrder, hasSheetIntegration, customColumns: getActiveCustomColumns() }).filter(
+      getVisibleManagerColumns({ activeColumns, columnOrder, hasSheetIntegration, hasLeadEconomics, customColumns: getActiveCustomColumns() }).filter(
         (column) => isManagerMetricColumn(column) || !!column.custom,
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- customColumnsVersion é o gatilho do registro
-    [activeColumns, columnOrder, hasSheetIntegration, customColumnsVersion],
+    [activeColumns, columnOrder, hasSheetIntegration, hasLeadEconomics, customColumnsVersion],
   );
-  const childrenLabel = config.plural;
+  const t = useTranslations("manager.children");
+  const tBulk = useTranslations("manager.bulk");
+  const tItems = useTranslations("manager.items");
+  const childrenLabel = tItems(config.itemKind);
+  const entityKey = resolvedEntity;
 
-  const ruleContext = useMemo(() => ({ actionType, mqlLeadscoreMin }), [actionType, mqlLeadscoreMin]);
+  const ruleContext = useMemo(() => ({ actionType, mqlLeadscoreMin, leadEconomicsByPack }), [actionType, mqlLeadscoreMin, leadEconomicsByPack]);
 
   // Sem isto os campos Pack e Conta apareciam no seletor e abriam VAZIOS: o dado
   // chega na filha desde a migration 134, o campo estava no vocabulário, e faltava
@@ -244,6 +244,12 @@ export function ManagerChildrenTable({
           },
         ),
         conversions,
+        // Pré-calculados com a economia de cada pack: a ordenação e a célula das filhas
+        // leem o campo da linha (sem contexto). null atravessa — "—", nunca teto zero.
+        cpl_ceiling: getMetricNumericValueOrNull(child, "cpl_ceiling", { leadEconomicsByPack }),
+        cpl_actual: getMetricNumericValueOrNull(child, "cpl_actual", { leadEconomicsByPack }),
+        leads_scored: getMetricNumericValueOrNull(child, "leads_scored", { leadEconomicsByPack }),
+        lead_margin: getMetricNumericValueOrNull(child, "lead_margin", { leadEconomicsByPack }),
         // adsets têm ad_count real vindo do backend — não sobrescrever
         ad_count: config.addAdCount ? 1 : Number((child as any).ad_count ?? 0),
       };
@@ -270,7 +276,7 @@ export function ManagerChildrenTable({
     return [...filteredData].sort((a, b) => {
       return compareManagerChildRows(a, b, sortConfig.column as ManagerChildSortColumn, sortConfig.direction);
     });
-  }, [actionType, childrenData, rules, ruleContext, hasSheetIntegration, mqlLeadscoreMin, searchTerm, sortConfig]);
+  }, [actionType, childrenData, rules, ruleContext, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, searchTerm, sortConfig]);
 
   // Chaves selecionáveis na ordem visível atual (pós-filtro/sort) — base do select-all e do shift.
   // Entidades arquivadas/deletadas na Meta ficam fora da seleção: gasto histórico, sem ação.
@@ -295,10 +301,11 @@ export function ManagerChildrenTable({
   const bulkActions = useMemo(
     () =>
       buildManagerBulkActions({
+        t: tBulk,
         onPause: () => { bulk.bulkPause(Array.from(selectedKeys)); clearSelection(); },
         onActivate: () => { bulk.bulkActivate(Array.from(selectedKeys)); clearSelection(); },
       }),
-    [bulk, selectedKeys, clearSelection],
+    [tBulk, bulk, selectedKeys, clearSelection],
   );
 
   // Campos com condição EFETIVA — sinalizados com funil no header. Condições sobre
@@ -328,7 +335,7 @@ export function ManagerChildrenTable({
     if (isCustomColumnKey(columnId)) {
       const def = getActiveCustomColumn(columnId);
       if (def?.facet === "top") {
-        const top = getCustomTopValue(child, def.mappingId);
+        const top = getCustomTopValue(child, def);
         return top ? `${top.value} · ${Math.round(top.share * 100)}%` : "—";
       }
       const value = getMetricNumericValueOrNull(child, columnId, { actionType, mqlLeadscoreMin });
@@ -337,18 +344,18 @@ export function ManagerChildrenTable({
     return formatManagerChildMetricValue(columnId as ManagerMetricKey, child, { currencyFormatter: formatCurrency });
   };
 
-  const metricColumnClass = "cursor-pointer select-none px-4 py-3 text-center hover:text-primary";
+  const metricColumnClass = "min-w-[6rem] cursor-pointer select-none whitespace-nowrap px-4 py-3 text-center hover:text-primary";
 
   const loadingContent = (
-    <StatePanel kind="loading" message={`Carregando ${childrenLabel}...`} density="compact" layout="inline" />
+    <StatePanel kind="loading" message={t("loading", { items: childrenLabel })} density="compact" layout="inline" />
   );
 
   const errorContent = (
-    <StatePanel kind="error" message={`Erro ao carregar ${childrenLabel}.`} density="compact" layout="inline" />
+    <StatePanel kind="error" message={t("error", { items: childrenLabel })} density="compact" layout="inline" />
   );
 
   const emptyContent = (
-    <StatePanel kind="empty" message={`Sem ${childrenLabel} no período.`} density="compact" layout="inline" />
+    <StatePanel kind="empty" message={t("empty", { items: childrenLabel })} density="compact" layout="inline" />
   );
 
   if (isLoading) {
@@ -391,7 +398,7 @@ export function ManagerChildrenTable({
     <div className={asContent ? "relative flex h-full min-h-0 flex-1 flex-col overflow-hidden" : "relative"}>
       {/* Dentro do modal (asContent) o wrapper nao leva padding lateral nem superior: a busca/filtros alinham
           com a tabela e o resto do modal, e o conteudo comeca na mesma altura das outras abas (so o gap do TabbedContent). */}
-      <div className={asContent ? "flex-shrink-0 pb-3" : "flex-shrink-0 px-4 py-3"} role="region" aria-label="Busca e filtros da tabela expandida">
+      <div className={asContent ? "flex-shrink-0 pb-3" : "flex-shrink-0 px-4 py-3"} role="region" aria-label={t("filtersRegion")}>
         {/* Mesmo layout de duas linhas da tabela principal: busca + contagem + Add filter + ações na
             1ª linha; chips de filtro em largura total na 2ª (renderizada pelo próprio FilterBar). */}
         <FilterBar
@@ -403,12 +410,12 @@ export function ManagerChildrenTable({
           hasSheetIntegration={hasSheetIntegration}
           filteredCount={sortedData.length}
           totalCount={childrenData.length || 0}
-          itemLabel={childrenLabel}
+          itemKind={config.itemKind}
           leadingSlot={
             <SearchInputWithClear
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder="Buscar por nome ou ID..."
+              placeholder={t("search")}
               wrapperClassName="flex-shrink-0 w-72 max-w-[min(18rem,100%)]"
               size="sm"
               inputClassName="w-full text-xs"
@@ -424,9 +431,9 @@ export function ManagerChildrenTable({
             message={
               searchTerm.trim()
                 ? !isEmptyRuleTree(rules)
-                  ? config.emptyForSearchAndFilters(searchTerm)
-                  : config.emptyForSearch(searchTerm)
-                : config.emptyForFilters
+                  ? t(`${entityKey}.emptySearchFilters`, { term: searchTerm })
+                  : t(`${entityKey}.emptySearch`, { term: searchTerm })
+                : t(`${entityKey}.emptyFilters`)
             }
             density="compact"
           />
@@ -445,9 +452,9 @@ export function ManagerChildrenTable({
           </div>
         </div>
       ) : (
-        <div className="relative min-h-0 flex-1">
+        <div className={cn("relative min-h-0 flex-1", asContent && "overflow-hidden rounded-lg border border-border")}>
         {/* Divisoria da identificacao: um elemento so (ver TableContent para o porque). */}
-        <div aria-hidden className="pointer-events-none absolute inset-y-0 left-[5.5rem] z-sticky flex">
+        <div aria-hidden className="pointer-events-none absolute inset-y-0 left-[31.5rem] z-sticky flex">
           <div className="w-px bg-border" />
           <div className={cn("w-3 bg-gradient-to-r from-black/25 to-transparent transition-opacity duration-150", isScrolledX ? "opacity-100" : "opacity-0")} />
         </div>
@@ -455,7 +462,7 @@ export function ManagerChildrenTable({
           <table className="w-full border-collapse text-xs">
             <thead className={asContent ? "sticky top-0 z-sticky shadow-[0_1px_0_0_var(--border)]" : undefined}>
               <tr className="bg-card">
-                <th className={cn("w-10 px-2 py-3 text-center", PINNED_CELL, "left-0 bg-card")}>
+                <th className={cn("w-10 min-w-[2.5rem] px-2 py-3 text-center", PINNED_CELL, "left-0 bg-card")}>
                   <div className="flex items-center justify-center">
                     <Checkbox
                       checked={allSelected ? true : someSelected ? "indeterminate" : false}
@@ -465,16 +472,16 @@ export function ManagerChildrenTable({
                     />
                   </div>
                 </th>
-                <th className={cn("w-20 cursor-pointer select-none px-3 py-3 text-center text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, "left-10 bg-card", sortConfig.column === "status" && "text-primary")} onClick={() => handleSort("status")}>
+                <th className={cn("w-20 min-w-[5rem] cursor-pointer select-none px-3 py-3 text-center text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, "left-10 bg-card", sortConfig.column === "status" && "text-primary")} onClick={() => handleSort("status")}>
                   <div className="flex items-center justify-center gap-1">
                     Status
                     {filteredColumnIds.has("status") && filterIndicator}
                     <IconArrowsSort className="h-3 w-3" />
                   </div>
                 </th>
-                <th className={cn("min-w-[15rem] cursor-pointer select-none px-3 py-3 text-left text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, "left-[5.5rem] bg-card", sortConfig.column === config.nameSortKey && "text-primary")} onClick={() => handleSort(config.nameSortKey)}>
+                <th className={cn("cursor-pointer select-none px-3 py-3 text-left text-2xs font-medium uppercase tracking-wide hover:text-primary", PINNED_CELL, PINNED_NAME_LEFT, PINNED_NAME_WIDTH, "bg-card", sortConfig.column === config.nameSortKey && "text-primary")} onClick={() => handleSort(config.nameSortKey)}>
                   <div className="flex items-center gap-1">
-                    {config.nameHeader}
+                    {t(`${entityKey}.header`)}
                     {isNameColumnFiltered && filterIndicator}
                     <IconArrowsSort className="h-3 w-3" />
                   </div>
@@ -513,12 +520,12 @@ export function ManagerChildrenTable({
                   <td className={cn("px-3 py-3 text-center", PINNED_CELL, "left-10 bg-inherit")} onClick={(e) => e.stopPropagation()}>
                     <StatusCell original={child} currentTab={config.statusTab} packIds={packIds} />
                   </td>
-                  <td className={cn("px-3 py-3 text-left", PINNED_CELL, "left-[5.5rem] bg-inherit")}>
+                  <td className={cn("px-3 py-3 text-left", PINNED_CELL, PINNED_NAME_LEFT, PINNED_NAME_WIDTH, "bg-inherit")}>
                     {config.richNameCell ? (
                       <div className="flex items-center gap-2">
                         <ThumbnailImage src={getAdThumbnail(child)} alt="thumb" size="sm" />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium">{config.nameTitle(child)}</div>
+                          <div className="truncate text-xs font-medium">{config.nameTitle(child, t("unnamed"))}</div>
                           <div className="flex items-center gap-2 truncate">
                             <span className="truncate text-xs text-muted-foreground">{child.campaign_name}</span>
                           </div>
@@ -526,7 +533,7 @@ export function ManagerChildrenTable({
                       </div>
                     ) : (
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium">{config.nameTitle(child)}</div>
+                        <div className="truncate text-xs font-medium">{config.nameTitle(child, t("unnamed"))}</div>
                       </div>
                     )}
                   </td>
@@ -549,7 +556,7 @@ export function ManagerChildrenTable({
         totalCount={orderedSelectableKeys.length}
         isLoading={bulk.isLoading}
         allSelected={allSelected}
-        entityNoun={BULK_ENTITY_NOUN[config.bulkEntityType]}
+        entityKind={config.bulkEntityType}
         actions={bulkActions}
         onToggleAll={toggleAll}
         onClear={clearSelection}

@@ -108,6 +108,12 @@ class TestCompile(unittest.TestCase):
         self.assertEqual((c.status, c.sql), ("unsupported", None))
         self.assertEqual(c.unsupported_fields, ["colunas da planilha"])
 
+    def test_lead_economics_metrics_are_unsupported_not_ignored(self):
+        # ignorar calado deixaria passar anuncio que a tela barraria pela margem
+        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("lead_margin", ">", 0.2)), has_event=True)
+        self.assertEqual((c.status, c.sql), ("unsupported", None))
+        self.assertEqual(c.unsupported_fields, ["margem do lead"])
+
     def test_text_is_escaped_and_bad_regex_is_ignored_not_an_sql_error(self):
         c = compile_criteria(tree(cond("campaign_name", "contains", "BF's")), has_event=True)
         self.assertIn("'BF''s'", c.sql)
@@ -239,7 +245,7 @@ class TestSyncWithFrontend(unittest.TestCase):
         src = (ROOT / "frontend" / "lib" / "metrics" / "manager.ts").read_text(encoding="utf-8")
         block = src.split("export const MANAGER_METRIC_KEYS")[1].split("];")[0]
         keys = set(re.findall(r'"([a-z0-9_]+)"', block))
-        faltando = keys - set(criteria.metric_specs())
+        faltando = keys - set(criteria.metric_specs()) - set(criteria.NOT_IN_CHAT_METRICS)
         self.assertEqual(faltando, set(), f"campo de metrica da tela sem formula no dicionario: {faltando}")
 
 

@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api/endpoints";
 import { showError, showSuccess } from "@/lib/utils/toast";
 import { logger } from "@/lib/utils/logger";
-import type { AdsPack, PackFolder, PackFolderMembers } from "@/lib/types";
+import { translate } from "@/lib/i18n/translate";
+import { useClientPacks } from "@/lib/hooks/useClientSession";
+import { bulkJudgmentStorePatch } from "@/lib/utils/packJudgmentBulk";
+import type { AdsPack, DirectShareEntry, FolderAccessChanges, FolderShareEntry, PackFolder, PackFolderMembers } from "@/lib/types";
 import { buildFolderTree, flattenTree, planFolderMove, type FolderBucket, type FolderDropEdge } from "@/lib/utils/folderTree";
 
 export type { FolderBucket } from "@/lib/utils/folderTree";
@@ -18,8 +21,15 @@ export type { FolderBucket } from "@/lib/utils/folderTree";
  * esperar o servidor para o card sair da tela faria o gesto parecer travado.
  */
 export function useFolders(packs: AdsPack[]) {
+  const { updatePack } = useClientPacks();
   const [folders, setFolders] = useState<PackFolder[]>([]);
   const [members, setMembers] = useState<PackFolderMembers>({});
+  // Quem tem cada pasta que o usuário compartilhou (migration 181). Só leitura aqui:
+  // quem muda é o diálogo de compartilhar, que chama `reload`.
+  const [folderShares, setFolderShares] = useState<FolderShareEntry[]>([]);
+  // Convites diretos dos packs do usuário: a pasta os absorve ao cobrir a pessoa, e o
+  // aviso antes de mover diz isso. Só vem quando o usuário compartilha alguma pasta.
+  const [directShares, setDirectShares] = useState<DirectShareEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -32,6 +42,8 @@ export function useFolders(packs: AdsPack[]) {
       if (controller.signal.aborted) return;
       setFolders(res.folders || []);
       setMembers(res.members || {});
+      setFolderShares(res.folder_shares || []);
+      setDirectShares(res.direct_shares || []);
     } catch (error) {
       if (controller.signal.aborted) return;
       logger.error("Erro ao carregar pastas:", error);
@@ -59,7 +71,11 @@ export function useFolders(packs: AdsPack[]) {
     async (name: string, packIds: string[] = [], parentId: string | null = null) => {
       try {
         const res = await api.folders.create(name, packIds, parentId);
-        setFolders((prev) => [...prev, res.folder].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "pt-BR")));
+        // Subpasta de uma pasta compartilhada nasce na árvore do DONO, com o papel que o
+        // usuário tem na de cima — senão o menu dela ofereceria o que o banco recusaria.
+        const parent = parentId ? folders.find((f) => f.id === parentId) : undefined;
+        const created: PackFolder = { ...res.folder, access: parent?.access ?? "dono", owner_id: parent?.owner_id ?? res.folder.owner_id, owner_name: parent?.owner_name ?? null };
+        setFolders((prev) => [...prev, created].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "pt-BR")));
         if (packIds.length) {
           setMembers((prev) => {
             const next = { ...prev };
@@ -67,14 +83,14 @@ export function useFolders(packs: AdsPack[]) {
             return next;
           });
         }
-        showSuccess(packIds.length ? `Pasta "${res.folder.name}" criada com ${packIds.length} ${packIds.length === 1 ? "pack" : "packs"}.` : `Pasta "${res.folder.name}" criada.`);
+        showSuccess(packIds.length ? translate("packs.folders.createdWithPacks", { name: res.folder.name, count: packIds.length }) : translate("packs.folders.created", { name: res.folder.name }));
         return res.folder;
       } catch (error) {
-        showError(error instanceof Error ? error : new Error("Erro ao criar a pasta"));
+        showError(error instanceof Error ? error : new Error(translate("packs.folders.errCreate")));
         return null;
       }
     },
-    [],
+    [folders],
   );
 
   const renameFolder = useCallback(async (folderId: string, name: string) => {
@@ -84,7 +100,7 @@ export function useFolders(packs: AdsPack[]) {
       await api.folders.rename(folderId, name);
     } catch (error) {
       setFolders(previous);
-      showError(error instanceof Error ? error : new Error("Erro ao renomear a pasta"));
+      showError(error instanceof Error ? error : new Error(translate("packs.folders.errRename")));
     }
   }, [folders]);
 
@@ -117,14 +133,23 @@ export function useFolders(packs: AdsPack[]) {
     try {
       const res = await api.folders.remove(folderId);
       const moved = (res.packs_moved || 0) + (res.folders_moved || 0);
-      const parts = [
-        res.packs_moved > 0 ? `${res.packs_moved} ${res.packs_moved === 1 ? "pack" : "packs"}` : null,
-        res.folders_moved > 0 ? `${res.folders_moved} ${res.folders_moved === 1 ? "subpasta" : "subpastas"}` : null,
-      ].filter(Boolean);
-      const where = parentName ? `para “${parentName}”` : "para a Biblioteca";
-      showSuccess(moved > 0 ? `Pasta desfeita. ${parts.join(" e ")} ${moved > 1 ? "subiram" : "subiu"} ${where}.` : "Pasta desfeita.");
+      const lostAccess = res.access_changes?.revoked ?? 0;
+      const lost = lostAccess > 0 ? "yes" : "no";
+      showSuccess(
+        moved > 0
+          ? translate("packs.folders.dissolvedMoved", {
+              packs: res.packs_moved > 0 ? res.packs_moved : 0,
+              folders: res.folders_moved > 0 ? res.folders_moved : 0,
+              both: res.packs_moved > 0 && res.folders_moved > 0 ? "yes" : "no",
+              moved,
+              dest: parentName ? "parent" : "root",
+              parent: parentName ?? "",
+              lost,
+            })
+          : translate("packs.folders.dissolved", { lost }),
+      );
     } catch (error) {
-      showError(error instanceof Error ? error : new Error("Erro ao desfazer a pasta"));
+      showError(error instanceof Error ? error : new Error(translate("packs.folders.errDissolve")));
     } finally {
       // A verdade vem do servidor nos dois casos: no sucesso, a ordem exata das
       // subpastas que subiram; no erro, desfazer à mão um otimista de vários
@@ -151,12 +176,19 @@ export function useFolders(packs: AdsPack[]) {
       }),
     );
     try {
-      await api.folders.place(folderId, plan.parentId, plan.siblingIds);
+      const res = await api.folders.place(folderId, plan.parentId, plan.siblingIds);
+      // Entrou numa pasta que manda no critério: os packs herdaram no servidor (187).
+      for (const r of res.judgment_inherited ?? []) {
+        if (r.status === "updated" && r.judgment) updatePack(r.pack_id, bulkJudgmentStorePatch(r.judgment));
+      }
+      // A pasta pode ter perdido o critério próprio mesmo sem pack para herdar: reler.
+      if (res.judgment_inherited || res.judgment_reconciled || res.judgment_reconcile_failed) load();
+      if (res.judgment_reconcile_failed) showError(new Error(translate("packs.folders.errReconcile")));
     } catch (error) {
       setFolders(previous);
-      showError(error instanceof Error ? error : new Error("Erro ao mover a pasta"));
+      showError(error instanceof Error ? error : new Error(translate("packs.folders.errMove")));
     }
-  }, [folders]);
+  }, [folders, updatePack, load]);
 
   /**
    * Move packs. `folderId` nulo tira da pasta.
@@ -179,8 +211,12 @@ export function useFolders(packs: AdsPack[]) {
       });
 
       try {
-        await api.folders.move(packIds, folderId);
-        return { packIds, before };
+        const res = await api.folders.move(packIds, folderId);
+        // Pack que entrou numa pasta com critério o herdou no servidor: a tela acompanha.
+        for (const r of res.judgment_inherited ?? []) {
+          if (r.status === "updated" && r.judgment) updatePack(r.pack_id, bulkJudgmentStorePatch(r.judgment));
+        }
+        return { packIds, before, accessChanges: res.access_changes as FolderAccessChanges | undefined };
       } catch (error) {
         setMembers((prev) => {
           const next = { ...prev };
@@ -190,11 +226,11 @@ export function useFolders(packs: AdsPack[]) {
           });
           return next;
         });
-        showError(error instanceof Error ? error : new Error("Erro ao mover os packs"));
+        showError(error instanceof Error ? error : new Error(translate("packs.folders.errMovePacks")));
         return null;
       }
     },
-    [members],
+    [members, updatePack],
   );
 
   /** Volta um movimento ao estado exato de antes, pack a pack. */
@@ -224,5 +260,17 @@ export function useFolders(packs: AdsPack[]) {
     }
   }, [load]);
 
-  return { folders, rootBuckets, buckets, bucketById, loosePacks, folderIdByPack, isLoading, createFolder, renameFolder, deleteFolder, moveFolder, movePacks, undoMove, reload: load };
+  /** Quem recebeu a pasta sai dela inteira. A verdade (o que sumiu da tela) vem do reload. */
+  const leaveFolder = useCallback(async (folderId: string) => {
+    try {
+      await api.folderShares.leave(folderId);
+      showSuccess(translate("packs.folders.left"));
+    } catch (error) {
+      showError(error instanceof Error ? error : new Error(translate("packs.folders.errLeave")));
+    } finally {
+      load();
+    }
+  }, [load]);
+
+  return { folders, folderShares, directShares, leaveFolder, rootBuckets, buckets, bucketById, loosePacks, folderIdByPack, isLoading, createFolder, renameFolder, deleteFolder, moveFolder, movePacks, undoMove, reload: load };
 }

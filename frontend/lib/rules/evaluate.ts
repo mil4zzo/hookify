@@ -35,12 +35,20 @@
  */
 
 import { getMetricNumericValueOrNull } from "@/lib/metrics";
-import { getCustomTopValue, isCustomColumnKey, parseCustomColumnKey } from "@/lib/metrics/customColumns";
+import { getCustomTopValue, isCustomColumnKey } from "@/lib/metrics/customColumns";
+import { getActiveCustomColumn } from "@/lib/metrics/customColumnsRegistry";
 import { rowMatchesTagFilter, type TagFilterOperator } from "@/lib/tags/filter";
-import { getRuleField, NAME_LOOKUP_FIELDS } from "./fields";
+import { getRowLeadMarginStatus, type LeadEconomicsByPack } from "@/lib/utils/leadEconomics";
+import { getRuleField, LEAD_MARGIN_STATUS_FIELD_ID, NAME_LOOKUP_FIELDS } from "./fields";
 import { isEmptyRuleTree, type RuleConditionLeaf, type RuleConditionValue, type RuleNode, type RuleTree } from "./types";
 
 /** Dicionário `id → nome` que vem na raiz da resposta da RPC (fase 5 do plano). */
+/** Resposta majoritária de uma coluna de categoria (chave atual ou apelido antigo). */
+function customTopOf(row: Parameters<typeof getCustomTopValue>[0], key: string) {
+  const def = getActiveCustomColumn(key);
+  return def ? getCustomTopValue(row, def) : null;
+}
+
 export interface RuleNameDictionary {
   campaigns?: Record<string, string>;
   adsets?: Record<string, string>;
@@ -49,6 +57,8 @@ export interface RuleNameDictionary {
 export interface RuleEvaluationContext {
   actionType?: string;
   mqlLeadscoreMin?: number | null;
+  /** Economia do lead por pack (D27) — só o Manager passa; ver `buildMetricField`. */
+  leadEconomicsByPack?: LeadEconomicsByPack | null;
   /**
    * Nomes de campanha/conjunto. Sem ele, uma regra sobre `campaign_name` não tem
    * como saber os nomes das campanhas do criativo — e é IGNORADA (condição sem
@@ -308,11 +318,20 @@ function evaluateLeaf(condition: RuleConditionLeaf, row: RuleRow, context: RuleE
     return compareNumeric(rowValue, target, operator);
   }
 
+  if (field.id === LEAD_MARGIN_STATUS_FIELD_ID) {
+    if (toStringList(value).length === 0) return true;
+    // Linha sem margem (sem cadastro, packs misturados, sem lead com nota, sem gasto)
+    // não casa nem com "é" nem com "não é": TRÊS ESTADOS, como as métricas.
+    const status = context.leadEconomicsByPack ? getRowLeadMarginStatus(row, context.leadEconomicsByPack) : null;
+    if (status === null) return false;
+    return matchesMultiSelect(status, value, operator);
+  }
+
   if (field.kind === "multiselect") {
     // 140: coluna de categoria da planilha — o valor da linha é a resposta MAJORITÁRIA
     // (calculada do histograma). Sem histograma na linha, a lista é vazia e não casa.
     const raw = isCustomColumnKey(field.id)
-      ? (getCustomTopValue(row, parseCustomColumnKey(field.id)?.mappingId ?? "")?.value ?? undefined)
+      ? (customTopOf(row, field.id)?.value ?? undefined)
       : row[field.id] ?? (field.rowKeyFallback ? row[field.rowKeyFallback] : undefined);
     return matchesMultiSelect(raw, value, operator);
   }
@@ -362,6 +381,7 @@ function evaluateLeaf(condition: RuleConditionLeaf, row: RuleRow, context: RuleE
   const rowValue = getMetricNumericValueOrNull(row, field.id, {
     actionType: context.actionType,
     mqlLeadscoreMin: context.mqlLeadscoreMin ?? null,
+    leadEconomicsByPack: context.leadEconomicsByPack ?? null,
   });
   const hasValue = rowValue != null && Number.isFinite(rowValue);
 

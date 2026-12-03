@@ -31,6 +31,34 @@ Contas de anúncios do Meta vinculadas a um usuário.
 
 ---
 
+### ad_media_library
+
+| Coluna | Tipo | Flags |
+|--------|------|-------|
+| id | uuid | NOT NULL, DEFAULT |
+| user_id | uuid | NOT NULL |
+| account_id | text | NOT NULL |
+| source | text | NOT NULL |
+| fingerprint | text | NOT NULL |
+| file_name | text | NOT NULL |
+| media_type | text | NOT NULL |
+| size_bytes | bigint |  |
+| width | integer |  |
+| height | integer |  |
+| duration_ms | integer |  |
+| status | text | NOT NULL, DEFAULT |
+| bytes_sent | bigint | NOT NULL, DEFAULT |
+| image_hash | text |  |
+| video_id | text |  |
+| thumbnail_hash | text |  |
+| upload_session | jsonb |  |
+| drive_file_id | text |  |
+| error_message | text |  |
+| created_at | timestamp | NOT NULL, DEFAULT |
+| updated_at | timestamp | NOT NULL, DEFAULT |
+
+---
+
 ### ad_pack_inventory
 
 | Coluna | Tipo | Flags |
@@ -161,33 +189,28 @@ Transcrições de áudio/vídeo dos criativos de anúncios via AssemblyAI.
 
 ---
 
-### bulk_ad_items
-Itens individuais de um job de criação em lote de anúncios no Meta.
+### campaign_launch_items
 
 | Coluna | Tipo | Flags |
 |--------|------|-------|
 | id | uuid | NOT NULL, DEFAULT |
 | job_id | text | NOT NULL |
 | user_id | uuid | NOT NULL |
-| file_name | text | NOT NULL |
-| file_index | integer | NOT NULL |
-| adset_id | text | NOT NULL |
-| adset_name | text |  |
+| "position" | integer | NOT NULL |
 | ad_name | text | NOT NULL |
+| campaign_name | text | NOT NULL |
+| adset_name_template | text | NOT NULL |
+| media | jsonb | NOT NULL |
 | status | text | NOT NULL, DEFAULT |
-| meta_ad_id | text |  |
+| step | text |  |
+| meta_campaign_id | text |  |
 | meta_creative_id | text |  |
+| adsets | jsonb | NOT NULL, DEFAULT |
 | error_message | text |  |
 | error_code | text |  |
-| created_at | timestamp | DEFAULT |
-| updated_at | timestamp | DEFAULT |
-| bundle_id | text |  |
-| bundle_name | text |  |
-| slot_files | jsonb |  |
-| is_multi_slot | boolean | NOT NULL, DEFAULT |
-| campaign_name | text |  |
-| slot_media | jsonb |  |
 | error_details | jsonb |  |
+| created_at | timestamp | NOT NULL, DEFAULT |
+| updated_at | timestamp | NOT NULL, DEFAULT |
 
 ---
 
@@ -227,6 +250,9 @@ Itens individuais de um job de criação em lote de anúncios no Meta.
 | action_type | text |  |
 | created_at | timestamp | NOT NULL, DEFAULT |
 | completed_at | timestamp |  |
+| feedback_rating | smallint |  |
+| feedback_text | text |  |
+| feedback_at | timestamp |  |
 
 ---
 
@@ -274,6 +300,20 @@ Conexões OAuth do Facebook vinculadas a usuários.
 
 ---
 
+### folder_shares
+
+| Coluna | Tipo | Flags |
+|--------|------|-------|
+| id | uuid | NOT NULL, DEFAULT |
+| folder_id | uuid | NOT NULL |
+| owner_id | uuid | NOT NULL |
+| grantee_id | uuid | NOT NULL |
+| role | text | NOT NULL, DEFAULT |
+| created_at | timestamp | NOT NULL, DEFAULT |
+| updated_at | timestamp | NOT NULL, DEFAULT |
+
+---
+
 ### folders
 
 | Coluna | Tipo | Flags |
@@ -285,6 +325,7 @@ Conexões OAuth do Facebook vinculadas a usuários.
 | "position" | integer | NOT NULL, DEFAULT |
 | created_at | timestamp | NOT NULL, DEFAULT |
 | updated_at | timestamp | NOT NULL, DEFAULT |
+| judgment | jsonb |  |
 
 ---
 
@@ -385,6 +426,7 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 | pack_id | uuid | NOT NULL |
 | folder_id | uuid | NOT NULL |
 | created_at | timestamp | NOT NULL, DEFAULT |
+| contributed | boolean | NOT NULL, DEFAULT |
 
 ---
 
@@ -399,6 +441,7 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 | role | text | NOT NULL, DEFAULT |
 | created_at | timestamp | NOT NULL, DEFAULT |
 | updated_at | timestamp | NOT NULL, DEFAULT |
+| source_folder_id | uuid |  |
 
 ---
 
@@ -433,6 +476,7 @@ Agrupamentos de anúncios definidos pelo usuário para análise comparativa.
 | refresh_actor_id | uuid |  |
 | attribution_window_days | integer |  |
 | attribution_setting | text |  |
+| lead_economics | jsonb |  |
 
 ---
 
@@ -541,4 +585,4 @@ Preferências e configurações personalizadas por usuário.
 
 ---
 
-*Gerado em: 2026-09-21 — via `supabase/generate_schema_map.py`*
+*Gerado em: 2026-11-08 — via `supabase/generate_schema_map.py`*
