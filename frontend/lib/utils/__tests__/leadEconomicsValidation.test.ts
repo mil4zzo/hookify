@@ -87,14 +87,17 @@ test("validateLeadEconomics produz exatamente o que a fixture compartilhada espe
   assert.deepEqual(failures, []);
 });
 
-test("20 mil produtos sem nome validam em menos de 2 s, com a mesma saída da dedupe por lista", () => {
+test("20 mil produtos sem nome validam em menos de 8 s, com a mesma saída da dedupe por lista", () => {
   // Produto sem nome gera mensagens ÚNICAS ("produto 1", "produto 2"…): com
   // `errors.includes` eram 60 mil buscas lineares, e a tela travava ao colar lixo.
   const raw = { products: Array.from({ length: 20_000 }, () => ({})), bands: [] };
   const start = performance.now();
   const { value, errors } = validateLeadEconomics(raw);
   const elapsed = performance.now() - start;
-  assert.ok(elapsed < 2000, `validador levou ${Math.round(elapsed)} ms com 20 mil produtos`);
+  // ~0,9 s sozinho; 2,5–3,2 s com a suíte inteira rodando em paralelo (o teto de 2 s
+  // travava o push sem regressão). A volta da busca linear leva ~28 s (medido em
+  // 2026-12-03): 8 s ainda a pega com folga.
+  assert.ok(elapsed < 8000, `validador levou ${Math.round(elapsed)} ms com 20 mil produtos`);
   assert.equal(value, null);
   assert.deepEqual(errors.slice(0, 4), [
     M.tooManyProducts,
