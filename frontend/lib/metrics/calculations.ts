@@ -1,4 +1,4 @@
-import { computeMqlMetricsFromLeadscore, getLeadscoreRaw } from "@/lib/utils/mqlMetrics";
+import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, rowMqlCut } from "@/lib/utils/mqlMetrics";
 import { getCustomMetricValue, isCustomColumnKey } from "./customColumns";
 import { getActiveCustomColumn } from "./customColumnsRegistry";
 import { type MetricKey, METRIC_DEFINITIONS } from "./definitions";
@@ -253,7 +253,8 @@ export function getMetricNumericValueOrNull(source: MetricValueSource, metricKey
       const { mqlCount } = computeMqlMetricsFromLeadscore({
         spend: toFiniteNumber(source.spend) ?? 0,
         leadscoreRaw: getLeadscoreRaw(source),
-        mqlLeadscoreMin: context.mqlLeadscoreMin ?? null,
+        // O corte da LINHA (carimbado pelo Manager), senão o da tela.
+        mqlLeadscoreMin: rowMqlCut(source, context.mqlLeadscoreMin),
       });
 
       return Number.isFinite(mqlCount) ? mqlCount : null;
@@ -271,7 +272,8 @@ export function getMetricNumericValueOrNull(source: MetricValueSource, metricKey
       const { leadscoreValues, leadscoreAvg } = computeMqlMetricsFromLeadscore({
         spend: toFiniteNumber(source.spend) ?? 0,
         leadscoreRaw: getLeadscoreRaw(source),
-        mqlLeadscoreMin: context.mqlLeadscoreMin ?? null,
+        // O corte da LINHA (carimbado pelo Manager), senão o da tela.
+        mqlLeadscoreMin: rowMqlCut(source, context.mqlLeadscoreMin),
       });
       return leadscoreValues.length > 0 ? leadscoreAvg : null;
     }
@@ -283,7 +285,8 @@ export function getMetricNumericValueOrNull(source: MetricValueSource, metricKey
       const { leadscoreValues, mqlCount } = computeMqlMetricsFromLeadscore({
         spend: toFiniteNumber(source.spend) ?? 0,
         leadscoreRaw: getLeadscoreRaw(source),
-        mqlLeadscoreMin: context.mqlLeadscoreMin ?? null,
+        // O corte da LINHA (carimbado pelo Manager), senão o da tela.
+        mqlLeadscoreMin: rowMqlCut(source, context.mqlLeadscoreMin),
       });
       // Corte indefinido -> nao ha taxa de qualificacao para afirmar.
       if (mqlCount === null || leadscoreValues.length === 0) return null;

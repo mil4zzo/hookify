@@ -35,6 +35,43 @@ export function normalizeLeadscoreValues(raw: any): number[] {
   return [];
 }
 
+/**
+ * Corte de MQL de cada pack SELECIONADO (`null` = pack sem corte). É o que o Manager
+ * carimba nas linhas: cada uma usa o corte dos packs de onde vêm os leads dela.
+ */
+export type MqlCutByPack = Readonly<Record<string, number | null>>;
+
+/**
+ * Corte da linha a partir dos packs dela — a regra de `resolve_pack_mql_leadscore_min`
+ * (SQL), linha a linha: um valor só entre os packs → ele (pode ser `null`: pack sem
+ * corte); valores diferentes → `null`, porque misturar "corte 40" com "corte 60" não
+ * dá um MQL honesto. Sem `pack_ids` (payload antigo), todos os packs da tela.
+ */
+export function resolveRowMqlCut(packIds: readonly string[] | null | undefined, byPack: MqlCutByPack): number | null {
+  const ids = Array.isArray(packIds) && packIds.length > 0 ? packIds : Object.keys(byPack);
+  if (ids.length === 0) return null;
+  let first: number | null | undefined;
+  for (const id of ids) {
+    // Pack fora da seleção: não há corte conhecido para ele.
+    const cut = Object.prototype.hasOwnProperty.call(byPack, id) ? byPack[id] : null;
+    if (first === undefined) first = cut;
+    else if (cut !== first) return null;
+  }
+  return first ?? null;
+}
+
+/**
+ * Corte que vale para a linha: o carimbado nela (`mql_leadscore_min`, telas que resolvem
+ * por linha, como o Manager), senão o da tela (as outras telas, que não carimbam).
+ */
+export function rowMqlCut(row: unknown, screenCut: number | null | undefined): number | null {
+  if (row && typeof row === "object" && "mql_leadscore_min" in row) {
+    const cut = (row as { mql_leadscore_min?: unknown }).mql_leadscore_min;
+    return typeof cut === "number" && Number.isFinite(cut) ? cut : null;
+  }
+  return screenCut ?? null;
+}
+
 /** O dado bruto de leadscore de uma linha, seja qual for a forma em que veio. */
 export function getLeadscoreRaw(row: any): unknown {
   if (!row || typeof row !== "object") return undefined;

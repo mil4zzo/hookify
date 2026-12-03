@@ -4,7 +4,7 @@ import type { AdCreativeResponse, FacebookVideoSource, RankingsItem, RankingsRet
 import { buildMetricSeriesFromSourceSeries, getMetricNumericValueOrNull } from "@/lib/metrics";
 import { useFilters } from "@/lib/hooks/useFilters";
 import { useMqlLeadscore } from "@/lib/hooks/useMqlLeadscore";
-import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, hasLeadscoreData } from "@/lib/utils/mqlMetrics";
+import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, hasLeadscoreData, rowMqlCut } from "@/lib/utils/mqlMetrics";
 import { getAdThumbnail } from "@/lib/utils/thumbnailFallback";
 import { getRowLeadEconomics, type LeadEconomicsByPack, type RowLeadEconomicsOutcome } from "@/lib/utils/leadEconomics";
 import { extractActorIdFromCreative, extractInstagramMediaId, normalizeMediaType, resolvePrimaryVideoId } from "@/lib/ads/mediaDetection";
@@ -287,7 +287,8 @@ export function useSharedAdNameDetail({
       creativeData: creativeQuery.data || null,
       videoData: videoQuery.data || null,
       actionType,
-      mqlLeadscoreMin,
+      // O corte da linha que abriu o modal (o Manager carimba o dos packs dela), senão o da tela.
+      mqlLeadscoreMin: rowMqlCut(ad, mqlLeadscoreMin),
     });
   }, [ad, actionType, creativeQuery.data, detailQuery.data, mqlLeadscoreMin, retentionQuery.data, videoQuery.data]);
 

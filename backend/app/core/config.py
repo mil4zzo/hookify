@@ -172,13 +172,16 @@ ANALYTICS_MANAGER_COLUMNS_RPC = _rpc_escolhida(
 # Qual função entrega o detalhe de uma entidade (o modal do anúncio: totais, série e
 # curva). A 171 é a v158 com a mesma regra. MIGRATION ANTES DO DEPLOY. Volta atrás: a v158.
 # A 184 é a v171 com `p_lead_period_starts` (mesma regra da do Manager). Volta atrás: a v171.
-_ENTITY_RPCS = ("fetch_entity_performance_v158", "fetch_entity_performance_v171", "fetch_entity_performance_v184")
+# A 193 é a v184 com `totals.mql_leadscore_min` por grupo (corte de MQL por linha); o
+# Python conta o MQL de cada dia com ele. Volta atrás: a v184 (o corte volta a ser o da seleção).
+_ENTITY_RPCS = ("fetch_entity_performance_v158", "fetch_entity_performance_v171", "fetch_entity_performance_v184",
+                "fetch_entity_performance_v193")
 ANALYTICS_ENTITY_RPC = _rpc_escolhida(
-    "ANALYTICS_ENTITY_RPC", _ENTITY_RPCS, "fetch_entity_performance_v184")
+    "ANALYTICS_ENTITY_RPC", _ENTITY_RPCS, "fetch_entity_performance_v193")
 
 # As funções que aceitam `p_lead_period_starts`. Mandar o parâmetro a uma que não o
 # conhece seria 404 do PostgREST: com a volta atrás, os cortes simplesmente não vão.
-LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_entity_performance_v184"})
+LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_entity_performance_v184", "fetch_entity_performance_v193"})
 
 # Qual função desenha a curva de retenção de um grupo. A 172 é a v2 com a mesma regra
 # de imagem. MIGRATION ANTES DO DEPLOY. Volta atrás: a v2.

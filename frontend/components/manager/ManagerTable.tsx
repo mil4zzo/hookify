@@ -682,7 +682,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
   const provenanceIndex = useProvenanceIndex();
 
   const formatCurrency = useFormatCurrency();
-  const { mqlLeadscoreMin } = useMqlLeadscore();
+  const { mqlLeadscoreMin, divergent: mqlDivergent } = useMqlLeadscore();
 
   // Stable formatters using useCallback to prevent column recreation
   const formatPct = useCallback((v: number) => (v != null && !isNaN(v) ? `${Number(v).toFixed(2)}%` : "—"), []);
@@ -899,6 +899,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       provenanceIndex,
       hasSheetIntegration,
       mqlLeadscoreMin,
+      mqlDivergent,
       leadEconomicsByPack,
       hasLeadEconomics,
       customColumns,
@@ -910,7 +911,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       globalFilterRef,
       ruleContext: { actionType, mqlLeadscoreMin, leadEconomicsByPack, names },
     });
-  }, [t, activeColumns, groupByAdNameEffective, byKey, endDate, cellMode, formatPct, viewMode, colorMetricValue, provenanceIndex, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, hasLeadEconomics, customColumns, getRowKey, handleRevealField, currentTab, openSettings, actionType, handleOpenDrill, packCtxIds, names]);
+  }, [t, activeColumns, groupByAdNameEffective, byKey, endDate, cellMode, formatPct, viewMode, colorMetricValue, provenanceIndex, hasSheetIntegration, mqlLeadscoreMin, mqlDivergent, leadEconomicsByPack, hasLeadEconomics, customColumns, getRowKey, handleRevealField, currentTab, openSettings, actionType, handleOpenDrill, packCtxIds, names]);
 
   // Handler que garante que sempre haja pelo menos uma ordenação
   const handleSortingChange = useCallback((updater: SortingState | ((old: SortingState) => SortingState)) => {

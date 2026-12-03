@@ -114,6 +114,18 @@ class TestSerieEHistorico(unittest.TestCase):
         self.assertEqual(s["cpmql"], [None] * 5)
         self.assertAlmostEqual(s["leadscore_avg"][-1], 80.0)  # a média não depende do corte
 
+    def test_corte_do_grupo_vale_sobre_o_da_selecao(self):
+        """193: cada grupo traz o corte dos packs dele. Com a chave, ela vale MESMO None
+        (o grupo junta packs com cortes diferentes); sem a chave (v184), o da seleção."""
+        axis = EP.axis_5_days("2026-01-05")
+        g = _group()
+        g["totals"] = {**g["totals"], "mql_leadscore_min": 50.0}
+        self.assertEqual(EP.series_of(g, axis, None)["mqls"][-1], 2, "seleção divergente, grupo com corte")
+        g["totals"]["mql_leadscore_min"] = None
+        self.assertEqual(EP.series_of(g, axis, 50.0)["mqls"], [None] * 5, "grupo misto: sem MQL")
+        self.assertIsNone(EP.history_rows(g, EP.axis_date_range("2026-01-04", "2026-01-05"), 50.0)[1]["mqls"])
+        self.assertEqual(EP.series_of(_group(), axis, 50.0)["mqls"][-1], 2, "sem a chave: o corte da seleção")
+
     def test_historico_um_por_dia_com_zeros(self):
         rows = EP.history_rows(_group(), EP.axis_date_range("2026-01-04", "2026-01-05"), None)
         self.assertEqual([r["date"] for r in rows], ["2026-01-04", "2026-01-05"])

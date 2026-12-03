@@ -19,7 +19,7 @@ import { MetricHistoryChart, AVAILABLE_METRICS } from "@/components/charts/Metri
 import { DateRangeFilter, DateRangeValue } from "@/components/common/DateRangeFilter";
 import { TabbedContent, TabbedContentItem } from "@/components/common/TabbedContent";
 import { ActionTypeFilter } from "@/components/common/ActionTypeFilter";
-import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, hasLeadscoreData } from "@/lib/utils/mqlMetrics";
+import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, hasLeadscoreData, rowMqlCut } from "@/lib/utils/mqlMetrics";
 import { useMqlLeadscore } from "@/lib/hooks/useMqlLeadscore";
 import { buildMetricSeriesFromSourceSeries, getMetricAverageTooltip, getMetricBetterDirection, getMetricDisplayLabel, getMetricNumericValue, getMetricNumericValueOrNull } from "@/lib/metrics";
 import { ManagerChildrenTable } from "@/components/manager/ManagerChildrenTable";
@@ -464,7 +464,9 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
   const websiteCtr = useMemo(() => getMetricNumericValue({ ...(ad as any), ...(effectiveAd as any) }, "website_ctr"), [ad, effectiveAd]);
 
   // MQL / CPMQL
-  const { mqlLeadscoreMin } = useMqlLeadscore();
+  const { mqlLeadscoreMin: screenMqlLeadscoreMin } = useMqlLeadscore();
+  // O corte da linha que abriu o modal (o Manager carimba o dos packs dela), senão o da tela.
+  const mqlLeadscoreMin = rowMqlCut(ad, screenMqlLeadscoreMin);
   const mqlMetrics = useMemo(() => {
     return computeMqlMetricsFromLeadscore({
       spend: _spend,

@@ -2,7 +2,7 @@ import { METRIC_DEFINITIONS, type MetricKey } from "./definitions";
 import { translate } from "@/lib/i18n/translate";
 import { formatMetricValueByKind } from "./formatMetricValueCore";
 import { getMetricNumericValueOrNull, getResultsForActionType, type MetricValueContext, type MetricValueSource } from "./calculations";
-import { computeMqlMetricsFromLeadscore, getLeadscoreRaw } from "@/lib/utils/mqlMetrics";
+import { computeMqlMetricsFromLeadscore, getLeadscoreRaw, rowMqlCut } from "@/lib/utils/mqlMetrics";
 import { computeColumnLeadscoreFacets, isCustomColumnKey, mergeColumnHistograms, parseCustomColumnKey, type CustomColumnDef } from "./customColumns";
 import { getActiveCustomColumn } from "./customColumnsRegistry";
 import { histogramStats } from "@/lib/utils/customHistogram";
@@ -408,6 +408,10 @@ export function computeManagerAverages(rows: MetricValueSource[], options: Compu
   let sumReach = 0;
   let sumResults = 0;
   let sumMqls = 0;
+  // Só as linhas COM corte de MQL (cada uma tem o seu): a linha sem corte não tem MQL, e
+  // o gasto e os leads dela não podem entrar no CPMQL e na % MQL do conjunto.
+  let mqlSpend = 0;
+  let mqlLeads = 0;
 
   let hookWeighted = 0;
   let hookWeight = 0;
@@ -491,6 +495,10 @@ export function computeManagerAverages(rows: MetricValueSource[], options: Compu
         leadscoreWeighted += leadscoreAvg * leadscoreValues.length;
         leadscoreWeight += leadscoreValues.length;
       }
+      if (rowMqlCut(row, mqlLeadscoreMin) !== null) {
+        mqlSpend += spend;
+        mqlLeads += leadscoreValues.length;
+      }
     }
   }
 
@@ -519,13 +527,14 @@ export function computeManagerAverages(rows: MetricValueSource[], options: Compu
     cpc: sumClicks > 0 ? sumSpend / sumClicks : null,
     cplc: sumInlineLinkClicks > 0 ? sumSpend / sumInlineLinkClicks : null,
     page_conv: sumLpv > 0 ? sumResults / sumLpv : null,
-    cpmql: hasSheetIntegration && sumMqls > 0 ? sumSpend / sumMqls : null,
+    cpmql: hasSheetIntegration && sumMqls > 0 ? mqlSpend / sumMqls : null,
     mqls: hasSheetIntegration ? sumMqls / rows.length : 0,
     leadscore_avg: hasSheetIntegration && leadscoreWeight > 0 ? leadscoreWeighted / leadscoreWeight : null,
     // Taxa de qualificação do pack: MQLs sobre o TOTAL de leads. `leadscoreWeight` já é a
     // contagem de leads acumulada acima, então a média sai ponderada por volume (não é
     // média simples das taxas por linha, que daria peso igual a um ad de 2 e um de 200 leads).
-    mql_rate: hasSheetIntegration && leadscoreWeight > 0 ? sumMqls / leadscoreWeight : null,
+    // Sem nenhuma linha com corte não há taxa (antes saía 0% fabricado).
+    mql_rate: hasSheetIntegration && mqlLeads > 0 ? sumMqls / mqlLeads : null,
     sumSpend,
     sumImpressions,
     sumClicks,

@@ -439,7 +439,7 @@
       "title": "Configuração de Leadscore",
       "description": "O leadscore mínimo para considerar um lead como MQL é definido em cada pack, junto da planilha que produz o leadscore — é ela que dá a escala do número. Não existe mais um padrão de conta: o critério acompanha o pack, inclusive quando ele é compartilhado.",
       "current": "Em vigor na seleção atual",
-      "divergent": "Os packs selecionados usam cortes diferentes entre si, então MQL e CPMQL ficam indisponíveis. Selecione um pack por vez ou alinhe o corte em Packs → configuração.",
+      "divergent": "Os packs selecionados usam cortes diferentes. No Manager, cada anúncio usa o corte do seu pack; só fica sem MQL o anúncio que junta packs com cortes diferentes. Nas outras telas, MQL e CPMQL ficam indisponíveis até os cortes serem iguais.",
       "missing": "Nenhum corte definido para os packs selecionados — MQL e CPMQL ficam indisponíveis. Defina em Packs → configuração.",
       "applied": "Leads com leadscore >= {value} contam como MQL. Para alterar, use Packs → configuração."
     },
