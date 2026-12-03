@@ -568,6 +568,22 @@ leitor só vê o resultado.
   zero (a primeira faixa não tem piso, então passa a cobrir as notas abaixo dela).
   Conversão e margem desejada precisam estar na mesma régua: se a margem é depois do
   reembolso, a conversão também é.
+- **Vigências** (taxas por semana de captação, opcional): a conversão de cada faixa é
+  medida por turma — compradores ÷ leads que **entraram** naquela semana — e muda de uma
+  turma para outra. Com "+ Nova vigência" (abaixo de "Quem compra"), o cadastro ganha abas:
+  "Início" · "A partir de 13/10" · "A partir de 20/10"… Cada vigência guarda só a **data de
+  início** e vale até a véspera da próxima; a primeira vale "desde sempre" e a última "daqui
+  para frente". Por isso não existe buraco nem sobreposição: datas repetidas ou fora de
+  ordem bloqueiam o salvamento, como os cortes de nota. A vigência nova começa com as faixas
+  da anterior (o caso comum é trocar só as taxas) e com a data sugerida uma semana depois;
+  as faixas, o teto ao vivo e a importação de CSV são da aba aberta. Remover uma vigência
+  junta os dias dela com a anterior. Produtos e ajustes valem para todas.
+
+  **Como entra na conta:** cada lead usa as faixas da vigência do **dia em que entrou** (a
+  data da planilha). Uma linha com leads de duas semanas faz a conta de cada semana com as
+  suas taxas e junta o resultado pesando pelos leads; o gasto continua o do período inteiro.
+  Assim, qualquer período escolhido no Manager (uma semana, o mês) já sai certo, sem trocar
+  nada no cadastro. Pack sem vigência funciona exatamente como antes.
 - **Ajustes do cálculo** (opcional, fechado por padrão; abre sozinho quando há ajuste):
   - **"Este pack é quanto do seu investimento em tráfego?"** — campanhas que existem por
     causa destes leads mas estão fora do pack (aquecimento, remarketing, vendas) também
@@ -607,6 +623,13 @@ leitor só vê o resultado.
   (condição "Margem vs meta" nos Filtros, que também dá para montar à mão).
 - **Modal do anúncio** — bloco "Economia do lead" na aba Geral, com "Ver a conta por
   faixa": a tabela mostra quanto cada faixa entra no teto, e a soma é o número da coluna.
+  Com vigências, um bloco por vigência ("Início · 15 leads com nota"), e a soma continua
+  sendo o CPL Max.
+- **Vigências na célula** — o tooltip diz de onde vieram os leads ("Leads de 2 vigências:
+  Início (12), A partir de 13/10 (8)"). Logo depois de mudar a data de uma vigência, a
+  célula aparece como carregando ("Atualizando com as vigências novas…") até a consulta
+  nova chegar. O ícone de alerta com "a falha é do Hookify" só aparece se os leads vierem
+  sem a separação por data — não é problema do cadastro.
 - **Link público de compartilhamento** — teto e margem vão como qualquer outra métrica;
   em destaque só se marcadas. O cadastro em si (ticket, margens) nunca vai.
 

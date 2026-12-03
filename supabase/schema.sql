@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict b5PwschXcKbcAV8gw8JxQncfyae7eFSnTdc3PlYJXdfaHHT0ZkXDsKMJfOcXVH5
+\restrict 4XgucEK3t2CZPNytd6Nc1uuCWoS0ILOryuD71NqndWKyYv6HvN9I23PIAuewFy9
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -48,6 +48,58 @@ CREATE TYPE public.ad_metric_key AS (
 
 
 ALTER TYPE public.ad_metric_key OWNER TO postgres;
+
+--
+-- Name: _folder_judgment_owner(uuid, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public._folder_judgment_owner(p_folder_id uuid, p_strict boolean) RETURNS TABLE(folder_id uuid, folder_name text, judgment jsonb)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH RECURSIVE up AS (
+    SELECT f.id, f.parent_id, f.user_id, f.name, f.judgment, 0 AS depth
+    FROM public.folders f WHERE f.id = p_folder_id
+    UNION ALL
+    SELECT g.id, g.parent_id, g.user_id, g.name, g.judgment, up.depth + 1
+    FROM public.folders g JOIN up ON g.id = up.parent_id
+    WHERE g.user_id = up.user_id AND up.depth < 50
+  )
+  SELECT up.id, up.name, up.judgment
+  FROM up
+  WHERE up.judgment IS NOT NULL AND (NOT p_strict OR up.depth > 0)
+  ORDER BY up.depth
+  LIMIT 1
+$$;
+
+
+ALTER FUNCTION public._folder_judgment_owner(p_folder_id uuid, p_strict boolean) OWNER TO postgres;
+
+--
+-- Name: _folder_subtree_has_archived(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public._folder_subtree_has_archived(p_folder_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH RECURSIVE down AS (
+    SELECT f.id, f.user_id FROM public.folders f WHERE f.id = p_folder_id
+    UNION ALL
+    SELECT g.id, g.user_id FROM public.folders g JOIN down d ON g.parent_id = d.id
+  )
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.pack_folder_members m
+    JOIN down d ON d.id = m.folder_id AND d.user_id = m.user_id
+    JOIN public.packs p ON p.id = m.pack_id
+    WHERE NOT (m.user_id = p.user_id OR m.contributed)
+      AND EXISTS (SELECT 1 FROM public.pack_shares s WHERE s.pack_id = p.id AND s.grantee_id = m.user_id)
+  )
+$$;
+
+
+ALTER FUNCTION public._folder_subtree_has_archived(p_folder_id uuid) OWNER TO postgres;
 
 --
 -- Name: ad_metrics_enrichment_targets(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -12962,6 +13014,40 @@ $$;
 ALTER FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) OWNER TO postgres;
 
 --
+-- Name: folder_governed_pack_ids(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folder_governed_pack_ids(p_folder_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
+BEGIN
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
+  ELSIF v_role NOT IN ('dono', 'editor') THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  RETURN QUERY
+  WITH RECURSIVE down AS (
+    SELECT f.id, f.user_id FROM public.folders f WHERE f.id = p_folder_id
+    UNION ALL
+    SELECT g.id, g.user_id FROM public.folders g JOIN down d ON g.parent_id = d.id
+  )
+  SELECT m.pack_id
+  FROM public.pack_folder_members m
+  JOIN down d ON d.id = m.folder_id AND d.user_id = m.user_id
+  JOIN public.packs p ON p.id = m.pack_id
+  WHERE m.user_id = p.user_id OR m.contributed;
+END;
+$$;
+
+
+ALTER FUNCTION public.folder_governed_pack_ids(p_folder_id uuid) OWNER TO postgres;
+
+--
 -- Name: folder_grants_desired(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -13009,6 +13095,23 @@ $$;
 ALTER FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) OWNER TO postgres;
 
 --
+-- Name: folder_judgment_governor(uuid, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folder_judgment_governor(p_folder_id uuid, p_strict boolean DEFAULT false) RETURNS TABLE(folder_id uuid, folder_name text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT o.folder_id,
+         CASE WHEN public.folder_access_role(o.folder_id, (SELECT auth.uid())) IS NULL THEN NULL ELSE o.folder_name END
+  FROM public._folder_judgment_owner(p_folder_id, p_strict) o
+  WHERE public.folder_access_role(p_folder_id, (SELECT auth.uid())) IS NOT NULL
+$$;
+
+
+ALTER FUNCTION public.folder_judgment_governor(p_folder_id uuid, p_strict boolean) OWNER TO postgres;
+
+--
 -- Name: folders_check_parent(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -13051,6 +13154,23 @@ $$;
 
 
 ALTER FUNCTION public.folders_check_parent() OWNER TO postgres;
+
+--
+-- Name: folders_with_judgment(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folders_with_judgment(p_folder_ids uuid[]) RETURNS SETOF uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT f.id FROM public.folders f
+  WHERE f.id = ANY (p_folder_ids)
+    AND f.judgment IS NOT NULL
+    AND public.folder_access_role(f.id, (SELECT auth.uid())) IS NOT NULL
+$$;
+
+
+ALTER FUNCTION public.folders_with_judgment(p_folder_ids uuid[]) OWNER TO postgres;
 
 --
 -- Name: get_admin_users_list(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -13109,6 +13229,91 @@ $$;
 
 
 ALTER FUNCTION public.handle_new_user_subscription() OWNER TO postgres;
+
+--
+-- Name: judgment_archived_packs(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.judgment_archived_packs(p_folder_id uuid) RETURNS TABLE(pack_id uuid, pack_name text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
+BEGIN
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
+  ELSIF v_role NOT IN ('dono', 'editor') THEN
+    RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  RETURN QUERY
+  WITH RECURSIVE down AS (
+    SELECT f.id, f.user_id FROM public.folders f WHERE f.id = p_folder_id
+    UNION ALL
+    SELECT g.id, g.user_id FROM public.folders g JOIN down d ON g.parent_id = d.id
+  )
+  SELECT p.id,
+         CASE WHEN p.user_id = (SELECT auth.uid())
+                OR EXISTS (SELECT 1 FROM public.pack_shares s WHERE s.pack_id = p.id AND s.grantee_id = (SELECT auth.uid()))
+              THEN p.name END
+  FROM public.pack_folder_members m
+  JOIN down d ON d.id = m.folder_id AND d.user_id = m.user_id
+  JOIN public.packs p ON p.id = m.pack_id
+  WHERE NOT (m.user_id = p.user_id OR m.contributed)
+    -- só conta quem AINDA recebe o pack: se o dono revogou o compartilhamento, a linha de
+    -- arquivamento ficou para trás e a pessoa nem consegue tirá-la da pasta (sem acesso ao pack)
+    AND EXISTS (SELECT 1 FROM public.pack_shares s WHERE s.pack_id = p.id AND s.grantee_id = m.user_id)
+  ORDER BY p.name, p.id;
+END;
+$$;
+
+
+ALTER FUNCTION public.judgment_archived_packs(p_folder_id uuid) OWNER TO postgres;
+
+--
+-- Name: judgment_move_conflicts(uuid[], uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid) RETURNS SETOF uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT p.id
+  FROM public.packs p
+  JOIN public.folders f ON f.id = p_folder_id
+  WHERE p.id = ANY (p_pack_ids)
+    AND public.folder_access_role(p_folder_id, (SELECT auth.uid())) IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public._folder_judgment_owner(p_folder_id, false))
+    AND p.user_id <> f.user_id
+    AND p.user_id <> (SELECT auth.uid())
+    -- o dono do pack já o pôs na árvore da pasta: o mover só reposiciona, não arquiva
+    AND NOT EXISTS (
+      SELECT 1 FROM public.pack_folder_members m
+      WHERE m.pack_id = p.id AND m.user_id = f.user_id AND m.contributed
+    )
+$$;
+
+
+ALTER FUNCTION public.judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid) OWNER TO postgres;
+
+--
+-- Name: judgment_place_conflicts(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid) RETURNS TABLE(pack_id uuid, pack_name text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT a.pack_id, a.pack_name
+  FROM public.judgment_archived_packs(p_folder_id) a
+  WHERE p_parent_id IS NOT NULL
+    AND public.folder_access_role(p_parent_id, (SELECT auth.uid())) IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public._folder_judgment_owner(p_parent_id, false))
+$$;
+
+
+ALTER FUNCTION public.judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid) OWNER TO postgres;
 
 --
 -- Name: list_shared_folders(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -13531,6 +13736,34 @@ COMMENT ON FUNCTION public.pack_clamp_inventory(p_owner uuid, p_pack uuid, p_sta
 
 
 --
+-- Name: pack_judgment_governors(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.pack_judgment_governors(p_pack_ids uuid[]) RETURNS TABLE(pack_id uuid, folder_id uuid, folder_name text, judgment jsonb)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  SELECT m.pack_id, o.folder_id,
+         CASE WHEN public.folder_access_role(o.folder_id, (SELECT auth.uid())) IS NULL THEN NULL ELSE o.folder_name END,
+         o.judgment
+  FROM public.pack_folder_members m
+  JOIN public.packs p ON p.id = m.pack_id
+  CROSS JOIN LATERAL public._folder_judgment_owner(m.folder_id, false) o
+  WHERE m.pack_id = ANY (p_pack_ids)
+    -- só a colocação do dono governa (a PK garante uma só por pessoa; o dono tem uma
+    -- entre a árvore dele e a que contribuiu numa pasta compartilhada)
+    AND (m.user_id = p.user_id OR m.contributed)
+    -- quem pergunta precisa ter acesso ao PACK (o critério já está gravado nele)
+    AND (
+      p.user_id = (SELECT auth.uid())
+      OR EXISTS (SELECT 1 FROM public.pack_shares s WHERE s.pack_id = p.id AND s.grantee_id = (SELECT auth.uid()))
+    )
+$$;
+
+
+ALTER FUNCTION public.pack_judgment_governors(p_pack_ids uuid[]) OWNER TO postgres;
+
+--
 -- Name: pack_prune_ad_ids(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -13843,6 +14076,46 @@ ALTER FUNCTION public.purge_pack_action_log() OWNER TO postgres;
 
 COMMENT ON FUNCTION public.purge_pack_action_log() IS 'Retencao de 365 dias do pack_action_log (decisao travada 2026-08-17). Agendada por pg_cron; chamavel manualmente se o agendamento nao existir.';
 
+
+--
+-- Name: reconcile_folder_judgment_on_place(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.reconcile_folder_judgment_on_place(p_folder_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
+  v_tree uuid;
+  v_governor jsonb;
+BEGIN
+  IF v_role IS NULL OR v_role NOT IN ('dono', 'editor') THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT user_id INTO v_tree FROM public.folders WHERE id = p_folder_id;
+  PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_tree::text, 0));
+
+  SELECT o.judgment INTO v_governor FROM public._folder_judgment_owner(p_folder_id, true) o;
+  IF v_governor IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  WITH RECURSIVE down AS (
+    SELECT f.id FROM public.folders f WHERE f.id = p_folder_id
+    UNION ALL
+    SELECT g.id FROM public.folders g JOIN down d ON g.parent_id = d.id
+  )
+  UPDATE public.folders SET judgment = NULL
+  WHERE id IN (SELECT id FROM down) AND judgment IS NOT NULL;
+
+  RETURN v_governor;
+END;
+$$;
+
+
+ALTER FUNCTION public.reconcile_folder_judgment_on_place(p_folder_id uuid) OWNER TO postgres;
 
 --
 -- Name: release_job_processing_lease(text, uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -14264,11 +14537,33 @@ CREATE FUNCTION public.set_folder_judgment(p_folder_id uuid, p_judgment jsonb) R
 DECLARE
   v_role text := public.folder_access_role(p_folder_id, (SELECT auth.uid()));
   v_value jsonb := CASE WHEN p_judgment IS NULL OR p_judgment = '{}'::jsonb THEN NULL ELSE p_judgment END;
+  v_tree uuid;
 BEGIN
   IF v_role IS NULL THEN
     RAISE EXCEPTION 'folder_not_found' USING ERRCODE = 'P0001';
   ELSIF v_role NOT IN ('dono', 'editor') THEN
     RAISE EXCEPTION 'folder_forbidden' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT user_id INTO v_tree FROM public.folders WHERE id = p_folder_id;
+  PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_tree::text, 0));
+
+  IF v_value IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM public._folder_judgment_owner(p_folder_id, true)) THEN
+      RAISE EXCEPTION 'folder_judgment_governed' USING ERRCODE = 'P0001';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.judgment_archived_packs(p_folder_id)) THEN
+      RAISE EXCEPTION 'folder_has_shared_packs' USING ERRCODE = 'P0001';
+    END IF;
+
+    -- A pasta passa a mandar nas subpastas: o critério próprio delas sai.
+    WITH RECURSIVE down AS (
+      SELECT f.id FROM public.folders f WHERE f.parent_id = p_folder_id
+      UNION ALL
+      SELECT g.id FROM public.folders g JOIN down d ON g.parent_id = d.id
+    )
+    UPDATE public.folders SET judgment = NULL
+    WHERE id IN (SELECT id FROM down) AND judgment IS NOT NULL;
   END IF;
 
   UPDATE public.folders SET judgment = v_value WHERE id = p_folder_id;
@@ -14471,6 +14766,41 @@ $$;
 ALTER FUNCTION public.trg_folder_shares_sync() OWNER TO postgres;
 
 --
+-- Name: trg_folders_judgment_guard(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_folders_judgment_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.parent_id IS NOT NULL AND NEW.parent_id IS DISTINCT FROM OLD.parent_id THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || NEW.user_id::text, 0));
+    IF EXISTS (SELECT 1 FROM public._folder_judgment_owner(NEW.parent_id, false))
+       AND public._folder_subtree_has_archived(NEW.id) THEN
+      RAISE EXCEPTION 'judgment_shared_pack_conflict' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  IF NEW.judgment IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.judgment IS DISTINCT FROM OLD.judgment) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || NEW.user_id::text, 0));
+    -- pai NOVO: num UPDATE que muda parent_id junto, a pasta ainda não está sob o pai novo na tabela
+    IF NEW.parent_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public._folder_judgment_owner(NEW.parent_id, false)) THEN
+      RAISE EXCEPTION 'folder_judgment_governed' USING ERRCODE = 'P0001';
+    END IF;
+    IF TG_OP = 'UPDATE' AND public._folder_subtree_has_archived(NEW.id) THEN
+      RAISE EXCEPTION 'folder_has_shared_packs' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_folders_judgment_guard() OWNER TO postgres;
+
+--
 -- Name: trg_folders_reparent_sync(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -14510,6 +14840,120 @@ $$;
 
 
 ALTER FUNCTION public.trg_pack_folder_members_sync() OWNER TO postgres;
+
+--
+-- Name: trg_pack_shares_drop_archive(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_pack_shares_drop_archive() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  DELETE FROM public.pack_folder_members m
+  USING public.packs p
+  WHERE m.pack_id = OLD.pack_id
+    AND m.user_id = OLD.grantee_id
+    AND p.id = m.pack_id
+    AND m.user_id <> p.user_id
+    AND NOT m.contributed;
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_pack_shares_drop_archive() OWNER TO postgres;
+
+--
+-- Name: trg_pack_shares_ghost_guard(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_pack_shares_ghost_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  r record;
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.pack_id = NEW.pack_id AND OLD.grantee_id = NEW.grantee_id THEN
+    RETURN NULL;
+  END IF;
+  FOR r IN
+    SELECT m.user_id, m.folder_id, f.user_id AS tree
+    FROM public.pack_folder_members m
+    JOIN public.packs p ON p.id = m.pack_id
+    JOIN public.folders f ON f.id = m.folder_id
+    WHERE m.pack_id = NEW.pack_id
+      AND m.user_id = NEW.grantee_id
+      AND m.user_id <> p.user_id
+      AND NOT m.contributed
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || r.tree::text, 0));
+    IF EXISTS (SELECT 1 FROM public._folder_judgment_owner(r.folder_id, false)) THEN
+      DELETE FROM public.pack_folder_members
+      WHERE user_id = r.user_id AND pack_id = NEW.pack_id AND folder_id = r.folder_id AND NOT contributed;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_pack_shares_ghost_guard() OWNER TO postgres;
+
+--
+-- Name: trg_pfm_judgment_guard(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.trg_pfm_judgment_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_owner uuid;
+  v_tree uuid;
+BEGIN
+  IF NEW.folder_id IS NULL OR NEW.contributed THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE'
+     AND OLD.folder_id IS NOT DISTINCT FROM NEW.folder_id
+     AND OLD.contributed = NEW.contributed
+     AND OLD.pack_id = NEW.pack_id
+     AND OLD.user_id = NEW.user_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- Colocação do dono do pack nunca é arquivamento.
+  SELECT user_id INTO v_owner FROM public.packs WHERE id = NEW.pack_id;
+  IF v_owner IS NULL OR v_owner = NEW.user_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- INSERT ... ON CONFLICT DO UPDATE sobre a linha que o dono contribuiu: o ON CONFLICT
+  -- preserva contributed=true, então nenhum arquivamento nasce.
+  IF TG_OP = 'INSERT' AND EXISTS (
+    SELECT 1 FROM public.pack_folder_members x
+    WHERE x.user_id = NEW.user_id AND x.pack_id = NEW.pack_id AND x.contributed
+  ) THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT user_id INTO v_tree FROM public.folders WHERE id = NEW.folder_id;
+  IF v_tree IS NULL THEN
+    RETURN NEW;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('folders_tree:' || v_tree::text, 0));
+
+  IF EXISTS (SELECT 1 FROM public._folder_judgment_owner(NEW.folder_id, false)) THEN
+    RAISE EXCEPTION 'judgment_shared_pack_conflict' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.trg_pfm_judgment_guard() OWNER TO postgres;
 
 --
 -- Name: url_quote_path(text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -16948,6 +17392,13 @@ CREATE TRIGGER trg_folders_check_parent BEFORE INSERT OR UPDATE OF parent_id ON 
 
 
 --
+-- Name: folders trg_folders_judgment_guard; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_folders_judgment_guard BEFORE INSERT OR UPDATE OF parent_id, judgment ON public.folders FOR EACH ROW EXECUTE FUNCTION public.trg_folders_judgment_guard();
+
+
+--
 -- Name: folders trg_folders_reparent_sync; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -16966,6 +17417,27 @@ CREATE TRIGGER trg_folders_set_updated_at BEFORE UPDATE ON public.folders FOR EA
 --
 
 CREATE TRIGGER trg_google_accounts_set_updated_at BEFORE UPDATE ON public.google_accounts FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
+-- Name: pack_shares trg_pack_shares_drop_archive; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pack_shares_drop_archive AFTER DELETE ON public.pack_shares FOR EACH ROW EXECUTE FUNCTION public.trg_pack_shares_drop_archive();
+
+
+--
+-- Name: pack_shares trg_pack_shares_ghost_guard; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pack_shares_ghost_guard AFTER INSERT OR UPDATE OF pack_id, grantee_id ON public.pack_shares FOR EACH ROW EXECUTE FUNCTION public.trg_pack_shares_ghost_guard();
+
+
+--
+-- Name: pack_folder_members trg_pfm_judgment_guard; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_pfm_judgment_guard BEFORE INSERT OR UPDATE OF folder_id, contributed, pack_id, user_id ON public.pack_folder_members FOR EACH ROW EXECUTE FUNCTION public.trg_pfm_judgment_guard();
 
 
 --
@@ -17169,6 +17641,14 @@ ALTER TABLE ONLY public.meta_api_usage
 
 ALTER TABLE ONLY public.pack_folder_members
     ADD CONSTRAINT pack_folder_members_folder_id_fkey FOREIGN KEY (folder_id) REFERENCES public.folders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: pack_folder_members pack_folder_members_folder_owner_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.pack_folder_members
+    ADD CONSTRAINT pack_folder_members_folder_owner_fkey FOREIGN KEY (folder_id, user_id) REFERENCES public.folders(id, user_id) ON DELETE CASCADE;
 
 
 --
@@ -17710,6 +18190,22 @@ GRANT USAGE ON SCHEMA public TO service_role;
 
 
 --
+-- Name: FUNCTION _folder_judgment_owner(p_folder_id uuid, p_strict boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public._folder_judgment_owner(p_folder_id uuid, p_strict boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public._folder_judgment_owner(p_folder_id uuid, p_strict boolean) TO service_role;
+
+
+--
+-- Name: FUNCTION _folder_subtree_has_archived(p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public._folder_subtree_has_archived(p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public._folder_subtree_has_archived(p_folder_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION ad_metrics_enrichment_targets(p_user_id uuid, p_pack_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -18120,11 +18616,29 @@ GRANT ALL ON FUNCTION public.folder_access_role(p_folder_id uuid, p_actor uuid) 
 
 
 --
+-- Name: FUNCTION folder_governed_pack_ids(p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folder_governed_pack_ids(p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folder_governed_pack_ids(p_folder_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.folder_governed_pack_ids(p_folder_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION folder_grants_desired(p_pack_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
 --
 
 REVOKE ALL ON FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) TO service_role;
+
+
+--
+-- Name: FUNCTION folder_judgment_governor(p_folder_id uuid, p_strict boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folder_judgment_governor(p_folder_id uuid, p_strict boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folder_judgment_governor(p_folder_id uuid, p_strict boolean) TO authenticated;
+GRANT ALL ON FUNCTION public.folder_judgment_governor(p_folder_id uuid, p_strict boolean) TO service_role;
 
 
 --
@@ -18134,6 +18648,15 @@ GRANT ALL ON FUNCTION public.folder_grants_desired(p_pack_ids uuid[]) TO service
 REVOKE ALL ON FUNCTION public.folders_check_parent() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.folders_check_parent() TO authenticated;
 GRANT ALL ON FUNCTION public.folders_check_parent() TO service_role;
+
+
+--
+-- Name: FUNCTION folders_with_judgment(p_folder_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folders_with_judgment(p_folder_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folders_with_judgment(p_folder_ids uuid[]) TO authenticated;
+GRANT ALL ON FUNCTION public.folders_with_judgment(p_folder_ids uuid[]) TO service_role;
 
 
 --
@@ -18151,6 +18674,33 @@ GRANT ALL ON FUNCTION public.get_admin_users_list() TO service_role;
 REVOKE ALL ON FUNCTION public.handle_new_user_subscription() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.handle_new_user_subscription() TO authenticated;
 GRANT ALL ON FUNCTION public.handle_new_user_subscription() TO service_role;
+
+
+--
+-- Name: FUNCTION judgment_archived_packs(p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.judgment_archived_packs(p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.judgment_archived_packs(p_folder_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.judgment_archived_packs(p_folder_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.judgment_move_conflicts(p_pack_ids uuid[], p_folder_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.judgment_place_conflicts(p_folder_id uuid, p_parent_id uuid) TO service_role;
 
 
 --
@@ -18210,6 +18760,15 @@ GRANT ALL ON FUNCTION public.pack_acquire_refresh_lock(p_owner uuid, p_pack uuid
 
 REVOKE ALL ON FUNCTION public.pack_clamp_inventory(p_owner uuid, p_pack uuid, p_start date, p_stop date) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.pack_clamp_inventory(p_owner uuid, p_pack uuid, p_start date, p_stop date) TO service_role;
+
+
+--
+-- Name: FUNCTION pack_judgment_governors(p_pack_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.pack_judgment_governors(p_pack_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.pack_judgment_governors(p_pack_ids uuid[]) TO authenticated;
+GRANT ALL ON FUNCTION public.pack_judgment_governors(p_pack_ids uuid[]) TO service_role;
 
 
 --
@@ -18279,6 +18838,15 @@ GRANT ALL ON FUNCTION public.preserve_ads_meta_created_time() TO service_role;
 
 REVOKE ALL ON FUNCTION public.purge_pack_action_log() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.purge_pack_action_log() TO service_role;
+
+
+--
+-- Name: FUNCTION reconcile_folder_judgment_on_place(p_folder_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.reconcile_folder_judgment_on_place(p_folder_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.reconcile_folder_judgment_on_place(p_folder_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.reconcile_folder_judgment_on_place(p_folder_id uuid) TO service_role;
 
 
 --
@@ -18403,6 +18971,14 @@ GRANT ALL ON FUNCTION public.trg_folder_shares_sync() TO service_role;
 
 
 --
+-- Name: FUNCTION trg_folders_judgment_guard(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_folders_judgment_guard() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_folders_judgment_guard() TO service_role;
+
+
+--
 -- Name: FUNCTION trg_folders_reparent_sync(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -18416,6 +18992,30 @@ GRANT ALL ON FUNCTION public.trg_folders_reparent_sync() TO service_role;
 
 REVOKE ALL ON FUNCTION public.trg_pack_folder_members_sync() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.trg_pack_folder_members_sync() TO service_role;
+
+
+--
+-- Name: FUNCTION trg_pack_shares_drop_archive(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_pack_shares_drop_archive() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_pack_shares_drop_archive() TO service_role;
+
+
+--
+-- Name: FUNCTION trg_pack_shares_ghost_guard(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_pack_shares_ghost_guard() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_pack_shares_ghost_guard() TO service_role;
+
+
+--
+-- Name: FUNCTION trg_pfm_judgment_guard(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.trg_pfm_judgment_guard() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.trg_pfm_judgment_guard() TO service_role;
 
 
 --
@@ -18788,5 +19388,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict b5PwschXcKbcAV8gw8JxQncfyae7eFSnTdc3PlYJXdfaHHT0ZkXDsKMJfOcXVH5
+\unrestrict 4XgucEK3t2CZPNytd6Nc1uuCWoS0ILOryuD71NqndWKyYv6HvN9I23PIAuewFy9
 
