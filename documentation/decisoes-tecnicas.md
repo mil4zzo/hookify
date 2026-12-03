@@ -4794,6 +4794,16 @@ Leitura completa da aba DADOS (60.308 leads, 7 packs do EI.31), sem gravar nada:
 | ID real fora de qualquer pack | 46 | Metade é do próprio dia (o refresh resolve) |
 | Sem ID / sem data | 115 / 89 | Células vazias |
 
+**Atualização (2026-12-02, EI.33, reclamação de "MQL defasado"):** a importação bateu lead a
+lead com a planilha; o buraco (436 MQL de 9.433) era todo de linhas que o Hookify não tem como
+atribuir. A novidade: **"sem ID" não é célula vazia aleatória** — são leads **pagos** (`utm_medium=pago`,
+ig/fb) com UTMs completas (`utm_term` = nome do anúncio), mas sem `AD_ID` **e** sem `PAGINA`, ou
+seja, vêm de um caminho de captura do cliente que não repassa o id. Saltou de ~6/dia para 269
+num dia só (7% dos leads). Quando o "sem ID" crescer, o primeiro suspeito é esse caminho de
+captura, não o importador. O padrão foi uma janela de horário (02/12, 07h–14h42, ~10% dos
+leads, mais no Instagram que no Facebook, espalhado por todos os anúncios), e campanha + conjunto +
+nome do anúncio apontam para um único AD_ID em 97% dessas linhas.
+
 **Decisão do idealizador:** a planilha **não cria linha** em `ad_metrics`. Criar linha para um
 lead com data fora da vida do anúncio inventaria uma entrega que não houve. Se um dia for
 necessário, a regra segura é criar só dentro de `[criação do anúncio, última vez visto ativo]`.
