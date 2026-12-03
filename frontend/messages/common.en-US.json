@@ -439,7 +439,7 @@
       "title": "Leadscore settings",
       "description": "The minimum leadscore to consider a lead an MQL is defined in each pack, together with the spreadsheet that produces the leadscore — it sets the scale of the number. There's no account-wide default anymore: the criterion follows the pack, including when it's shared.",
       "current": "In effect for the current selection",
-      "divergent": "The selected packs use different cutoffs, so MQL and CPMQL are unavailable. Select one pack at a time or align the cutoff in Packs → settings.",
+      "divergent": "The selected packs use different cutoffs. In the Manager, each ad uses its own pack's cutoff; only an ad that combines packs with different cutoffs has no MQL. On other screens, MQL and CPMQL stay unavailable until the cutoffs match.",
       "missing": "No cutoff defined for the selected packs — MQL and CPMQL are unavailable. Set it in Packs → settings.",
       "applied": "Leads with leadscore >= {value} count as MQL. To change it, use Packs → settings."
     },

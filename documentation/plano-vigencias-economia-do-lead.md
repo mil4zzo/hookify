@@ -1,6 +1,9 @@
 # Plano: vigências na economia do lead (conversão por data de captação)
 
-Data: 2026-11-02. Estado (2026-11-05): **F0 a F4 FEITAS; migration 184 aplicada; falta a P1 e a F5. Nada commitado nem deployado.**
+Data: 2026-11-02. Estado (2026-12-03): **CONCLUÍDA.** No ar desde 2026-11-05 (commits 77442ef e 0f9258d); P1 aprovada pelo idealizador.
+
+**Numeração:** aqui e nos comentários do código a decisão das vigências é a **D33**; no log do
+plano original ela foi registrada como **D34**, porque a D33 de lá já era a coluna "Leads com nota".
 
 Continua o [plano-economia-do-lead.md](plano-economia-do-lead.md). Decisões numeradas a
 partir de **D33** (lá, a última é a D32 — que aparece duas vezes por engano: ajustes do
@@ -190,7 +193,7 @@ não usa.
   primeira vigência em vez da aberta; o total vindo do histograma por trecho em vez do
   original.
 
-## 10. Pergunta aberta (não bloqueia a F0)
+## 10. Pergunta aberta (não bloqueia a F0) — RESPONDIDA em 2026-12-03: não varia; fica única
 
 **A "cobertura de vendas" (D32, % das vendas com leadscore) muda por semana?** Ela depende
 de quantos compradores casaram por e-mail, o que pode variar por turma. O v1 a mantém única
@@ -401,12 +404,17 @@ Legenda: `[ ]` não iniciado · `[~]` em andamento · `[x]` concluído · `[-]` 
   (3) duas vigências com a mesma data apagavam o aviso de corte ilegível uma da outra;
   (4) a conferência dos trechos fica guardada por objeto (rodava a cada célula, filtro e
   média). 7 sabotagens, 7 pegas.
-- [ ] **Parada P1:** o idealizador cadastra as semanas do Eu Investidor e compara com a
-  planilha, semana a semana e no pack inteiro.
+- [x] **Parada P1:** o idealizador cadastrou as vigências e confirmou que funcionou (2026-12-03).
 
-## F5 — Fechamento
+## F5 — Fechamento — FEITA em 2026-12-03
 
-- [ ] `como-funciona-o-app.md`, D33 no log do plano original, `schema.sql`/`schema_map.md`.
+- [x] `como-funciona-o-app.md`: vigências no cadastro, na conta, no modal e na célula.
+- [x] Log do plano original: decisão registrada como **D34** (ver "Numeração" no topo).
+- [x] `schema.sql` regenerado do banco de produção (trouxe também as funções das pastas,
+  migrations 186–192, de outra frente). `schema_map.md` não muda: só lista tabelas e colunas,
+  e nenhuma das duas frentes mexeu nelas.
+- [x] Pergunta da seção 10 respondida: o idealizador não vê diferença de cobertura de vendas
+  entre turmas. A cobertura continua única no pack.
 
 ## Ordem de commits
 

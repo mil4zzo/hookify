@@ -1,6 +1,9 @@
 "use client";
 
+import { useMemo } from "react";
 import { usePackJudgment } from "./usePackJudgment";
+import { normalizeMqlLeadscoreMin } from "@/lib/judgment/resolveJudgment";
+import type { MqlCutByPack } from "@/lib/utils/mqlMetrics";
 
 interface UseMqlLeadscoreReturn {
   /**
@@ -29,4 +32,15 @@ export function useMqlLeadscore(): UseMqlLeadscoreReturn {
     divergent: judgment.divergent.mqlLeadscoreMin,
     isLoading: judgment.isLoading,
   };
+}
+
+/**
+ * Corte de MQL de cada pack SELECIONADO, para o Manager carimbar em cada linha o corte
+ * dos packs dela (`resolveRowMqlCut`). Referência estável enquanto os cortes não mudam:
+ * as linhas são recarimbadas (e as células redesenhadas) só quando um corte muda.
+ */
+export function useMqlCutByPack(): MqlCutByPack {
+  const { selectedPacks } = usePackJudgment();
+  const contentKey = JSON.stringify(selectedPacks.map((pack) => [pack.id, normalizeMqlLeadscoreMin(pack.mql_leadscore_min)]));
+  return useMemo(() => Object.fromEntries(JSON.parse(contentKey) as [string, number | null][]), [contentKey]);
 }

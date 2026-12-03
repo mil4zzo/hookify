@@ -15,6 +15,8 @@ import { AnalyticsWorkspace } from "@/components/common/layout";
 import { logger } from "@/lib/utils/logger";
 import { toast } from "sonner";
 import { useFilters } from "@/lib/hooks/useFilters";
+import { useMqlCutByPack } from "@/lib/hooks/useMqlLeadscore";
+import { resolveRowMqlCut } from "@/lib/utils/mqlMetrics";
 import { useStatusFocusSync } from "@/lib/hooks/useStatusFocusSync";
 import { usePacksLoading } from "@/components/layout/PacksLoader";
 import { useAvailableConversionTypes } from "@/lib/hooks/useAvailableConversionTypes";
@@ -23,7 +25,7 @@ import { ANALYTICS_ALL_ROWS_LIMIT } from "@/lib/api/limits";
 import { buildCustomColumnDefs, collectPackMappings } from "@/lib/metrics/customColumns";
 import { setActiveCustomColumns } from "@/lib/metrics/customColumnsRegistry";
 
-type ManagerRow = RankingsItem & { series_loading?: boolean };
+type ManagerRow = RankingsItem & { series_loading?: boolean; mql_leadscore_min?: number | null };
 
 const GROUP_BY_BY_TAB: Record<ManagerTab, "ad_name" | "ad_id" | "adset_id" | "campaign_id"> = {
   "por-anuncio": "ad_name",
@@ -303,10 +305,15 @@ function ManagerPageContent() {
   );
 
   // ── Data mapping ───────────────────────────────────────────────────────────
+  // Corte de MQL POR LINHA: cada uma leva o corte dos packs dela (plano-corte-mql-por-linha.md).
+  const mqlCutByPack = useMqlCutByPack();
   const baseMapped = useMemo(() => {
     if (!serverData || serverData.length === 0) return [] as any[];
-    return serverData.map((row: any): ManagerRow => mapRankingRow(row, actionType, activeManagerTab));
-  }, [serverData, actionType, activeManagerTab]);
+    return serverData.map((row: any): ManagerRow => ({
+      ...mapRankingRow(row, actionType, activeManagerTab),
+      mql_leadscore_min: resolveRowMqlCut(row.pack_ids, mqlCutByPack),
+    }));
+  }, [serverData, actionType, activeManagerTab, mqlCutByPack]);
 
   const adsForTable = useMemo(() => {
     if (baseMapped.length === 0 || !showTrends) return baseMapped;

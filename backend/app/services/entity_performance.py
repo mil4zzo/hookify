@@ -385,8 +385,21 @@ def curve_of(group: Dict[str, Any]) -> Optional[List[int]]:
     return out or None
 
 
+def group_mql_leadscore_min(group: Optional[Dict[str, Any]], selection_mql: Optional[float]) -> Optional[float]:
+    """Corte de MQL do GRUPO (migration 193: os packs das linhas dele; discordando, None).
+
+    Sem a chave (volta atrás para a v184), o corte da seleção, como antes. Com a chave,
+    ela vale mesmo quando é None: o grupo junta packs com cortes diferentes e não tem MQL.
+    """
+    totals = group.get("totals") if isinstance(group, dict) else None
+    if isinstance(totals, dict) and "mql_leadscore_min" in totals:
+        return _float_or_none(totals["mql_leadscore_min"])
+    return selection_mql
+
+
 def history_rows(group: Optional[Dict[str, Any]], axis: List[str], mql_leadscore_min: Optional[float]) -> List[Dict[str, Any]]:
     """Uma linha por dia do eixo (dias sem dado = zeros), no contrato de /history."""
+    mql_leadscore_min = group_mql_leadscore_min(group, mql_leadscore_min)
     by_date: Dict[str, Dict[str, Any]] = {}
     for day in (group.get("days") if group else None) or []:
         if isinstance(day, dict):
@@ -591,6 +604,7 @@ def series_of(
     plain_conversions: bool = False,
 ) -> Dict[str, Any]:
     """Série de sparkline (5 dias) de um grupo, pronta para a resposta."""
+    mql_leadscore_min = group_mql_leadscore_min(group, mql_leadscore_min)
     return build_rankings_series(
         axis,
         series_acc_of(group, axis, mql_leadscore_min, plain_conversions=plain_conversions),

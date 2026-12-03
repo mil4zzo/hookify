@@ -52,7 +52,7 @@ const ActiveFilterIcon = ({ onReveal, field }: { onReveal: (fieldId: string) => 
 };
 
 export function buildMetricColumns(params: CreateManagerTableColumnsParams): ColumnDef<RankingsItem, unknown>[] {
-  const { t, columnHelper, activeColumns, byKey, endDate, cellMode, averagesRef, formatAverageRef, filteredAveragesRef, formatFilteredAverageRef, selectionAveragesRef, formatSelectionAverageRef, formatCurrencyRef, formatPct, globalFilterRef, filteredFieldIdsRef, onRevealField, viewMode, colorMetricValue, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, hasLeadEconomics, actionTypeRef, getRowKey, openSettings, customColumns } = params;
+  const { t, columnHelper, activeColumns, byKey, endDate, cellMode, averagesRef, formatAverageRef, filteredAveragesRef, formatFilteredAverageRef, selectionAveragesRef, formatSelectionAverageRef, formatCurrencyRef, formatPct, globalFilterRef, filteredFieldIdsRef, onRevealField, viewMode, colorMetricValue, hasSheetIntegration, mqlLeadscoreMin, mqlDivergent, leadEconomicsByPack, hasLeadEconomics, actionTypeRef, getRowKey, openSettings, customColumns } = params;
 
   const customColumnIds = new Set<string>((customColumns ?? []).map((def) => def.key));
   const shouldShow = (id: ManagerColumnType) => isManagerMetricColumnVisible(id, { activeColumns, hasSheetIntegration, hasLeadEconomics, customColumnIds });
@@ -340,7 +340,7 @@ export function buildMetricColumns(params: CreateManagerTableColumnsParams): Col
             return (
               <div className={`flex flex-col items-center ${isMinimal ? "gap-1" : "gap-0.5"}`}>
                 <div className={`flex items-center ${isMinimal ? "gap-0.5" : "gap-1.5"}`}>
-                  {mqlLeadscoreMin == null && (
+                  {mqlLeadscoreMin == null && !mqlDivergent && (
                     <TooltipProvider>
                       <Tooltip>
                         <TooltipTrigger asChild>

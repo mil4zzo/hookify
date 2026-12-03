@@ -29,6 +29,8 @@ import { getCustomTopValue, isCustomColumnKey } from "@/lib/metrics/customColumn
 import { getActiveCustomColumn, getActiveCustomColumns, getActiveCustomColumnsVersion } from "@/lib/metrics/customColumnsRegistry";
 import { isManagerMetricColumn } from "@/components/manager/managerColumns";
 import { useLeadEconomicsByPack } from "@/lib/hooks/useLeadEconomics";
+import { useMqlCutByPack } from "@/lib/hooks/useMqlLeadscore";
+import { resolveRowMqlCut } from "@/lib/utils/mqlMetrics";
 
 /** Tipo de filho renderizado: anúncios de um adset, variações de um ad name, ou adsets de uma campanha. */
 export type ChildrenEntity = "ads" | "variations" | "adsets";
@@ -188,6 +190,8 @@ export function ManagerChildrenTable({
   // os traz desde a migration 134). Direto do store, como na tabela principal — passar
   // por prop atravessaria três componentes com comparador de memo próprio.
   const { byPack: leadEconomicsByPack, hasLeadEconomics } = useLeadEconomicsByPack();
+  // Corte de MQL da filha pelos packs dela, como a linha da tabela principal.
+  const mqlCutByPack = useMqlCutByPack();
   const visibleColumns = useMemo(
     () =>
       getVisibleManagerColumns({ activeColumns, columnOrder, hasSheetIntegration, hasLeadEconomics, customColumns: getActiveCustomColumns() }).filter(
@@ -223,7 +227,8 @@ export function ManagerChildrenTable({
       return [];
     }
 
-    const dataWithCalculations = childrenData.map((child) => {
+    const dataWithCalculations = childrenData.map((rawChild) => {
+      const child = { ...rawChild, mql_leadscore_min: resolveRowMqlCut((rawChild as any).pack_ids, mqlCutByPack) };
       // 160: aqui havia um plano B que somava as conversões dia a dia a partir de
       // `child.series` quando `child.conversions` vinha vazio. Nenhuma das três
       // rotas que alimentam esta tabela manda série: a de campanha nunca mandou
@@ -276,7 +281,7 @@ export function ManagerChildrenTable({
     return [...filteredData].sort((a, b) => {
       return compareManagerChildRows(a, b, sortConfig.column as ManagerChildSortColumn, sortConfig.direction);
     });
-  }, [actionType, childrenData, rules, ruleContext, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, searchTerm, sortConfig]);
+  }, [actionType, childrenData, rules, ruleContext, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, mqlCutByPack, searchTerm, sortConfig]);
 
   // Chaves selecionáveis na ordem visível atual (pós-filtro/sort) — base do select-all e do shift.
   // Entidades arquivadas/deletadas na Meta ficam fora da seleção: gasto histórico, sem ação.

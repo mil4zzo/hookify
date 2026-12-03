@@ -4942,6 +4942,16 @@ Leitura completa da aba DADOS (60.308 leads, 7 packs do EI.31), sem gravar nada:
 | ID real fora de qualquer pack | 46 | Metade é do próprio dia (o refresh resolve) |
 | Sem ID / sem data | 115 / 89 | Células vazias |
 
+**Atualização (2026-12-02, EI.33, reclamação de "MQL defasado"):** a importação bateu lead a
+lead com a planilha; o buraco (436 MQL de 9.433) era todo de linhas que o Hookify não tem como
+atribuir. A novidade: **"sem ID" não é célula vazia aleatória** — são leads **pagos** (`utm_medium=pago`,
+ig/fb) com UTMs completas (`utm_term` = nome do anúncio), mas sem `AD_ID` **e** sem `PAGINA`, ou
+seja, vêm de um caminho de captura do cliente que não repassa o id. Saltou de ~6/dia para 269
+num dia só (7% dos leads). Quando o "sem ID" crescer, o primeiro suspeito é esse caminho de
+captura, não o importador. O padrão foi uma janela de horário (02/12, 07h–14h42, ~10% dos
+leads, mais no Instagram que no Facebook, espalhado por todos os anúncios), e campanha + conjunto +
+nome do anúncio apontam para um único AD_ID em 97% dessas linhas.
+
 **Decisão do idealizador:** a planilha **não cria linha** em `ad_metrics`. Criar linha para um
 lead com data fora da vida do anúncio inventaria uma entrega que não houve. Se um dia for
 necessário, a regra segura é criar só dentro de `[criação do anúncio, última vez visto ativo]`.
@@ -5490,7 +5500,7 @@ antiga que sobrou no banco para rollback.
 
 ## Critério de vários packs na mesma tela: resolver por linha, não pela tela (2026-09-23)
 
-**Data:** 2026-09-23 · status: **implementado na F2 da economia do lead (74fe85f, 2026-09-24)**; o corte de MQL segue pendente (plano: `documentation/plano-economia-do-lead.md`, decisão D27)
+**Data:** 2026-09-23 · status: **implementado na F2 da economia do lead (74fe85f, 2026-09-24)**; o corte de MQL passou à mesma regra em 2026-12-03 (`documentation/plano-corte-mql-por-linha.md`)
 
 **Contexto:** quando vários packs estão selecionados e cada um tem o seu critério, o app
 resolvia o critério para a tela inteira: se os packs discordam, o número some de todas as
@@ -5509,11 +5519,14 @@ leads dela, e um anúncio individual pertence a um pack só (medido). A regra da
 tudo por causa de uma diferença que só afeta as linhas mistas, que só existem na visão
 agrupada por nome.
 
-**Pendente, de propósito:** o corte de MQL continua com a regra da tela. A mesma troca vale
-para ele, mas foi deixada para depois da economia do lead para não misturar as frentes. A
-troca mexe nos três lugares que precisam concordar (`resolveJudgment.ts`,
-`_resolve_mql_leadscore_min`, `resolve_pack_mql_leadscore_min`). Memória:
-`lead_economics_row_resolution_and_mql_followup.md`.
+**Corte de MQL (2026-12-03):** mesma troca, só no Manager. Cada linha leva o corte dos
+packs dela (`mql_leadscore_min`, carimbado ao montar a linha) e toda conta de MQL lê
+`rowMqlCut(linha, corteDaTela)`; a série do Manager conta cada dia pelo corte do pack de cada
+linha de dado e o detalhe devolve o corte de cada grupo (migration 193). As outras telas não
+carimbam e seguem com a regra da tela, de propósito (estão para ser redesenhadas). Lição da
+revisão: o corte é `numeric` sem escala, e havia `80` e `80.0` gravados — iguais como número,
+diferentes como texto. Comparar sempre como número; a migration 194 normaliza a escala em
+toda gravação. Memória: `lead_economics_row_resolution_and_mql_followup.md`.
 
 ---
 

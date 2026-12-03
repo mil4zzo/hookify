@@ -9,6 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { RankingsItem } from "@/lib/api/schemas";
 import type { ManagerCellMode } from "./managerCellMode";
 import { cn } from "@/lib/utils/cn";
+import { rowMqlCut } from "@/lib/utils/mqlMetrics";
+
+const MQL_SERIES_METRICS: ReadonlySet<string> = new Set(["mqls", "cpmql", "mql_rate"]);
 import { getMetricQualityToneByAverage, getMetricValueTextClass } from "@/lib/utils/metricQuality";
 import {
   buildMetricSeriesFromSourceSeries,
@@ -79,9 +82,11 @@ function arePropsEqual(prev: MetricCellProps, next: MetricCellProps): boolean {
   return true;
 }
 
-export const MetricCell = React.memo(function MetricCell({ row, value, metric, getRowKey, byKey, endDate, cellMode = "trend", averages, formatCurrency, actionType, hasSheetIntegration, mqlLeadscoreMin, minimal = false, lightweight = false, colorMetricValue = false }: MetricCellProps) {
+export const MetricCell = React.memo(function MetricCell({ row, value, metric, getRowKey, byKey, endDate, cellMode = "trend", averages, formatCurrency, actionType, hasSheetIntegration, mqlLeadscoreMin: screenMqlLeadscoreMin, minimal = false, lightweight = false, colorMetricValue = false }: MetricCellProps) {
   // row já é o objeto agregado (info.row.original), então precisamos ajustar
   const original: RankingsItem = ("original" in row ? row.original : row) as RankingsItem;
+  // O corte de MQL da LINHA (carimbado pelo Manager), senão o da tela.
+  const mqlLeadscoreMin = rowMqlCut(original, screenMqlLeadscoreMin);
   const rowKey = getRowKey(row);
 
   // Cor do número da métrica pela distância da média (mesma escala de 5 tons dos sparklines).
@@ -183,7 +188,9 @@ export const MetricCell = React.memo(function MetricCell({ row, value, metric, g
   const dates = original.series?.axis || (endDate ? byKey.get(rowKey)?.axis : null);
 
   const seriesData = original.series ? (original.series as any) : endDate ? byKey.get(rowKey)?.series : undefined;
-  const s = buildMetricSeriesFromSourceSeries(seriesData, metric, { actionType, mqlLeadscoreMin });
+  // Linha sem corte (packs com cortes diferentes): o número é "—", e o sparkline de MQL
+  // também — a série do banco conta cada dia pelo corte de cada pack.
+  const s = mqlLeadscoreMin === null && MQL_SERIES_METRICS.has(metric) ? undefined : buildMetricSeriesFromSourceSeries(seriesData, metric, { actionType, mqlLeadscoreMin });
 
   // Normalizar s para sempre ser um array (padronizar undefined → array de nulls)
   // Isso garante que sempre renderizamos o sparkline, mesmo quando não há dados
