@@ -572,8 +572,9 @@ export function buildManagerComputedRow<T extends MetricValueSource>(row: T, con
   cpc: number;
   cplc: number;
   website_ctr: number;
-  mqls: number;
-  cpmql: number;
+  /** null = a linha não tem corte de MQL (packs com cortes diferentes): "—", nunca 0. */
+  mqls: number | null;
+  cpmql: number | null;
   lpv: number;
   spend: number;
   impressions: number;
@@ -596,8 +597,10 @@ export function buildManagerComputedRow<T extends MetricValueSource>(row: T, con
   const cpc = getMetricNumericValueOrNull(row, "cpc", context) ?? 0;
   const cplc = getMetricNumericValueOrNull(row, "cplc", context) ?? 0;
   const websiteCtr = getMetricNumericValueOrNull(row, "website_ctr", context) ?? 0;
-  const mqls = getMetricNumericValueOrNull(row, "mqls", context) ?? 0;
-  const cpmql = getMetricNumericValueOrNull(row, "cpmql", context) ?? 0;
+  // Sem `?? 0`: o MQL de quem não tem corte é indisponível, e um 0 gravado aqui seria
+  // lido de volta como "dado do backend" (`source.mqls`) — "0 MQLs" no lugar de "—".
+  const mqls = getMetricNumericValueOrNull(row, "mqls", context);
+  const cpmql = getMetricNumericValueOrNull(row, "cpmql", context);
 
   return {
     ...row,

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { computeManagerAverages, getMetricNumericValueOrNull } from "@/lib/metrics";
+import { buildManagerComputedRow, computeManagerAverages, formatManagerChildMetricValue, getMetricNumericValueOrNull } from "@/lib/metrics";
 import { resolveRowMqlCut, rowMqlCut } from "@/lib/utils/mqlMetrics";
 
 /**
@@ -74,4 +74,15 @@ test("diferencial: um corte só na tela — carimbado ou não, a média é a de 
       assert.equal(stamped[key], before[key], `caso ${i}: ${key}`);
     }
   }
+});
+
+test("linha filha sem corte: MQLs, CPMQL e % MQL são '—', nunca 0", () => {
+  const built = (row: Record<string, unknown>) => buildManagerComputedRow(row as any, { mqlLeadscoreMin: null });
+  assert.equal(formatManagerChildMetricValue("mqls", built(rowMixed)), "—");
+  assert.equal(formatManagerChildMetricValue("cpmql", built(rowMixed)), "—");
+  assert.equal(formatManagerChildMetricValue("mql_rate", built(rowMixed)), "—");
+  assert.equal(getMetricNumericValueOrNull(built(rowMixed), "mqls", {}), null, "o 0 não pode voltar como dado gravado");
+  assert.equal(formatManagerChildMetricValue("mqls", built(rowA)), "2");
+  // Corte definido e nenhum lead no corte é 0 de verdade, não "—".
+  assert.equal(formatManagerChildMetricValue("mqls", built({ ...rowA, leadscore_histogram: { "10": 3 } })), "0");
 });

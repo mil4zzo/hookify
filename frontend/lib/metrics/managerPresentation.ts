@@ -217,7 +217,10 @@ export function formatManagerChildMetricValue(
       return Number(source.mqls || 0) > 0 ? formatManagerMetricValueLocal(metric, value, formatOptions) : "—";
     case "page_conv":
       return Number(source.lpv || 0) > 0 ? formatManagerMetricValueLocal(metric, value, formatOptions) : "—";
-    // Economia do lead: sem valor é "—", nunca 0 (o `?? 0` acima fabricaria "teto R$ 0,00").
+    // Economia do lead e MQL: sem valor é "—", nunca 0 (o `?? 0` acima fabricaria "teto
+    // R$ 0,00" e "0 MQLs" na linha sem corte de MQL).
+    case "mqls":
+    case "mql_rate":
     case "cpl_ceiling":
     case "cpl_actual":
     case "leads_scored":

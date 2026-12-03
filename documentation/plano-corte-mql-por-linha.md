@@ -1,6 +1,6 @@
 # Plano: corte de MQL por linha no Manager
 
-Data: 2026-12-03. Estado: **F1, F2 e revisão FEITAS; subindo (migration 193 + deploy) em 2026-12-03.**
+Data: 2026-12-03. Estado: **CONCLUÍDA em 2026-12-03** (migrations 193 e 194 aplicadas; deploy de 31232ef).
 
 Pendência registrada na D27 da economia do lead (ver `plano-economia-do-lead.md`): a economia
 já se resolve por linha; o corte de MQL ainda segue a regra da tela.
@@ -118,6 +118,11 @@ do seu pack".
   packs gravados com `80` e com `80.0`, e um grupo com os dois ficaria sem corte (sparkline e
   modal sem MQL ao lado de uma célula com número). Corrigido: `distinct` no número, como a
   função da seleção. Caso 5 do diferencial prova (50 e 50.0 → 50); sabotado com o texto → null.
-- [ ] Pendente, de antes desta frente: a filha que junta packs de cortes diferentes mostra
-  MQLs **0** (`buildManagerComputedRow` grava `?? 0`), não "—".
-- [ ] `como-funciona-o-app.md`; atualizar a memória da pendência.
+- [x] A filha que juntava packs de cortes diferentes mostrava MQLs **0**: `buildManagerComputedRow`
+  gravava `?? 0`, e o 0 voltava como "dado do backend". Agora null atravessa e MQLs, CPMQL e
+  % MQL mostram "—" (teste + 2 sabotagens).
+- [x] **Raiz do `80` × `80.0` (migration 194):** a coluna é `numeric` sem escala e guarda as casas
+  com que o número chega (o backend manda float, `80.0`; gravações antigas mandaram `80`). Um
+  gatilho grava sempre a forma mais curta, e o backfill acertou 30 packs (só as casas mudaram;
+  `updated_at` intacto, nenhum cache jogado fora). Testado numa transação desfeita antes.
+- [x] `como-funciona-o-app.md`, `decisoes-tecnicas.md` e a memória da pendência.

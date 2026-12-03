@@ -538,6 +538,16 @@ participam da decisão.
 - **MQL Count**: Contagem de Marketing Qualified Leads
 - **CPMQL**: Custo por MQL
 
+**Corte de MQL com vários packs na tela (2026-12-03).** O corte ("lead com nota ≥ X é MQL")
+é do pack. No **Manager**, cada linha usa o corte dos packs de onde vêm os leads dela: com o
+pack A cortando em 80 e o B em 60, os anúncios do A contam MQL com 80 e os do B com 60. Só a
+linha que junta packs com cortes diferentes (visão por nome, conjunto ou campanha) fica sem
+MQL ("—"), e ela fica fora do CPMQL e da % MQL da média do cabeçalho (gasto e leads dela não
+entram). O sparkline conta cada dia pelo corte do pack de cada anúncio; as linhas
+expandidas e o modal seguem a mesma regra. Nas outras telas (Boards, Insights, G.O.L.D.,
+Explorer, Plano), cortes diferentes ainda deixam MQL e CPMQL indisponíveis — o aviso no topo
+explica a diferença. Plano: `documentation/plano-corte-mql-por-linha.md`.
+
 ### CPL Max e Margem (economia do lead)
 
 Respondem "quanto eu posso pagar por um lead deste anúncio?" a partir de **quem** o
