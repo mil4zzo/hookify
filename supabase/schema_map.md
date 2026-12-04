@@ -585,4 +585,4 @@ Preferências e configurações personalizadas por usuário.
 
 ---
 
-*Gerado em: 2026-11-08 — via `supabase/generate_schema_map.py`*
+*Gerado em: 2026-12-03 — via `supabase/generate_schema_map.py`*
