@@ -30,7 +30,7 @@ const sparklineBorderMap: Record<MetricQualityTone, string> = {
   success: "border-t-success",
   primary: "border-t-primary",
   brand: "border-t-primary",
-  muted: "border-t-border",
+  muted: "border-t-surface-3", // linha "sem dados": um degrau abaixo do cinza da barra (border)
   accent: "border-t-ring",
   "muted-foreground": "border-t-muted-foreground",
 };

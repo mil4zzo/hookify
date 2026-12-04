@@ -128,7 +128,7 @@ export const SparklineBars = React.memo(function SparklineBars({
   gap = 2,
   colorClass = "brand",
   nullClass = "muted",
-  minBarHeightPct = 6,
+  minBarHeightPct = 0, // 0 = só a linha colorida (min-h-0.5 = a borda de 2px)
   validMinBarHeightPct = 12,
   valueFormatter,
   dynamicColor = true,
@@ -187,7 +187,8 @@ export const SparklineBars = React.memo(function SparklineBars({
     const isZeroWithData = hasData && (isNull || v === 0);
 
     let heightPct = 0;
-    if (isNull && !hasData) {
+    if (!hasData) {
+      // Sem dado do dia: sempre o mínimo, mesmo se a série trouxer um número (ex: 0 vindo do backend)
       heightPct = minBarHeightPct;
     } else if (isZeroWithData) {
       heightPct = minBarHeightPct;
@@ -238,14 +239,17 @@ export const SparklineBars = React.memo(function SparklineBars({
         {bars.map((bar, i) => {
           const dimmed = hoveredIndex != null && i !== hoveredIndex;
           return (
+            // Coluna inteira (altura do sparkline) é a área de hover; a barra desenhada fica por dentro.
             <div
               key={i}
-              className={`flex-1 relative ${staggeredFadeIn ? "sparkline-fade-in-bar" : "transition-opacity duration-150"}`}
-              style={{ height: `${bar.heightPct}%`, ...(staggeredFadeIn ? {} : { opacity: dimmed ? 0.25 : 1 }), ...getRevealStyle(i) }}
+              className="flex-1 h-full flex items-end"
               title={interactive ? undefined : bar.titleText}
               onMouseEnter={interactive ? (e) => handleBarMouseEnter(i, e) : undefined}
             >
-              <div className={`w-full h-full ${bar.gradientClass} ${bar.borderClass} border-t-2`} />
+              <div
+                className={`w-full min-h-0.5 ${bar.gradientClass} ${bar.borderClass} border-t-2 ${staggeredFadeIn ? "sparkline-fade-in-bar" : "transition-opacity duration-150"}`}
+                style={{ height: `${bar.heightPct}%`, ...(staggeredFadeIn ? {} : { opacity: dimmed ? 0.25 : 1 }), ...getRevealStyle(i) }}
+              />
             </div>
           );
         })}
@@ -276,11 +280,11 @@ export const SparklineBars = React.memo(function SparklineBars({
           return (
             <Tooltip key={i}>
               <TooltipTrigger asChild>
-                <div
-                  className={`flex-1 relative cursor-pointer ${staggeredFadeIn ? "sparkline-fade-in-bar" : "transition-opacity duration-150"}`}
-                  style={{ height: `${bar.heightPct}%`, ...(staggeredFadeIn ? {} : { opacity: hoveredIndex != null && i !== hoveredIndex ? 0.25 : 1 }), ...getRevealStyle(i) }}
-                >
-                  <div className={`w-full h-full ${bar.gradientClass} ${bar.borderClass} border-t-2`} />
+                <div className="flex-1 h-full flex items-end cursor-pointer">
+                  <div
+                    className={`w-full min-h-0.5 ${bar.gradientClass} ${bar.borderClass} border-t-2 ${staggeredFadeIn ? "sparkline-fade-in-bar" : "transition-opacity duration-150"}`}
+                    style={{ height: `${bar.heightPct}%`, ...(staggeredFadeIn ? {} : { opacity: hoveredIndex != null && i !== hoveredIndex ? 0.25 : 1 }), ...getRevealStyle(i) }}
+                  />
                 </div>
               </TooltipTrigger>
               <TooltipContent side="top" className="text-xs">
