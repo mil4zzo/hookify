@@ -20,7 +20,7 @@ import { useClientAuth, useClientPacks } from "@/lib/hooks/useClientSession";
 import { useOnboardingGate } from "@/lib/hooks/useOnboardingGate";
 import { showSuccess, showError, showWarning } from "@/lib/utils/toast";
 import { api } from "@/lib/api/endpoints";
-import { IconFilter, IconPlus, IconTrash, IconChartBar, IconSearch, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconRefresh, IconChevronLeft, IconChevronRight, IconPencil, IconFolderPlus, IconFolderSymlink, IconLogout, IconSortAscending, IconSortDescending, IconTargetArrow } from "@tabler/icons-react";
+import { IconFilter, IconPlus, IconTrash, IconChartBar, IconSearch, IconLoader2, IconCircleCheck, IconCircleX, IconCircleDot, IconInfoCircle, IconRefresh, IconChevronRight, IconFolderPlus, IconFolderSymlink, IconLogout, IconSortAscending, IconSortDescending, IconTargetArrow, IconDots } from "@tabler/icons-react";
 
 import { FilterRule, ClearEnrichmentResult } from "@/lib/api/schemas";
 import { AdsPack } from "@/lib/types";
@@ -1681,53 +1681,40 @@ export default function PacksPage() {
             <div className="-mx-1 flex min-w-0 flex-1 flex-col space-y-stack px-1 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pb-8">
           {/* Cabeçalho da pasta aberta */}
           {!isSearching && folderView && currentBucket && (
-            <div className="flex flex-wrap items-center gap-3 rounded-md border border-border border-l-[3px] border-l-primary bg-primary-10 px-4 py-3">
-              {/* Voltar sobe UM nível — para a pasta de cima, não direto para a raiz. Também
-                  é alvo de arrasto: soltar aqui leva pasta ou packs para esse nível, o único
-                  jeito de TIRAR algo de dentro pela grade. */}
-              {(() => {
-                const back = levelDropProps(currentBucket.folder.parent_id ?? null);
-                return (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => { setFolderView(currentBucket.folder.parent_id ?? null); clearPackSelection(); }}
-                onDragOver={back.onDragOver}
-                onDragLeave={back.onDragLeave}
-                onDrop={back.onDrop}
-                className={cn(back.isTarget && "bg-surface ring-1 ring-inset ring-primary")}
-              >
-                <IconChevronLeft className="h-4 w-4" />
-                <span className="max-w-40 truncate">{currentPath.length > 1 ? currentPath[currentPath.length - 2].folder.name : t("title")}</span>
-              </Button>
-                );
-              })()}
-              <div className="flex min-w-0 flex-col">
-                {/* Caminho completo só quando há de onde vir além da raiz. */}
-                {currentPath.length > 1 && (
-                  <nav aria-label={t("pathAria")} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    {(() => {
-                      const root = levelDropProps(null);
-                      return (
-                        <button type="button" className={cn("focus-inset rounded-sm px-0.5 hover:text-foreground", root.isTarget && "bg-surface text-foreground ring-1 ring-inset ring-primary")} onClick={() => { setFolderView(null); clearPackSelection(); }} onDragOver={root.onDragOver} onDragLeave={root.onDragLeave} onDrop={root.onDrop}>
-                          {t("title")}
-                        </button>
-                      );
-                    })()}
-                    {currentPath.slice(0, -1).map((node) => {
-                      const crumb = levelDropProps(node.folder.id);
-                      return (
-                        <Fragment key={node.folder.id}>
-                          <IconChevronRight className="h-3 w-3 shrink-0" />
-                          <button type="button" className={cn("focus-inset max-w-32 truncate rounded-sm px-0.5 hover:text-foreground", crumb.isTarget && "bg-surface text-foreground ring-1 ring-inset ring-primary")} onClick={() => { setFolderView(node.folder.id); clearPackSelection(); }} onDragOver={crumb.onDragOver} onDragLeave={crumb.onDragLeave} onDrop={crumb.onDrop}>
+            // Cabeçalho de arquivo, sem caixa: trilha + nome como título + uma ação à vista;
+            // o resto no MESMO menu do tile e da árvore. A trilha é também alvo de arrasto —
+            // soltar num nível leva pasta ou packs para ele, o único jeito de TIRAR algo de
+            // dentro pela grade.
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="flex min-w-0 flex-col gap-1">
+                {/* A trilha É o título: níveis de cima apagados (hover acende e navega), a pasta
+                    atual acesa. Fonte um degrau acima do "Pastas" logo abaixo. */}
+                <nav aria-label={t("pathAria")} className="flex min-w-0 flex-wrap items-center gap-1 text-xl font-semibold text-muted-foreground">
+                  {(() => {
+                    const root = levelDropProps(null);
+                    return (
+                      <button type="button" className={cn("focus-inset rounded-sm px-0.5 hover:text-foreground", root.isTarget && "bg-surface text-foreground ring-1 ring-inset ring-primary")} onClick={() => { setFolderView(null); clearPackSelection(); }} onDragOver={root.onDragOver} onDragLeave={root.onDragLeave} onDrop={root.onDrop}>
+                        {t("title")}
+                      </button>
+                    );
+                  })()}
+                  {currentPath.map((node, i) => {
+                    const isCurrent = i === currentPath.length - 1;
+                    const crumb = levelDropProps(node.folder.id);
+                    return (
+                      <Fragment key={node.folder.id}>
+                        <IconChevronRight className="h-5 w-5 shrink-0" />
+                        {isCurrent ? (
+                          <h2 aria-current="page" className="min-w-0 max-w-full truncate px-0.5 text-foreground">{node.folder.name}</h2>
+                        ) : (
+                          <button type="button" className={cn("focus-inset max-w-48 truncate rounded-sm px-0.5 hover:text-foreground", crumb.isTarget && "bg-surface text-foreground ring-1 ring-inset ring-primary")} onClick={() => { setFolderView(node.folder.id); clearPackSelection(); }} onDragOver={crumb.onDragOver} onDragLeave={crumb.onDragLeave} onDrop={crumb.onDrop}>
                             {node.folder.name}
                           </button>
-                        </Fragment>
-                      );
-                    })}
-                  </nav>
-                )}
-                <span className="truncate text-sm font-semibold text-foreground">{currentBucket.folder.name}</span>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </nav>
                 {!isOwnFolder(currentBucket.folder) && (
                   <span className="text-xs text-muted-foreground">
                     {(() => {
@@ -1740,29 +1727,30 @@ export default function PacksPage() {
                   {t("folderSummary", { packs: currentBucket.allPacks.length, folders: currentBucket.children.length > 0 ? flattenTree([currentBucket]).length : 0, spend: formatCurrency(currentBucket.totalSpend) })}
                 </span>
               </div>
-              <div className="ml-auto flex flex-wrap items-center gap-3">
+              <div className="ml-auto flex items-center gap-3">
                 <Button variant="outline" size="sm" onClick={() => handleRefreshFolder(currentBucket.folder)} disabled={currentBucket.allPacks.length === 0}>
                   <IconRefresh className="h-4 w-4" />
                   {t("refreshAll")}
                 </Button>
-                {canEditFolder(currentBucket.folder) && (
-                  <Button variant="outline" size="sm" onClick={() => setFolderDialog({ mode: "rename", folder: currentBucket.folder, packIds: [] })}>
-                    <IconPencil className="h-4 w-4" />
-                    {t("rename")}
+                <FolderActionsMenu
+                  folder={currentBucket.folder}
+                  packCount={currentBucket.allPacks.length}
+                  onOpen={(id) => { setFolderView(id); clearPackSelection(); }}
+                  onRename={(f) => setFolderDialog({ mode: "rename", folder: f, packIds: [] })}
+                  onDelete={setFolderToDelete}
+                  onRefreshAll={handleRefreshFolder}
+                  onCreateSubfolder={(f) => setFolderDialog({ mode: "create", packIds: [], parentId: f.id })}
+                  onShare={setFolderShareTarget}
+                  onLeave={setFolderToLeave}
+                  canRestructure={canRestructureFolder(allFolders, currentBucket.folder)}
+                  sharedWith={shareCountOf(currentBucket.folder.id)}
+                  getPackActions={folderPackActions}
+                  hasSubfolders={currentBucket.children.length > 0}
+                >
+                  <Button variant="outline" size="icon" aria-label={t("folderActions", { name: currentBucket.folder.name })}>
+                    <IconDots className="h-4 w-4" />
                   </Button>
-                )}
-                {canRestructureFolder(allFolders, currentBucket.folder) && (
-                  <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToDelete(currentBucket.folder)}>
-                    <IconTrash className="h-4 w-4" />
-                    {t("dissolve")}
-                  </Button>
-                )}
-                {currentBucket.folder.shared_root && !isOwnFolder(currentBucket.folder) && (
-                  <Button variant="destructiveOutline" size="sm" onClick={() => setFolderToLeave(currentBucket.folder)}>
-                    <IconLogout className="h-4 w-4" />
-                    {t("leave")}
-                  </Button>
-                )}
+                </FolderActionsMenu>
               </div>
             </div>
           )}
