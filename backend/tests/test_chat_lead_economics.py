@@ -16,10 +16,12 @@ média por pack concatenando os packs → test_por_pack_campanha_em_dois_packs_c
 situação desconhecida ignorada → test_entradas_invalidas_viram_mensagem.
 """
 import asyncio
+import json
 import re
 import unittest
 from datetime import date
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from app.core import config
 from app.services import lead_economics as le
@@ -265,6 +267,26 @@ class TestLeadEconomicsTool(unittest.TestCase):
     def test_sem_cadastro_nenhum(self):
         out = _run(self.scope, FakeSb({"p1": None, "p2": None}, ROWS))
         self.assertIn("indisponivel", out)
+
+    def test_ver_no_manager_leva_os_mesmos_filtros(self):
+        out = _run(self.scope, self.sb, agrupar_por="conjunto", campanha_contem="Black (BF)",
+                   condicoes=[{"metrica": "margem", "op": ">", "valor": 10}], situacao=["prejuizo"])
+        url = out["ver_no_manager"]
+        self.assertNotIn("(", url)  # parêntese cru fecharia o link do markdown
+        q = parse_qs(urlsplit(url).query)
+        self.assertEqual((q["packs"], q["inicio"], q["fim"], q["tab"]), (["p1,p2"], ["2026-11-01"], ["2026-11-30"], ["por-conjunto"]))
+        self.assertEqual(json.loads(q["regras"][0]), [
+            {"field": "campaign_name", "operator": "contains", "value": "Black (BF)"},
+            {"field": "lead_margin", "operator": ">", "value": "10"},
+            {"field": "lead_margin_status", "operator": "has_any", "value": ["loss"]},
+        ])
+        self.assertNotIn("ver_no_manager_aviso", out)
+        # Meta não é campo da tela, e nome de anúncio num agrupamento por conjunto corta outra coisa.
+        out = _run(self.scope, self.sb, agrupar_por="conjunto", anuncio_contem="x",
+                   condicoes=[{"metrica": "meta", "op": ">", "valor": 10}])
+        self.assertNotIn("regras", parse_qs(urlsplit(out["ver_no_manager"]).query))
+        self.assertIn("ver_no_manager_aviso", out)
+        self.assertNotIn("ver_no_manager", _run(self.scope, self.sb, agrupar_por="pack"))
 
     def test_196_embrulha_a_funcao_do_manager(self):
         self.assertEqual(tool.WRAPPED_MANAGER_RPC, config.ANALYTICS_MANAGER_COLUMNS_RPC)

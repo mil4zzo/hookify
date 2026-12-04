@@ -14,6 +14,8 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { AnalyticsWorkspace } from "@/components/common/layout";
 import { logger } from "@/lib/utils/logger";
 import { useFilters } from "@/lib/hooks/useFilters";
+import { useFiltersStore } from "@/lib/store/filters";
+import { readManagerLinkRules, readManagerLinkScope, readManagerLinkTab } from "@/lib/manager/managerLink";
 import { useMqlCutByPack } from "@/lib/hooks/useMqlLeadscore";
 import { resolveRowMqlCut } from "@/lib/utils/mqlMetrics";
 import { useStatusFocusSync } from "@/lib/hooks/useStatusFocusSync";
@@ -54,7 +56,8 @@ function ManagerPageFallback() {
 function ManagerPageContent() {
   const t = useTranslations("manager");
   const searchParams = useSearchParams();
-  const [activeManagerTab, setActiveManagerTab] = useState<ManagerTab>("por-anuncio");
+  // Já na primeira renderização: a tabela carrega as regras da aba ao montar, e a do link vem depois.
+  const [activeManagerTab, setActiveManagerTab] = useState<ManagerTab>(() => readManagerLinkTab(searchParams) ?? "por-anuncio");
   const { isClient, authStatus, onboardingStatus, isAuthorized } = useAppAuthReady();
 
   // ── Global filter state ────────────────────────────────────────────────────
@@ -64,7 +67,28 @@ function ManagerPageContent() {
     actionType,
     actionTypeOptions,
     packs,
+    setPackPreferences,
+    setDateRange,
+    setUsePackDates,
+    setActionType,
   } = useFilters();
+
+  // Link "Ver no Manager" do chat: packs, período e evento viram o filtro global, uma vez.
+  // Até lá a consulta espera — senão a tela pagaria uma carga inteira com o filtro antigo.
+  const boundUserId = useFiltersStore((s) => s.boundUserId);
+  const [linkScope, setLinkScope] = useState(() => readManagerLinkScope(searchParams));
+  useEffect(() => {
+    if (!linkScope || !boundUserId || packs.length === 0) return;
+    const wanted = new Set(linkScope.packIds);
+    // Todo pack conhecido entra no mapa: o que faltasse, o syncPacksOnLoad marcaria.
+    setPackPreferences(Object.fromEntries(packs.map((p) => [p.id, wanted.has(p.id)])));
+    if (linkScope.range) {
+      setUsePackDates(false);
+      setDateRange(linkScope.range);
+    }
+    if (linkScope.actionType) setActionType(linkScope.actionType);
+    setLinkScope(null);
+  }, [linkScope, boundUserId, packs, setPackPreferences, setUsePackDates, setDateRange, setActionType]);
 
   // Status fresco ao montar/voltar o foco: cobre mudanças feitas fora do Hookify.
   useStatusFocusSync();
@@ -87,6 +111,8 @@ function ManagerPageContent() {
 
   // ── Search params → initial filters ───────────────────────────────────────
   const initialFilters = useMemo(() => {
+    const linkRules = readManagerLinkRules(searchParams);
+    if (linkRules.length > 0) return linkRules;
     const filter = searchParams.get("filter");
     const value = searchParams.get("value");
     const tab = searchParams.get("tab");
@@ -260,7 +286,7 @@ function ManagerPageContent() {
 
   const { data: managerData, isLoading: loading, error: managerError, refetch: refetchManager, isFetching: managerFetching } = useAdPerformance(
     managerRequest,
-    isAuthorized && packsReady && !!dateRange.start && !!dateRange.end,
+    isAuthorized && packsReady && !linkScope && !!dateRange.start && !!dateRange.end,
   );
 
   // ── Derived from API data ──────────────────────────────────────────────────

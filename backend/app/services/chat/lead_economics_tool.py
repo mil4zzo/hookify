@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
 from app.services import lead_economics as le
+from app.services.chat.manager_link import manager_link
 from app.services.chat.sandbox import cap_rows
 from app.services.chat.scope import ChatScope
 from app.services.manager_columns import as_row_payload
@@ -48,6 +49,13 @@ _OPS: dict[str, Callable[[float, float], bool]] = {
     ">": lambda a, b: a > b, ">=": lambda a, b: a >= b, "<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
 }
 _STATUS = {"on_target": "na_meta", "below_target": "abaixo_da_meta", "loss": "prejuizo"}
+# Link "Ver no Manager": aba e campos do motor de regra da tela. A meta não é campo de lá.
+_LINK_TAB = {"anuncio": "por-anuncio", "conjunto": "por-conjunto", "campanha": "por-campanha"}
+_LINK_FIELD = {"margem": "lead_margin", "cpl_max": "cpl_ceiling", "cpl_real": "cpl_actual",
+               "leads_com_nota": "leads_scored", "gasto": "spend"}
+_LINK_NAME = {"campanha_contem": "campaign_name", "conjunto_contem": "adset_name", "anuncio_contem": "ad_name"}
+_LINK_NAMES_BY_GROUP = {"anuncio": {"anuncio_contem"}, "conjunto": {"conjunto_contem", "campanha_contem"},
+                        "campanha": {"campanha_contem"}}
 _REASONS = {
     "no-economics": "pack_sem_cadastro",
     "mixed-economics": "packs_com_cadastros_diferentes",
@@ -514,9 +522,41 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> dict:
         payload["periodos"] = results
     if any(f for f in filters.values()):
         payload["filtro_de_nome"] = {k: v for k, v in filters.items() if v}
+    if len(periods) == 1 and group != "pack":
+        payload.update(_link(scope, periods[0], group, inp, situations, filters))
     if notes:
         payload["nota"] = " ".join(notes)
     return payload
+
+
+def _link(scope: ChatScope, period: tuple[date, date], group: str, inp: dict, situations: set[str],
+          filters: dict) -> dict:
+    """`ver_no_manager`: a mesma lista na tela (entradas já validadas por `run`)."""
+    rules: list[dict] = []
+    left_out = False
+    for k, v in filters.items():
+        if not v:
+            continue
+        # Aqui o nome filtra os anúncio-dia ANTES de somar; lá filtra a linha pronta. Só é o
+        # mesmo corte no nível da linha ou acima (o conjunto tem uma campanha só).
+        if k in _LINK_NAMES_BY_GROUP[group]:
+            rules.append({"field": _LINK_NAME[k], "operator": "contains", "value": v})
+        else:
+            left_out = True
+    for c in inp.get("condicoes") or []:
+        if c["metrica"] in _LINK_FIELD:
+            # Margem em %, como o campo da tela recebe (ele divide por 100).
+            rules.append({"field": _LINK_FIELD[c["metrica"]], "operator": c["op"], "value": str(c["valor"])})
+        else:
+            left_out = True
+    if situations:
+        back = {v: k for k, v in _STATUS.items()}
+        rules.append({"field": "lead_margin_status", "operator": "has_any", "value": sorted(back[s] for s in situations)})
+    out = {"ver_no_manager": manager_link(scope, *period, tab=_LINK_TAB[group], rules=rules)}
+    if left_out:
+        out["ver_no_manager_aviso"] = ("O link abre sem parte dos filtros (meta, ou nome de outro nivel), "
+                                       "entao la aparecem mais linhas que aqui.")
+    return out
 
 
 async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any:

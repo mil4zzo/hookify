@@ -24,8 +24,9 @@ function SafeLink({ href, children }: { href?: string; children?: ReactNode }) {
   if (!isAllowedHref(href)) {
     return <span className="text-muted-foreground">{children}</span>;
   }
+  // Outra aba: a conversa fica onde está, e o Manager abre com os filtros do link.
   return (
-    <Link href={href as Route} className="font-medium text-primary underline underline-offset-2 hover:opacity-80">
+    <Link href={href as Route} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2 hover:opacity-80">
       {children}
     </Link>
   );

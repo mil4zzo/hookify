@@ -141,7 +141,7 @@ interface ManagerTableProps {
   /** Refaz a requisição que falhou — botão "Tentar de novo" do estado de erro. */
   onRetry?: () => void;
   /** Filtros iniciais a serem aplicados (ex: vindos de query params da URL) */
-  initialFilters?: Array<{ id: string; value: any }>;
+  initialFilters?: Array<{ id: string; value: any; operator?: string }>;
   /**
    * `pagination.total` da RPC: quantos grupos existem de fato no período. Quando
    * maior que o que chegou, a FilterBar avisa que a tabela está truncada — filtro
@@ -652,7 +652,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         id: `url_${index}_${filter.id}`,
         type: "condition",
         field: filter.id,
-        operator: "contains",
+        operator: filter.operator ?? "contains",
         value: filter.value,
       }));
 
