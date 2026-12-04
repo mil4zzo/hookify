@@ -106,6 +106,9 @@ NOT_IN_CHAT_METRICS: dict[str, str] = {
     "cpl_ceiling": "CPL Max",
     "cpl_actual": "CPL Real",
     "lead_margin": "margem do lead",
+    # Não é métrica: é o campo "Margem vs meta" (fields.ts, LEAD_MARGIN_STATUS_FIELD_ID).
+    # Sem esta linha caía em "fora do registro" e era IGNORADO calado.
+    "lead_margin_status": "margem vs meta",
 }
 
 _SECTION = re.compile(r"^### ([a-z0-9_]+)\s*$", re.M)

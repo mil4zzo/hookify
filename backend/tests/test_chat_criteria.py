@@ -113,6 +113,8 @@ class TestCompile(unittest.TestCase):
         c = compile_criteria(tree(cond("impressions", ">", 3000), cond("lead_margin", ">", 0.2)), has_event=True)
         self.assertEqual((c.status, c.sql), ("unsupported", None))
         self.assertEqual(c.unsupported_fields, ["margem do lead"])
+        c = compile_criteria(tree(cond("impressions", ">", 3000), cond("lead_margin_status", "has_any", ["loss"])), has_event=True)
+        self.assertEqual((c.status, c.unsupported_fields), ("unsupported", ["margem vs meta"]))
 
     def test_text_is_escaped_and_bad_regex_is_ignored_not_an_sql_error(self):
         c = compile_criteria(tree(cond("campaign_name", "contains", "BF's")), has_event=True)
