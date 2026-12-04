@@ -698,3 +698,23 @@ independente. 34 achados confirmados e corrigidos; verificação final por achad
   depois. Confirmado por teste contra o código antigo (falhava) — não visto na tela. Agora
   `isManagerRuleFieldVisible` só poda condição sobre métrica-coluna e coluna vinculada
   (`custom:`); o resto fica, e o "Margem vs meta" vale enquanto Margem ou Teto está na tela.
+
+## A conta no servidor e no chat (2026-12-03)
+
+- **Espelho Python da conta** (`backend/app/services/lead_economics.py`, segunda metade):
+  leitura tolerante, conta por linha (D27), vigências (D33) e linha de média, bit a bit
+  com a tela. A fixture `lead_economics_compute_cases.json` é gerada pelo TS
+  (`frontend/scripts/generate-lead-economics-compute-fixture.ts`) e o Python precisa
+  bater em igualdade exata de float (`test_lead_economics_compute.py`). Mudar a conta na
+  tela = regenerar a fixture e acompanhar no Python. Decisão do idealizador: a conta fica
+  nos dois lugares por enquanto; depois a tela passa a ler do servidor e a cópia TS sai.
+- **Chat** — ferramenta `get_lead_economics` (`backend/app/services/chat/lead_economics_tool.py`):
+  por anúncio, conjunto, campanha ou pack; condições (`margem > 10`), situação
+  (na meta / abaixo / prejuízo), ordem, detalhe por faixa sob pedido, tendência (até 8
+  períodos) e a linha de média da tela (de todas e das que passaram no filtro).
+  As linhas saem da MESMA função do Manager pela **migration 196**
+  (`chat_manager_rankings`: token do escopo da mensagem → chama a função do Manager como o
+  ator; só service_role). Quando o Manager trocar de versão, a 196 troca junto
+  (`test_chat_lead_economics.py` cobra). Diferencial em produção: `backend/scripts/diff_v196.sql`.
+- **Pendente:** critério de validação com métricas da economia (hoje o chat avisa que não
+  aplica — o critério é um `having` em SQL e a conta só existe em Python).

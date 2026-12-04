@@ -785,7 +785,7 @@ def resolve_row_lead_economics(pack_ids: Any, by_pack: Dict[str, Any]) -> Tuple[
     return _resolve_from_pack_ids(pack_ids, by_pack)
 
 
-def _row_spend(spend: Any) -> Optional[float]:
+def row_spend(spend: Any) -> Optional[float]:
     if isinstance(spend, bool):
         return None
     if isinstance(spend, (int, float)):
@@ -827,7 +827,7 @@ def get_row_lead_economics(row: Dict[str, Any], by_pack: Dict[str, Any]) -> Dict
     split = _split_status(row, config)  # type: ignore[arg-type]
     if split != "ok":
         return {"unavailable": "no-period-split" if split == "missing" else "period-split-stale"}
-    result = _compute_row(row, _row_spend(row.get("spend")), config)  # type: ignore[arg-type]
+    result = _compute_row(row, row_spend(row.get("spend")), config)  # type: ignore[arg-type]
     if result is None:
         return {"unavailable": "no-scored-leads"}
     return {"result": result, "config": config}
@@ -864,7 +864,7 @@ def aggregate_rows_lead_economics(rows: List[Dict[str, Any]], by_pack: Dict[str,
 
     for row in rows:
         config, unavailable = resolve_row_lead_economics(row.get("pack_ids"), by_pack)
-        spend = _row_spend(row.get("spend"))
+        spend = row_spend(row.get("spend"))
         raw = _row_leadscore_raw(row)
 
         no_split = not unavailable and _split_status(row, config) != "ok"  # type: ignore[arg-type]

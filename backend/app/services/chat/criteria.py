@@ -96,9 +96,10 @@ DIMENSION_FIELD_LABELS: dict[str, str] = {
 # (getResultsForActionType devolve null sem actionType) e a view le 0.
 _EVENT_METRICS = frozenset({"results", "cpr", "page_conv"})
 
-# Metricas da tela que o chat AINDA nao calcula: a economia do lead (179/184) roda no
-# navegador sobre o cadastro de cada pack, sem view no schema chat. Condicao sobre elas
-# deixa o criterio inteiro "nao aplicavel" (dito ao usuario), nunca ignorada calada.
+# Metricas que o CRITERIO nao consegue aplicar: a economia do lead (179/184) so existe na
+# ferramenta get_lead_economics (conta em Python sobre o cadastro de cada pack), e o
+# criterio e um `having` em SQL sobre ad_daily. Condicao sobre elas deixa o criterio
+# inteiro "nao aplicavel" (dito ao usuario), nunca ignorada calada.
 # Metrica nova na tela entra aqui ou no dicionario — test_chat_criteria cobra.
 NOT_IN_CHAT_METRICS: dict[str, str] = {
     "leads_scored": "leads com nota",

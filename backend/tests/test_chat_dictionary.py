@@ -17,7 +17,7 @@ TS = ROOT / "frontend" / "lib" / "metrics" / "definitions.ts"
 MD = ROOT / "backend" / "app" / "services" / "chat" / "metrics_dictionary.md"
 from app.services.chat.criteria import NOT_IN_CHAT_METRICS
 
-# score: nota do Explorer; NOT_IN_CHAT_METRICS: economia do lead, dita "fora do alcance" no .md
+# score: nota do Explorer; NOT_IN_CHAT_METRICS: economia do lead, so pela ferramenta get_lead_economics (sem secao de formula no .md)
 EXCLUDED = {"score", *NOT_IN_CHAT_METRICS}
 
 
