@@ -195,7 +195,8 @@ BEGIN
 END $$;
 
 -- S13: inventario POSITIVO — o que este papel alcanca em public+chat e exatamente
--- 5 views (chat.tags desde a 176) e 2 funcoes. Qualquer sobra (149 nao aplicada, grant esquecido) falha.
+-- 5 views (chat.tags desde a 176) e 3 funcoes (chat.sum, o agregado do MQL, desde a 195).
+-- Qualquer sobra (149 nao aplicada, grant esquecido) falha.
 DO $$
 DECLARE rels text; fns text;
 BEGIN
@@ -209,10 +210,10 @@ BEGIN
   SELECT string_agg(n.nspname || '.' || p.proname, ',' ORDER BY n.nspname || '.' || p.proname) INTO fns
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname IN ('public', 'chat') AND has_function_privilege(current_user, p.oid, 'execute');
-  IF fns IS DISTINCT FROM 'chat.scope,chat.urlencode' THEN
+  IF fns IS DISTINCT FROM 'chat.scope,chat.sum,chat.urlencode' THEN
     RAISE EXCEPTION 'FALHOU S13b: funcoes executaveis = %', fns;
   END IF;
-  RAISE NOTICE 'OK S13 inventario positivo: 5 views, 2 funcoes';
+  RAISE NOTICE 'OK S13 inventario positivo: 5 views, 3 funcoes';
 END $$;
 
 -- S11/S12: sem membership, sem bypass, sem usage em public alem do default

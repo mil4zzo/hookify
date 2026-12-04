@@ -158,13 +158,16 @@ def test_configuracao_volta_para_a_v161(cliente, monkeypatch):
 
 
 @pytest.mark.parametrize("env,aceito,padrao,atributo", [
-    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v158", "fetch_entity_performance_v193",
+    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v158", "fetch_entity_performance_v195",
      "ANALYTICS_ENTITY_RPC"),
     # a volta atrás da 184 no detalhe
-    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v171", "fetch_entity_performance_v193",
+    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v171", "fetch_entity_performance_v195",
      "ANALYTICS_ENTITY_RPC"),
     # a volta atrás da 193 (corte de MQL da seleção, não do grupo)
-    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v184", "fetch_entity_performance_v193",
+    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v184", "fetch_entity_performance_v195",
+     "ANALYTICS_ENTITY_RPC"),
+    # a volta atrás da 195 (a regra do corte numa expressão solta; mesmo resultado)
+    ("ANALYTICS_ENTITY_RPC", "fetch_entity_performance_v193", "fetch_entity_performance_v195",
      "ANALYTICS_ENTITY_RPC"),
     ("ANALYTICS_RETENTION_RPC", "fetch_manager_rankings_retention_v2",
      "fetch_manager_rankings_retention_v172", "ANALYTICS_RETENTION_RPC"),

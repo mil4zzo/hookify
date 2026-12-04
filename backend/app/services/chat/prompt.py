@@ -137,8 +137,10 @@ def setup_block(
         lines.append("Sem evento de conversão selecionado: `resultados` é 0 para todos; CPR e Page Conv não se aplicam.")
     if scope.mql_cut is None:
         lines.append(
-            "MQL e CPMQL estão indisponíveis nesta conversa: os packs selecionados usam cortes de "
-            "leadscore diferentes entre si, ou não têm corte definido (`mql` vem NULL)."
+            "Os packs desta conversa não têm um corte de MQL único (cortes diferentes entre si, "
+            "ou pack sem corte — veja `packs.mql_leadscore_min`): cada pack conta MQL pelo seu "
+            "corte, e `sum(mql)` vem NULL no grupo que junta packs de cortes diferentes ou sem "
+            "corte (regra 6 do dicionário)."
         )
     else:
         cut = f"{scope.mql_cut:g}"

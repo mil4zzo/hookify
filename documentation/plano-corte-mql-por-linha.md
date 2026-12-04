@@ -126,3 +126,25 @@ do seu pack".
   gatilho grava sempre a forma mais curta, e o backfill acertou 30 packs (só as casas mudaram;
   `updated_at` intacto, nenhum cache jogado fora). Testado numa transação desfeita antes.
 - [x] `como-funciona-o-app.md`, `decisoes-tecnicas.md` e a memória da pendência.
+
+## 7. Regra única (migration 195, 2026-12-03)
+
+A regra do corte estava escrita em três lugares no banco, e a série fazia diferente: na linha
+que junta packs de cortes diferentes ela mandava um número (cada pack com o seu corte) que a
+tela escondia ("—"). Um consumidor novo da série — gráfico, export, o chat — mostraria esse
+número. Agora:
+
+- `public.mql_cut_of_packs(uuid[])` é a regra; `resolve_pack_mql_leadscore_min` (seleção),
+  o detalhe (`fetch_entity_performance_v195`) e a série (`fetch_manager_performance_series_v195`)
+  a chamam. A série aplica a regra aos packs do grupo **na janela** (os dias que ela desenha):
+  olhar o período inteiro custou +0,6 s na seleção com cortes diferentes (19 packs, 03/12) por
+  um caso que não existe em produção — e a tela não desenha o sparkline da linha "—".
+- O chat lê o MQL por `sum(mql)`, um agregado (`chat.sum`) que aplica a mesma regra ao conjunto
+  de packs somado: grupo misto → NULL. Não há como o modelo somar cortes diferentes.
+- O navegador segue com `resolveRowMqlCut` (TS, 200 casos) até a tela passar a ler o corte do
+  servidor, junto com a economia do lead.
+
+Prova: `supabase/tests/195_corte_mql_regra_unica.test.sql` (26 checagens; 5 sabotagens, 5
+pegas) e `backend/scripts/diff_v195.sql` em produção (transação desfeita): série e detalhe
+idênticos à v193 em 189 grupos reais; grupo misto forçado → nulo; tempo da série 26 → 26 ms
+(packs que concordam) e 359 → 398 ms (19 packs, cortes 1 e 80).

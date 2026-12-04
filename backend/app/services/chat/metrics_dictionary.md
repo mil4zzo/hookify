@@ -20,7 +20,11 @@ pode ler nesta conversa).
 Chaves: `pack_id`, `pack`, `conta`, `moeda`, `campaign_id`, `adset_id`, `ad_id`,
 `anuncio` (o anúncio — ver "Grão" abaixo), `dia`.
 Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`, `lpv`,
-`plays`, `thruplays`, `reach`, `resultados` (do evento desta conversa), `leads`, `mql`.
+`plays`, `thruplays`, `reach`, `resultados` (do evento desta conversa), `leads`.
+`mql`: os MQLs da linha, pelo corte do pack DELA. Só se lê somado — `sum(mql)` —, e a
+soma já aplica a regra do corte: vem NULL quando o grupo junta packs de cortes diferentes
+(ou um pack sem corte). É um tipo próprio: na linha aparece como `(pack_id,qtd)`, e
+`max`, `avg` ou comparar linha a linha dão erro — use sempre `sum(mql)`.
 Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
 `leadscore_soma` (÷ `leads`).
@@ -129,10 +133,14 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
    scroll stop, 50%/75% view, plays, thruplays. Não é zero — não se aplica. A view já
    entrega essas colunas NULL para imagem, então imagem nunca entra em ranking de métrica de
    vídeo; diga "não se aplica", nunca 0.
-6. **MQL pode ser indisponível.** Se `mql` vier NULL, o corte de leadscore está
-   indefinido para esta seleção (packs com cortes diferentes entre si, ou pack sem
-   corte). Diga "MQL e CPMQL indisponíveis: os packs selecionados usam cortes
-   diferentes entre si" e siga com as outras métricas. Nunca trate NULL como 0.
+6. **MQL pode ser indisponível num grupo.** Cada pack conta MQL pelo seu corte
+   (`packs.mql_leadscore_min`). Se `sum(mql)` vier NULL, o grupo junta packs de cortes
+   diferentes entre si, ou um pack sem corte: diga "MQL e CPMQL indisponíveis aqui: este
+   grupo junta packs com cortes diferentes (ou sem corte)" e siga com as outras métricas
+   — é o "—" da tela. Nunca trate NULL como 0. **Total da conversa** com packs de cortes
+   diferentes: some pack a pack, cada um pelo seu corte (é a conta do cabeçalho do
+   Manager): `select sum(m) from (select pack_id, sum(mql) as m from ad_daily group by
+   pack_id) t`; se algum pack vier NULL (sem corte), diga que o total não inclui esse pack.
 7. **`reach` é aproximado**: somar dias conta a mesma pessoa mais de uma vez. A tela
    faz a mesma soma; ao citar, diga "aproximado".
 8. **`resultados` é o evento da conversa.** Sem evento selecionado, `resultados` é 0
