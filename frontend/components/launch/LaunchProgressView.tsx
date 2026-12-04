@@ -9,7 +9,7 @@ import {
   IconLoader2,
   IconRefresh,
 } from "@tabler/icons-react"
-import { toast } from "sonner"
+import { showError } from "@/lib/utils/toast"
 import { api } from "@/lib/api/endpoints"
 import type { LaunchItemProgress, LaunchProgress } from "@/lib/campaignLaunch/types"
 import { Button } from "@/components/ui/button"
@@ -79,7 +79,7 @@ export function LaunchProgressView({
       await api.campaignLaunch.retry(jobId, retryIds)
       await queryClient.invalidateQueries({ queryKey: ["campaign-launch", "progress", jobId] })
     } catch {
-      toast.error("Não foi possível tentar de novo.")
+      showError("Não foi possível tentar de novo.")
     } finally {
       setRetrying(false)
     }

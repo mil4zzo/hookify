@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { IconCheck, IconChevronLeft, IconChevronRight, IconLoader2, IconRocket } from "@tabler/icons-react"
-import { toast } from "sonner"
+import { showError } from "@/lib/utils/toast"
 import { api } from "@/lib/api/endpoints"
 import { useLaunchWizard, type LaunchStep } from "@/lib/campaignLaunch/store"
 import { isCreativeComplete, renderName } from "@/lib/campaignLaunch/grouping"
@@ -115,7 +115,7 @@ export function LaunchWizard({ initialAdId }: { initialAdId: string | null }) {
       state.setActiveJob(job_id)
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail
-      toast.error(detail?.message ?? "Não foi possível iniciar o lançamento.")
+      showError(detail?.message ?? "Não foi possível iniciar o lançamento.")
     } finally {
       setLaunching(false)
     }

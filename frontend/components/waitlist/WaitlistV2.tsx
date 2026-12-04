@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import { toast } from "sonner";
+import { showError, showSuccess } from "@/lib/utils/toast";
 import { IconArrowRight, IconLoader2 } from "@tabler/icons-react";
 import { getSupabaseClient } from "@/lib/supabase/client";
 
@@ -32,7 +32,7 @@ export function WaitlistV2({ source = "waitlist-v2" }: { source?: string }) {
 
     const value = email.trim().toLowerCase();
     if (!EMAIL_RE.test(value)) {
-      toast.error("Digite um e-mail válido para entrar na lista.");
+      showError("Digite um e-mail válido para entrar na lista.");
       return;
     }
 
@@ -51,9 +51,9 @@ export function WaitlistV2({ source = "waitlist-v2" }: { source?: string }) {
       if (error && error.code !== "23505") throw error;
 
       if (error?.code === "23505") {
-        toast.success("Você já está na lista. Avisaremos quando for sua vez.");
+        showSuccess("Você já está na lista. Avisaremos quando for sua vez.");
       } else {
-        toast.success("Pronto! Você garantiu seu lugar na fila do early access.");
+        showSuccess("Pronto! Você garantiu seu lugar na fila do early access.");
       }
 
       // Dispara a animação reversa do canvas e transiciona para o sucesso.
@@ -62,7 +62,7 @@ export function WaitlistV2({ source = "waitlist-v2" }: { source?: string }) {
       setTimeout(() => setStep("success"), 1500);
     } catch (err) {
       console.error("Erro ao entrar na waitlist:", err);
-      toast.error("Não foi possível registrar agora. Tente novamente em instantes.");
+      showError("Não foi possível registrar agora. Tente novamente em instantes.");
       setSubmitting(false);
     }
   }

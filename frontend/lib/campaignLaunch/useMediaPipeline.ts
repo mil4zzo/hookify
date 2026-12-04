@@ -7,7 +7,7 @@
 // - vídeo "processing" é finalizado pelo backend a cada consulta (status + capa).
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { toast } from "sonner"
+import { showError, showWarning } from "@/lib/utils/toast"
 import { api } from "@/lib/api/endpoints"
 import { useLaunchWizard, type PoolEntry } from "./store"
 import { ACCEPTED_TYPES, readDimensions, uploadLocalFile } from "./uploader"
@@ -96,7 +96,7 @@ export function useMediaPipeline() {
       if (!accountId) return
       const accepted = files.filter((f) => ACCEPTED_TYPES[f.type])
       const rejected = files.length - accepted.length
-      if (rejected) toast.warning(`${rejected} arquivo(s) ignorado(s): use JPG, PNG, MP4 ou MOV.`)
+      if (rejected) showWarning(`${rejected} arquivo(s) ignorado(s): use JPG, PNG, MP4 ou MOV.`)
       const entries = await Promise.all(
         accepted.map(async (file): Promise<PoolEntry> => {
           const previewUrl = URL.createObjectURL(file)
@@ -153,7 +153,7 @@ export function useMediaPipeline() {
           })),
         )
       } catch (err) {
-        toast.error(errorMessage(err))
+        showError(errorMessage(err))
       }
     },
     [accountId, addToPool],
@@ -174,7 +174,7 @@ export function useMediaPipeline() {
         const m = media[0]
         if (m) updatePoolEntry(key, { mediaId: m.id, status: m.status, bytesSent: m.bytes_sent, error: m.error_message })
       } catch (err) {
-        toast.error(errorMessage(err))
+        showError(errorMessage(err))
       }
     },
     [updatePoolEntry],

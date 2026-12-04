@@ -80,7 +80,9 @@
   "manager": {
     "title": "Otimize",
     "subtitle": "Dados de performance dos seus anúncios",
-    "loadError": "Erro ao carregar dados. Tente reduzir o período ou selecionar menos packs.",
+    "loadErrorTitle": "Não deu para carregar os anúncios",
+    "loadErrorHint": "O período ou a quantidade de packs pesou demais para o banco. Tente de novo ou reduza o período.",
+    "retry": "Tentar de novo",
     "tabs": {
       "creatives": "Criativos",
       "byCampaign": "Por campanha",

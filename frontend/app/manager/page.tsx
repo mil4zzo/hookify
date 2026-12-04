@@ -13,7 +13,6 @@ import { useAppAuthReady } from "@/lib/hooks/useAppAuthReady";
 import { PageContainer } from "@/components/common/PageContainer";
 import { AnalyticsWorkspace } from "@/components/common/layout";
 import { logger } from "@/lib/utils/logger";
-import { toast } from "sonner";
 import { useFilters } from "@/lib/hooks/useFilters";
 import { useMqlCutByPack } from "@/lib/hooks/useMqlLeadscore";
 import { resolveRowMqlCut } from "@/lib/utils/mqlMetrics";
@@ -259,7 +258,7 @@ function ManagerPageContent() {
     [dateRange.start, dateRange.end, activeGroupBy, selectedPackIds, actionType, hasSheetIntegration, hasCustomColumns, leadPeriodCuts],
   );
 
-  const { data: managerData, isLoading: loading, error: managerError } = useAdPerformance(
+  const { data: managerData, isLoading: loading, error: managerError, refetch: refetchManager, isFetching: managerFetching } = useAdPerformance(
     managerRequest,
     isAuthorized && packsReady && !!dateRange.start && !!dateRange.end,
   );
@@ -332,17 +331,9 @@ function ManagerPageContent() {
   // ── Averages ───────────────────────────────────────────────────────────────
   const activeServerAverages = (managerData as any)?.averages ?? null;
 
+  // Sem toast: a própria tabela mostra o erro (com "Tentar de novo") no lugar das linhas.
   useEffect(() => {
-    const TOAST_ID = "manager-data-error";
-    if (managerError) {
-      logger.error("Erro ao buscar manager:", managerError);
-      toast.error(t("loadError"), {
-        id: TOAST_ID,
-        duration: Infinity,
-      });
-    } else {
-      toast.dismiss(TOAST_ID);
-    }
+    if (managerError) logger.error("Erro ao buscar manager:", managerError);
   }, [managerError]);
 
   // Nota (2026-08-26): aqui havia `usePacksAds(selectedPacks)` desde o commit que
@@ -406,8 +397,10 @@ function ManagerPageContent() {
           hasSheetIntegration={hasSheetIntegration}
           customColumns={customColumns}
           names={(managerData as any)?.names}
-          isLoading={loading || packsLoading}
+          // Após um erro, isLoading fica false no refetch: sem o 3º termo o "Tentar de novo" não dava sinal de vida.
+          isLoading={loading || packsLoading || (!!managerError && managerFetching)}
           isError={!!managerError && !loading && packsReady}
+          onRetry={refetchManager}
           serverTotal={(managerData as any)?.pagination?.total ?? null}
           initialFilters={initialFilters}
           averagesOverride={(() => {

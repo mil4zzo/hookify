@@ -11,14 +11,13 @@ import dynamic from "next/dynamic";
 const AdDetailsDialog = dynamic(() => import("@/components/ads/AdDetailsDialog").then((m) => m.AdDetailsDialog), { ssr: false });
 import { createColumnHelper, getCoreRowModel, getSortedRowModel, getFilteredRowModel, useReactTable, ColumnFiltersState, SortingState, ColumnSizingState, RowSelectionState } from "@tanstack/react-table";
 import type { ColumnDef } from "@tanstack/react-table";
-import { IconDeviceTablet, IconBorderAll, IconFolder, IconPlayCardA, IconLoader2, IconDownload, IconMaximize, IconMinimize, IconAdjustmentsHorizontal, IconChevronDown, IconShare2 } from "@tabler/icons-react";
+import { IconDeviceTablet, IconBorderAll, IconFolder, IconPlayCardA, IconDownload, IconMaximize, IconMinimize, IconAdjustmentsHorizontal, IconChevronDown, IconShare2 } from "@tabler/icons-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 import { TriStateToggle, type TriStateToggleOption } from "@/components/common/TriStateToggle";
 import { MANAGER_CELL_MODES, type ManagerCellMode } from "@/components/manager/managerCellMode";
 import { ManagerExportDialog } from "@/components/manager/ManagerExportDialog";
 import { ShareCreateDialog } from "@/components/manager/ShareCreateDialog";
-import { toast } from "sonner";
 import { RankingsItem, type RankingsRowTag } from "@/lib/api/schemas";
 import { useMqlLeadscore } from "@/lib/hooks/useMqlLeadscore";
 import { useLeadEconomicsByPack } from "@/lib/hooks/useLeadEconomics";
@@ -70,6 +69,7 @@ import { computeBudgetTotals, EMPTY_MANAGER_BUDGET_TOTALS, type BudgetSubsetTota
 import { buildRuleDimensionOptions } from "@/lib/rules/dimensionOptions";
 import { useAdAccountsDb } from "@/lib/api/hooks";
 import { isTerminalEntityStatus, useBulkEntityStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
+import { showLoading, dismissToast, showInfo } from "@/lib/utils/toast";
 import { cn } from "@/lib/utils/cn";
 
 type Ad = RankingsItem;
@@ -136,8 +136,10 @@ interface ManagerTableProps {
   names?: RuleNameDictionary;
   /** Indica se os dados estão sendo carregados */
   isLoading?: boolean;
-  /** Indica que a requisição da aba por-anuncio falhou (ex: timeout do RPC) */
+  /** Indica que a requisição de `ads` falhou (ex: timeout do RPC) */
   isError?: boolean;
+  /** Refaz a requisição que falhou — botão "Tentar de novo" do estado de erro. */
+  onRetry?: () => void;
   /** Filtros iniciais a serem aplicados (ex: vindos de query params da URL) */
   initialFilters?: Array<{ id: string; value: any }>;
   /**
@@ -172,7 +174,7 @@ const MANAGER_TABS = [
 
 // ExpandedChildrenRow / CampaignChildrenRow são reusados como conteúdo do ManagerDrillModal.
 
-export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange, adsIndividual, isLoadingIndividual, adsAdset, isLoadingAdset, adsCampaign, isLoadingCampaign, actionType = "", selectedPackIds = [], endDate, dateStart, dateStop, availableConversionTypes = [], cellMode = "trend", onCellModeChange, averagesOverride, hasSheetIntegration = false, customColumns = EMPTY_CUSTOM_COLUMNS, names, isLoading = false, isError = false, initialFilters, onVisibleGroupKeysChange, serverTotal }: ManagerTableProps) {
+export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange, adsIndividual, isLoadingIndividual, adsAdset, isLoadingAdset, adsCampaign, isLoadingCampaign, actionType = "", selectedPackIds = [], endDate, dateStart, dateStop, availableConversionTypes = [], cellMode = "trend", onCellModeChange, averagesOverride, hasSheetIntegration = false, customColumns = EMPTY_CUSTOM_COLUMNS, names, isLoading = false, isError = false, onRetry, initialFilters, onVisibleGroupKeysChange, serverTotal }: ManagerTableProps) {
   const t = useTranslations("manager");
   const tBulk = useTranslations("manager.bulk");
   const tTabs = useTranslations("manager.tabs");
@@ -421,20 +423,11 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
   const SLOW_LOADING_TOAST_ID = "manager-slow-loading";
   useEffect(() => {
     if (showSlowLoadingHint) {
-      toast.loading(
-        <div className="flex items-center gap-3">
-          <IconLoader2 className="h-5 w-5 animate-spin flex-shrink-0 text-muted-foreground" />
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <span className="text-xs text-muted-foreground">{t("slowLoading.title")}</span>
-            <span className="text-sm text-foreground">{t("slowLoading.body")}</span>
-          </div>
-        </div>,
-        { id: SLOW_LOADING_TOAST_ID, duration: Infinity },
-      );
+      showLoading(t("slowLoading.body"), { id: SLOW_LOADING_TOAST_ID, eyebrow: t("slowLoading.title") });
     } else {
-      toast.dismiss(SLOW_LOADING_TOAST_ID);
+      dismissToast(SLOW_LOADING_TOAST_ID);
     }
-    return () => { toast.dismiss(SLOW_LOADING_TOAST_ID); };
+    return () => { dismissToast(SLOW_LOADING_TOAST_ID); };
   }, [showSlowLoadingHint, t]);
 
   const [selectedAd, setSelectedAd] = useState<Ad | null>(null);
@@ -1289,7 +1282,7 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
         .sort((a, b) => Number((b as any)[metric] ?? 0) - Number((a as any)[metric] ?? 0))
         .slice(0, 5);
       if (top.length === 0) {
-        toast.info(t("share.none"));
+        showInfo(t("share.none"));
         return;
       }
       setShareRows(top);
@@ -1351,10 +1344,12 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
       cellMode,
       colorMetricValue,
       onVisibleRowKeysChange: handleVisibleRowKeysChange,
-      isError: isError && currentTab === "por-anuncio",
+      // O erro é de `ads`: vale em toda aba que caiu nele (sem lista própria), não só em Criativos.
+      isError: isError && adsEffectiveRaw === ads,
+      onRetry,
       onOpenDrill: handleOpenDrill,
     }),
-    [table, isLoadingEffective, isError, getRowKey, groupByAdNameEffective, currentTab, handleSelectAd, handleSelectAdset, dateStart, dateStop, selectedPackIds, actionType, formatCurrency, formatPct, rules, setRules, deferredGlobalFilter, activeColumns, columnOrder, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, sorting, rowSelection, pinSelectionToTop, data, adsEffectiveRaw, cellMode, colorMetricValue, handleVisibleRowKeysChange, handleOpenDrill],
+    [table, isLoadingEffective, isError, onRetry, ads, getRowKey, groupByAdNameEffective, currentTab, handleSelectAd, handleSelectAdset, dateStart, dateStop, selectedPackIds, actionType, formatCurrency, formatPct, rules, setRules, deferredGlobalFilter, activeColumns, columnOrder, hasSheetIntegration, mqlLeadscoreMin, leadEconomicsByPack, sorting, rowSelection, pinSelectionToTop, data, adsEffectiveRaw, cellMode, colorMetricValue, handleVisibleRowKeysChange, handleOpenDrill],
   );
 
   // Na aba Criativos a seleção existe para compartilhar, não para mexer em status — daí o

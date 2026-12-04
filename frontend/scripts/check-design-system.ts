@@ -143,6 +143,12 @@ const REGEX_RULES: RegexRule[] = [
       "`.frame-placeholder` (tracejado apagado) e exclusivo do estado vazio e so o StatePanel aplica. Fora dele vira um segundo tom de borda sem papel. Use <StatePanel frame=\"dashed\" />.",
     pattern: /(?<![\w-])frame-placeholder(?![\w-])/,
   },
+  {
+    id: "raw-sonner-toast",
+    description:
+      "`toast` cru do sonner sai cinza (globals.css forca o fundo) e sem X de fechar. Use showSuccess/showError/showWarning/showInfo/showLoading de @/lib/utils/toast (aceitam id, description e durationMs).",
+    pattern: /import\s*\{[^}]*\btoast\b[^}]*\}\s*from\s*["']sonner["']/,
+  },
 ];
 
 const COLOR_RULES = ["hardcoded-tailwind-color", "large-radius", "raw-color", "emoji-icon"];
@@ -176,6 +182,7 @@ const RULE_ALLOWLIST: RuleAllowlistEntry[] = [
   { pattern: /^components\/share\//, rules: ["emoji-icon"], reason: "public share viewer (/s) uses deliberate playful emoji in expiry states" },
   { pattern: /^components\/upload\/(?:SlotUploadZone|FileUploadZone|BundleUploadZone)\.tsx$/, rules: ["ad-hoc-dashed-border"], reason: "drop zones: o outro dono do tracejado (borda padrao, primary no arrasto)" },
   { pattern: /^app\/design-system\//, rules: ["ad-hoc-dashed-border"], reason: "vitrine do design system desenha amostras de densidade" },
+  { pattern: /^lib\/utils\/toast\.tsx$/, rules: ["raw-sonner-toast"], reason: "os helpers de toast SAO o unico consumidor do sonner" },
   { pattern: /^(?:components\/common\/States\.tsx|app\/globals\.css)$/, rules: ["placeholder-frame-outside-state"], reason: "definicao e unico consumidor do tracejado apagado" },
   { pattern: /^components\/waitlist\/(?:WaitlistV2|CanvasRevealEffect)\.tsx$/, rules: [...COLOR_RULES, DIRECT_PRIMITIVE_RULE], reason: "cinematic public waitlist v2 keeps a raw black/white/accent palette" },
 

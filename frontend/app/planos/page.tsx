@@ -6,7 +6,7 @@ import { getAppLocale } from "@/lib/i18n/locale";
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { showError, showInfo, showSuccess } from "@/lib/utils/toast";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageIcon } from "@/lib/utils/pageIcon";
 import { StandardCard } from "@/components/common/StandardCard";
@@ -69,12 +69,12 @@ function PlanosContent() {
   // Handle return from Stripe Checkout (URL param → toast + kick off activation)
   useEffect(() => {
     if (checkout === "success") {
-      toast.success(translate("plans.paymentConfirmed"));
+      showSuccess(translate("plans.paymentConfirmed"));
       setActivating(true);
       // Clean query param from URL without full reload
       router.replace("/planos", { scroll: false });
     } else if (checkout === "cancel") {
-      toast.info(translate("plans.checkoutCanceled"));
+      showInfo(translate("plans.checkoutCanceled"));
       router.replace("/planos", { scroll: false });
     }
   }, [checkout, router]);
@@ -104,7 +104,7 @@ function PlanosContent() {
       await queryClient.invalidateQueries({ queryKey: ["user-tier"] });
       if (cancelled) return;
       if (confirmed || isActivated()) {
-        toast.success(translate("plans.activated"));
+        showSuccess(translate("plans.activated"));
         setActivating(false);
         return;
       }
@@ -116,12 +116,12 @@ function PlanosContent() {
         if (cancelled) return;
         if (isActivated()) {
           clearInterval(interval);
-          toast.success(translate("plans.activated"));
+          showSuccess(translate("plans.activated"));
           setActivating(false);
         } else if (attempts >= 6) {
           clearInterval(interval);
           setActivating(false);
-          toast.info(translate("plans.activationSlow"));
+          showInfo(translate("plans.activationSlow"));
         }
       }, 2500);
     })();
@@ -141,12 +141,12 @@ function PlanosContent() {
       // 409 = já existe assinatura ativa (aba antiga/estado desatualizado) —
       // duplicar cobraria duas vezes; o portal é o lugar certo para gerenciar
       if ((err as { status?: number })?.status === 409) {
-        toast.info(translate("plans.alreadySubscribed"));
+        showInfo(translate("plans.alreadySubscribed"));
         queryClient.invalidateQueries({ queryKey: ["user-tier"] });
         await handlePortal();
         return;
       }
-      toast.error(translate("plans.checkoutError"));
+      showError(translate("plans.checkoutError"));
       setLoading(null);
     }
   }
@@ -157,7 +157,7 @@ function PlanosContent() {
       const { url } = await api.billing.createPortalSession();
       window.location.href = url;
     } catch {
-      toast.error(translate("plans.portalError"));
+      showError(translate("plans.portalError"));
       setLoading(null);
     }
   }

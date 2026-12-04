@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/endpoints";
 import { markAnalyticsChanged } from "@/lib/api/analyticsPersister";
-import { showError } from "@/lib/utils/toast";
-import { toast } from "sonner";
+import { showError, showLoading, showSuccess, showWarning, showInfo } from "@/lib/utils/toast";
 import { translate } from "@/lib/i18n/translate";
 
 export type AdEntityType = "ad" | "adset" | "campaign";
@@ -198,13 +197,12 @@ function bulkNoun(entityType: AdEntityType, count: number): string {
  * resposta voltar ("nem vi toast"). O toast terminal atualiza o MESMO id in-place.
  */
 function showStatusLoadingToast(toastId: string, status: AdEntityStatus, subject: string): void {
-  toast.loading(translate("bulk.loading", { action: status === "PAUSED" ? "pause" : "activate", subject }), { id: toastId });
+  showLoading(translate("bulk.loading", { action: status === "PAUSED" ? "pause" : "activate", subject }), { id: toastId });
 }
 
-/** Fecha o loading e delega ao showError (card persistente com botão de fechar). */
+/** Troca o loading pelo erro no mesmo lugar (card persistente com botão de fechar). */
 function failStatusToast(toastId: string, message: string): void {
-  toast.dismiss(toastId);
-  showError(message);
+  showError(message, { id: toastId });
 }
 
 /**
@@ -251,7 +249,7 @@ export function useBulkEntityStatusControl(entityType: AdEntityType = "ad", pack
       const action = status === "PAUSED" ? "pause" : "activate";
 
       if (blockedIds.length === 0 && failed_ids.length === 0) {
-        toast.success(translate("bulk.done", { count: updated_ids.length, noun: bulkNoun(entityType, updated_ids.length), action, kind: entityType }), { id: toastId });
+        showSuccess(translate("bulk.done", { count: updated_ids.length, noun: bulkNoun(entityType, updated_ids.length), action, kind: entityType }), { id: toastId });
         return;
       }
 
@@ -260,7 +258,7 @@ export function useBulkEntityStatusControl(entityType: AdEntityType = "ad", pack
         const segments = [translate("bulk.partialDone", { count: updated_ids.length, action, kind: entityType })];
         if (blockedIds.length > 0) segments.push(translate("bulk.partialBlocked", { count: blockedIds.length }));
         if (failed_ids.length > 0) segments.push(translate("bulk.partialFailed", { count: failed_ids.length }));
-        toast.warning(`${segments.join(", ")}.`, { id: toastId, duration: 6000 });
+        showWarning(`${segments.join(", ")}.`, { id: toastId, durationMs: 6000 });
         return;
       }
 
@@ -268,7 +266,7 @@ export function useBulkEntityStatusControl(entityType: AdEntityType = "ad", pack
       if (blockedIds.length > 0 && failed_ids.length === 0) {
         // Todos bloqueados por pausa herdada: é orientação, não falha do Meta.
         const parent = translate("bulk.parentHint", { kind: entityType }) || translate("bulk.parentFallback");
-        toast.warning(translate("bulk.allBlocked", { count: blockedIds.length, parent }), { id: toastId, duration: 7000 });
+        showWarning(translate("bulk.allBlocked", { count: blockedIds.length, parent }), { id: toastId, durationMs: 7000 });
         return;
       }
 
@@ -277,7 +275,7 @@ export function useBulkEntityStatusControl(entityType: AdEntityType = "ad", pack
     onError: (e: any) => {
       const msg = e?.message || translate("bulk.bulkFailed");
       if (isMetaRateLimitMessage(msg)) {
-        toast.warning(translate("bulk.rateLimit"), { id: toastId, duration: 7000 });
+        showWarning(translate("bulk.rateLimit"), { id: toastId, durationMs: 7000 });
         return;
       }
       failStatusToast(toastId, msg);
@@ -342,9 +340,9 @@ export function useAdStatusControl(options: UseAdStatusControlOptions): UseAdSta
         // Ligou, mas não entrega (ex.: erro de veiculação): o toggle segue desligado e o
         // toast explica o porquê, em vez de um "sucesso" que a tela contradiz.
         const { tone, message } = activatedWithoutDeliveryMessage(realStatus, entityType);
-        toast[tone](message, { id: toastId, duration: 7000 });
+        (tone === "info" ? showInfo : showWarning)(message, { id: toastId, durationMs: 7000 });
       } else {
-        toast.success(data.status === "PAUSED" ? translate("bulk.pausedOk") : translate("bulk.activatedOk"), { id: toastId });
+        showSuccess(data.status === "PAUSED" ? translate("bulk.pausedOk") : translate("bulk.activatedOk"), { id: toastId });
       }
 
       if (entityType === "ad") {
@@ -375,7 +373,7 @@ export function useAdStatusControl(options: UseAdStatusControlOptions): UseAdSta
         if (entityType !== "ad") {
           void invalidateRankingsAfterParentStatus(qc);
         }
-        toast.warning(msg, { id: toastId, duration: 6000 });
+        showWarning(msg, { id: toastId, durationMs: 6000 });
         return;
       }
       // Rate limit do Meta: pausar/ativar anúncios um a um em sequência dispara 2 chamadas Meta
@@ -383,10 +381,7 @@ export function useAdStatusControl(options: UseAdStatusControlOptions): UseAdSta
       // vários + pausar em massa" usa a Batch API (1 requisição por 50). Orienta à ação em vez
       // de mostrar o "(#17) User request limit reached" cru.
       if (isMetaRateLimitMessage(msg)) {
-        toast.warning(
-          translate("bulk.tooManyInSequence"),
-          { id: toastId, duration: 7000 },
-        );
+        showWarning(translate("bulk.tooManyInSequence"), { id: toastId, durationMs: 7000 });
         return;
       }
       failStatusToast(toastId, msg);

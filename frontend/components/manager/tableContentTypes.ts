@@ -76,6 +76,8 @@ export interface SharedTableContentProps {
   onVisibleRowKeysChange?: (keys: string[]) => void;
   /** Indica que a requisição falhou (ex: timeout do RPC). Exibe estado de erro no lugar de "Nenhum resultado". */
   isError?: boolean;
+  /** Botão "Tentar de novo" do estado de erro. */
+  onRetry?: () => void;
   /** Acionado ao clicar no chevron / linha de uma row drillable (campanha, conjunto, anúncio agrupado). */
   onOpenDrill?: (original: RankingsItem) => void;
 }

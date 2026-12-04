@@ -3,7 +3,7 @@
 import { getAppLocale } from "@/lib/i18n/locale";
 import { StatePanel } from "@/components/common/States";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
+import { showError, showInfo, showSuccess } from "@/lib/utils/toast";
 import { useTranslations } from "next-intl";
 import { IconCopy, IconLink, IconLoader2, IconShare2, IconX } from "@tabler/icons-react";
 import { AppDialog } from "@/components/common/AppDialog";
@@ -72,7 +72,7 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
   useEffect(() => {
     if (!isOpen) return;
     if (rows.length > MAX_SHARE_ITEMS) {
-      toast.info(t("maxItems", { max: MAX_SHARE_ITEMS }));
+      showInfo(t("maxItems", { max: MAX_SHARE_ITEMS }));
     }
     setItems(rows.filter((r) => !!r.ad_name).slice(0, MAX_SHARE_ITEMS));
     setHighlights(DEFAULT_HIGHLIGHTS);
@@ -108,9 +108,9 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
     if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
-      toast.success(t("copied"), { description: t("copiedHint") });
+      showSuccess(t("copied"), { description: t("copiedHint") });
     } catch {
-      toast.error(t("copyFailed"), { description: t("copyFailedHint") });
+      showError(t("copyFailed"), { description: t("copyFailedHint") });
     }
   }, [shareUrl, t]);
 
@@ -134,7 +134,7 @@ export function ShareCreateDialog({ isOpen, onClose, rows, dateStart, dateStop, 
       const res = await api.shares.create(payload);
       setResult({ token: res.token, expires_at: res.expires_at });
     } catch (error) {
-      toast.error(t("createFailed"), { description: extractErrorDetail(error) });
+      showError(t("createFailed"), { description: extractErrorDetail(error) });
     } finally {
       setIsCreating(false);
     }

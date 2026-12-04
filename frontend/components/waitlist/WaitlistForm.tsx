@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { toast } from "sonner";
+import { showError, showSuccess } from "@/lib/utils/toast";
 import { IconCheck, IconLoader2 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +21,7 @@ export function WaitlistForm({ source = "waitlist" }: { source?: string }) {
 
     const value = email.trim().toLowerCase();
     if (!EMAIL_RE.test(value)) {
-      toast.error("Digite um e-mail válido para entrar na lista.");
+      showError("Digite um e-mail válido para entrar na lista.");
       return;
     }
 
@@ -40,18 +40,18 @@ export function WaitlistForm({ source = "waitlist" }: { source?: string }) {
         // 23505 = unique_violation (e-mail já cadastrado)
         if (error.code === "23505") {
           setStatus("success");
-          toast.success("Você já está na lista. Avisaremos quando sua vez chegar.");
+          showSuccess("Você já está na lista. Avisaremos quando sua vez chegar.");
           return;
         }
         throw error;
       }
 
       setStatus("success");
-      toast.success("Pronto! Sua condição de fundador está garantida.");
+      showSuccess("Pronto! Sua condição de fundador está garantida.");
     } catch (err) {
       console.error("Erro ao entrar na waitlist:", err);
       setStatus("idle");
-      toast.error("Não foi possível registrar agora. Tente novamente em instantes.");
+      showError("Não foi possível registrar agora. Tente novamente em instantes.");
     }
   }
 

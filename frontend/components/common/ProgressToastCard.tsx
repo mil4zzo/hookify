@@ -521,12 +521,14 @@ export function ProgressToastCard({ packName, progress, stagedContent, message, 
   );
 }
 
-export type StatusToastVariant = "success" | "error" | "warning" | "info";
+export type StatusToastVariant = "success" | "error" | "warning" | "info" | "loading";
 
 export type StatusToastCardProps = {
   variant: StatusToastVariant;
   /** Mensagem principal. */
   message: ReactNode;
+  /** Linha secundária abaixo da mensagem (ex.: dica do que fazer). */
+  description?: ReactNode;
   /** Linha fina acima da mensagem (ex.: "Pack X: Meta"). */
   eyebrow?: string;
   /** Ícone de contexto à esquerda (ex.: MetaIcon). Sem ele, usa o ícone padrão da variante. */
@@ -541,6 +543,7 @@ const STATUS_FRAME_VARIANT: Record<StatusToastVariant, ProgressToastVisualVarian
   error: "error",
   warning: "warning",
   info: "initializing",
+  loading: "loading",
 };
 
 const STATUS_ACCENT_CLASS: Record<StatusToastVariant, string> = {
@@ -549,12 +552,14 @@ const STATUS_ACCENT_CLASS: Record<StatusToastVariant, string> = {
   // Amarelo sobre o gradiente âmbar fica apagado — o branco é quem dá contraste aqui.
   warning: "text-primary-foreground",
   info: "text-white/80",
+  loading: "text-primary-foreground",
 };
 
 function getStatusDefaultIcon(variant: StatusToastVariant) {
   if (variant === "success") return <IconCircleCheck />;
   if (variant === "error") return <IconAlertCircle />;
   if (variant === "warning") return <IconAlertTriangle />;
+  if (variant === "loading") return <IconLoader2 className="animate-spin" />;
   return <IconInfoCircle />;
 }
 
@@ -563,12 +568,14 @@ function getStatusDefaultIcon(variant: StatusToastVariant) {
  * frame com gradiente por variante, eyebrow opcional e botão de fechar.
  * Usado por showError/showWarning/showSuccess/showInfo e pelos avisos de processo cancelado.
  */
-export function StatusToastCard({ variant, message, eyebrow, icon, onDismiss, countdownMs }: StatusToastCardProps) {
+export function StatusToastCard({ variant, message, description, eyebrow, icon, onDismiss, countdownMs }: StatusToastCardProps) {
   const accentClass = STATUS_ACCENT_CLASS[variant];
 
   return (
     <ToastCardFrame variant={STATUS_FRAME_VARIANT[variant]} progress={variant === "success" ? 100 : 0} animated={false} countdownMs={countdownMs}>
-      <div className="flex items-start gap-2 px-4 pb-3.5 pt-3 text-primary-foreground" role={variant === "error" ? "alert" : "status"} aria-live={variant === "error" ? "assertive" : "polite"}>
+      {/* Texto selecionável (copiar o erro) e o resto não: arrastar pelo texto seleciona — o sonner
+          aborta o swipe quando há seleção —, arrastar pela borda/ícone dispensa. O X é o caminho principal. */}
+      <div className="flex select-none items-start gap-2 px-4 pb-3.5 pt-3 text-primary-foreground" role={variant === "error" ? "alert" : "status"} aria-live={variant === "error" ? "assertive" : "polite"}>
         <span className={cn("mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center [&_svg]:h-5 [&_svg]:w-5", icon ? undefined : accentClass)}>
           {icon ?? getStatusDefaultIcon(variant)}
         </span>
@@ -577,8 +584,9 @@ export function StatusToastCard({ variant, message, eyebrow, icon, onDismiss, co
           {eyebrow && <p className="text-2xs font-medium leading-tight text-white/80">{eyebrow}</p>}
           <div className={cn("flex min-w-0 items-start gap-2", eyebrow ? "pt-0.5" : undefined)}>
             {icon && <span className={cn("mt-px flex-shrink-0 [&_svg]:h-4 [&_svg]:w-4", accentClass)}>{getStatusDefaultIcon(variant)}</span>}
-            <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug text-primary-foreground">{message}</span>
+            <span className="min-w-0 flex-1 select-text break-words text-sm font-medium leading-snug text-primary-foreground">{message}</span>
           </div>
+          {description && <p className="select-text break-words text-xs leading-snug text-white/80">{description}</p>}
         </div>
 
         {onDismiss && (

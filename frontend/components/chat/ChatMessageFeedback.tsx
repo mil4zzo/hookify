@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { IconThumbDown, IconThumbUp } from "@tabler/icons-react";
-import { toast } from "sonner";
+import { showError } from "@/lib/utils/toast";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -34,7 +34,7 @@ export function ChatMessageFeedback({ message }: { message: ChatMessage }) {
   const salvar = (novaNota: 1 | -1 | null, texto: string | null) =>
     feedback.mutate(
       { conversationId, messageId: message.id, rating: novaNota, text: texto },
-      { onError: () => toast.error("Não consegui salvar sua avaliação. Tente de novo.") }
+      { onError: () => showError("Não consegui salvar sua avaliação. Tente de novo.") }
     );
 
   const clicar = (nota: 1 | -1) => {

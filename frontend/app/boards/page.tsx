@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { IconLayoutBoard } from "@tabler/icons-react";
+import { IconLayoutBoard, IconRefresh } from "@tabler/icons-react";
 
 import { AppDialog } from "@/components/common/AppDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -41,7 +41,6 @@ import { buildCustomColumnDefs, collectPackMappings } from "@/lib/metrics/custom
 import { setActiveCustomColumns } from "@/lib/metrics/customColumnsRegistry";
 import { formatLocaleInteger } from "@/lib/utils/currency";
 import { logger } from "@/lib/utils/logger";
-import { toast } from "sonner";
 import { ANALYTICS_ALL_ROWS_LIMIT } from "@/lib/api/limits";
 
 const ACTIVE_BOARD_STORAGE_KEY = "hookify-boards-active-id";
@@ -183,19 +182,13 @@ export default function BoardsPage() {
     data: rankingsData,
     isLoading: rowsLoading,
     error: rowsError,
+    isFetching: rowsFetching,
+    refetch: refetchRows,
   } = useAdPerformance(rankingsRequest, isAuthorized && packsReady && !!dateRange.start && !!dateRange.end);
 
+  // Sem toast: o erro aparece no lugar dos grupos, com "Tentar de novo".
   useEffect(() => {
-    const TOAST_ID = "boards-data-error";
-    if (rowsError) {
-      logger.error("Erro ao buscar dados dos boards:", rowsError);
-      toast.error("Erro ao carregar dados. Tente reduzir o período ou selecionar menos packs.", {
-        id: TOAST_ID,
-        duration: Infinity,
-      });
-    } else {
-      toast.dismiss(TOAST_ID);
-    }
+    if (rowsError) logger.error("Erro ao buscar dados dos boards:", rowsError);
   }, [rowsError]);
 
   const rows = useMemo<RuleRow[]>(() => {
@@ -387,8 +380,22 @@ export default function BoardsPage() {
               }
               fill
             />
-          ) : rowsLoading ? (
+          ) : rowsLoading || (rowsError && rowsFetching) ? (
             <StatePanel kind="loading" title="Carregando criativos..." fill />
+          ) : rowsError ? (
+            <StatePanel
+              kind="error"
+              title="Não deu para carregar os criativos"
+              message="O período ou a quantidade de packs pesou demais para o banco. Tente de novo ou reduza o período."
+              action={
+                <Button type="button" onClick={() => refetchRows()}>
+                  <IconRefresh className="h-4 w-4" />
+                  Tentar de novo
+                </Button>
+              }
+              frame="tint"
+              className="mx-auto my-6"
+            />
           ) : (
             <div className="space-y-stack pb-4">
               {activeBoard.groups.map((group, index) => (

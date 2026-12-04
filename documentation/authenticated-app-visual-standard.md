@@ -115,6 +115,7 @@ estado vazio só informa. O que muda é a moldura, escolhida pelo lugar:
 | Dentro de card, modal, painel, widget ou gráfico | `frame="none"` (padrão) — o recipiente já é a moldura |
 | Linha de tabela ou lista densa | `layout="inline"` — uma linha, sem título nem ação |
 | Erro, em qualquer lugar | nunca tracejado (o componente ignora `dashed` em erro); se não substitui o conteúdo, `InlineNotice` |
+| Erro no lugar de conteúdo SEM fundo próprio (tabela do Manager, corpo do Boards) | `frame="tint"` — tinta destrutiva com borda, `max-w-lg`; com "Tentar de novo" (`default`). Em tabela larga, centralizar na largura VISÍVEL (`sticky left-0`), não na da tabela. Sem toast junto: o erro já está onde o olho está |
 | Opção vazia em popover, select ou combobox | não usa o componente — "Nenhuma tag disponível" é uma linha da lista |
 
 Botão da ação: `outline` (tonal) por padrão; `default` (principal) só quando a ação é o

@@ -2,8 +2,7 @@ import { useCallback } from "react";
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/endpoints";
 import { markAnalyticsChanged } from "@/lib/api/analyticsPersister";
-import { showError, showSuccess } from "@/lib/utils/toast";
-import { toast } from "sonner";
+import { showError, showSuccess, showInfo, showWarning } from "@/lib/utils/toast";
 import { translate } from "@/lib/i18n/translate";
 
 export type BudgetEntityType = "adset" | "campaign";
@@ -95,7 +94,7 @@ export function useBudgetControl({ entityType, entityId, packIds }: UseBudgetCon
     },
     onSuccess: (data) => {
       if (data.noop) {
-        toast.info(translate("manager.budget.toast.noop"), { duration: 4000 });
+        showInfo(translate("manager.budget.toast.noop"));
         return;
       }
       if (!data.verified) {
@@ -111,7 +110,7 @@ export function useBudgetControl({ entityType, entityId, packIds }: UseBudgetCon
       const msg = e?.message || translate("manager.budget.toast.failed");
       // Modo errado (CBO/ABO) ou tipo errado (daily/lifetime): orientação, não falha.
       if (e?.code === "BUDGET_ON_CAMPAIGN" || e?.code === "BUDGET_ON_ADSETS" || e?.code === "BUDGET_TYPE_MISMATCH") {
-        toast.warning(msg, { duration: 7000 });
+        showWarning(msg, { durationMs: 7000 });
         return;
       }
       showError(msg);

@@ -4,45 +4,67 @@ import { AppError } from "./errors";
 import { parseError } from "./errors";
 import { IconMicrophone } from "@tabler/icons-react";
 import React, { type ReactNode } from "react";
-import { PausedToastCard, ProgressToastCard, StatusToastCard } from "@/components/common/ProgressToastCard";
+import { PausedToastCard, ProgressToastCard, StatusToastCard, type StatusToastVariant } from "@/components/common/ProgressToastCard";
 import { MetaIcon } from "@/components/icons/MetaIcon";
 import { GoogleSheetsIcon } from "@/components/icons/GoogleSheetsIcon";
 import { useErrorCardsStore } from "@/lib/store/errorCards";
 
 /** Duração dos toasts efêmeros. Alimenta o timer do sonner E a barra de contagem — uma fonte só, para não dessincronizar. */
-const STATUS_TOAST_DURATION_MS: Record<"success" | "info" | "warning", number> = {
+const STATUS_TOAST_DURATION_MS: Record<StatusToastVariant, number> = {
   success: 4000,
   info: 4000,
   warning: 5000,
+  // Erro nunca fecha sozinho: o usuário dispensa para garantir que leu. Carregando espera o resultado.
+  error: Infinity,
+  loading: Infinity,
 };
+
+const SONNER_EMIT: Record<StatusToastVariant, typeof toast.success> = {
+  success: toast.success,
+  error: toast.error,
+  warning: toast.warning,
+  info: toast.info,
+  loading: toast.loading,
+};
+
+export interface StatusToastOptions {
+  /** Id fixo: um toast com o mesmo id é SUBSTITUÍDO (carregando → pronto) e pode ser fechado por dismissToast(id). */
+  id?: string;
+  /** Linha secundária abaixo da mensagem. */
+  description?: ReactNode;
+  durationMs?: number;
+  eyebrow?: string;
+  icon?: ReactNode;
+}
 
 function makeToastId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-/** Dispara um toast de status efêmero com barra de contagem regressiva sincronizada. */
-function emitStatusToast(
-  variant: "success" | "info" | "warning",
-  message: ReactNode,
-  options?: { eyebrow?: string; icon?: ReactNode; durationMs?: number },
-) {
-  const toastId = makeToastId(variant);
+/**
+ * Único caminho de toast simples do app: card com o gradiente da variante e X de fechar.
+ * `toast.*` cru do sonner sai cinza (globals.css força o fundo) e sem X — o checker do
+ * design system barra o import fora deste arquivo.
+ */
+function emitStatusToast(variant: StatusToastVariant, message: ReactNode, options?: StatusToastOptions) {
+  const toastId = options?.id ?? makeToastId(variant);
   const duration = options?.durationMs ?? STATUS_TOAST_DURATION_MS[variant];
   const card = (
     <StatusToastCard
       variant={variant}
       message={message}
+      description={options?.description}
       eyebrow={options?.eyebrow}
       icon={options?.icon}
-      countdownMs={duration}
-      onDismiss={() => toast.dismiss(toastId)}
+      countdownMs={Number.isFinite(duration) ? duration : undefined}
+      onDismiss={variant === "loading" ? undefined : () => toast.dismiss(toastId)}
     />
   );
-  const emit = variant === "success" ? toast.success : variant === "warning" ? toast.warning : toast;
-  emit(card, getToastCardOptions(toastId, duration, true));
+  SONNER_EMIT[variant](card, getToastCardOptions(toastId, duration, variant !== "loading"));
+  return toastId;
 }
 
-export function showError(error: AppError | Error | string | unknown) {
+export function showError(error: AppError | Error | string | unknown, options?: StatusToastOptions) {
   // Garantir que sempre temos um AppError com message string
   let appError: AppError;
   if (typeof error === "string") {
@@ -60,30 +82,28 @@ export function showError(error: AppError | Error | string | unknown) {
 
   // Garantir que message seja string (nunca renderizar objeto)
   const message = typeof appError.message === "string" ? appError.message : JSON.stringify(appError.message);
-
-  // Toasts de erro nunca fecham sozinhos: usuário deve dispensar para garantir que leu.
-  const toastId = makeToastId("error");
-  toast.error(
-    <StatusToastCard variant="error" message={message} onDismiss={() => toast.dismiss(toastId)} />,
-    getToastCardOptions(toastId, Infinity, true),
-  );
+  return emitStatusToast("error", message, options);
 }
 
 /**
  * `ReactNode` e nao `string` para caber uma acao inline — o "Desfazer" do arrasto
- * de packs para pasta. `emitStatusToast` ja aceitava; era so a assinatura que
- * estreitava. Toda chamada existente passa string e continua valendo.
+ * de packs para pasta.
  */
-export function showSuccess(message: ReactNode) {
-  emitStatusToast("success", message);
+export function showSuccess(message: ReactNode, options?: StatusToastOptions) {
+  return emitStatusToast("success", message, options);
 }
 
-export function showInfo(message: string) {
-  emitStatusToast("info", message);
+export function showInfo(message: ReactNode, options?: StatusToastOptions) {
+  return emitStatusToast("info", message, options);
 }
 
-export function showWarning(message: string) {
-  emitStatusToast("warning", message);
+export function showWarning(message: ReactNode, options?: StatusToastOptions) {
+  return emitStatusToast("warning", message, options);
+}
+
+/** Carregando (azul, sem X). Passe `id` e chame showSuccess/showError com o mesmo id para trocar pelo resultado. */
+export function showLoading(message: ReactNode, options?: StatusToastOptions) {
+  return emitStatusToast("loading", message, options);
 }
 
 /**

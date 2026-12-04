@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils/cn";
 import { flexRender } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StatePanel } from "@/components/common/States";
+import { Button } from "@/components/ui/button";
+import { IconRefresh } from "@tabler/icons-react";
 // design-system-exception: direct-skeleton-import - dense table rows keep row-shaped skeletons
 import { Skeleton } from "@/components/ui/skeleton";
 import { SparklineSkeleton } from "@/components/common/SparklineSkeleton";
@@ -83,7 +85,7 @@ const VARIANT_STYLES = {
 // Função de comparação customizada otimizada para React.memo
 function areTableContentPropsEqual(prev: TableContentProps, next: TableContentProps): boolean {
   // 1. Comparações primitivas (rápidas)
-  if (prev.variant !== next.variant || prev.isLoadingEffective !== next.isLoadingEffective || prev.isError !== next.isError || prev.groupByAdNameEffective !== next.groupByAdNameEffective || prev.currentTab !== next.currentTab || prev.dateStart !== next.dateStart || prev.dateStop !== next.dateStop || prev.actionType !== next.actionType || prev.cellMode !== next.cellMode || prev.colorMetricValue !== next.colorMetricValue) {
+  if (prev.variant !== next.variant || prev.isLoadingEffective !== next.isLoadingEffective || prev.isError !== next.isError || prev.onRetry !== next.onRetry || prev.groupByAdNameEffective !== next.groupByAdNameEffective || prev.currentTab !== next.currentTab || prev.dateStart !== next.dateStart || prev.dateStop !== next.dateStop || prev.actionType !== next.actionType || prev.cellMode !== next.cellMode || prev.colorMetricValue !== next.colorMetricValue) {
     return false;
   }
 
@@ -178,7 +180,7 @@ const PINNED_COLUMN_IDS = new Set(["select", "status", "ad_name"]);
 /** Colunas de dimensao (uma linha de texto) — o resto com largura e metrica (MetricCell). */
 const SKELETON_TEXT_COLUMN_IDS = new Set(["tags", "pack", "account", "created_date"]);
 
-export const TableContent = React.memo(function TableContent({ table, isLoadingEffective, isError, currentTab, setSelectedAd, sorting, rowSelection, pinSelectionToTop = false, onVisibleRowKeysChange, onOpenDrill, globalFilter, groupByAdNameEffective, cellMode = "trend", variant = "detailed" }: TableContentProps) {
+export const TableContent = React.memo(function TableContent({ table, isLoadingEffective, isError, onRetry, currentTab, setSelectedAd, sorting, rowSelection, pinSelectionToTop = false, onVisibleRowKeysChange, onOpenDrill, globalFilter, groupByAdNameEffective, cellMode = "trend", variant = "detailed" }: TableContentProps) {
   const t = useTranslations("manager");
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
@@ -189,16 +191,22 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
   // com a tabela parada; a sombra so aparece quando ha coluna escondida atras.
   const [isScrolledX, setIsScrolledX] = useState(false);
   const [containerHeight, setContainerHeight] = useState(0);
+  // Largura VISIVEL do container: o estado vazio/erro e centralizado nela, nao na largura
+  // da tabela (19 colunas passam da tela e o aviso ia parar fora de vista, a direita).
+  const [containerWidth, setContainerWidth] = useState(0);
   // Ref de callback (e nao efeito com deps): o container so existe depois do primeiro
   // render util, e assim a medicao comeca no instante em que ele entra no DOM.
   const setTableContainer = useCallback((element: HTMLDivElement | null) => {
     tableContainerRef.current = element;
     setContainerHeight(element?.clientHeight ?? 0);
+    setContainerWidth(element?.clientWidth ?? 0);
     resizeObserverRef.current?.disconnect();
     if (!element || typeof ResizeObserver === "undefined") return;
     resizeObserverRef.current = new ResizeObserver((entries) => {
       const height = entries[0]?.contentRect.height ?? 0;
+      const width = entries[0]?.contentRect.width ?? 0;
       setContainerHeight((previous) => (Math.abs(previous - height) < 1 ? previous : height));
+      setContainerWidth((previous) => (Math.abs(previous - width) < 1 ? previous : width));
     });
     resizeObserverRef.current.observe(element);
   }, []);
@@ -560,12 +568,32 @@ export const TableContent = React.memo(function TableContent({ table, isLoadingE
               ))
             ) : rows.length === 0 ? (
               <tr>
-                <td colSpan={table.getVisibleLeafColumns().length} className={styles.emptyTd}>
-                  <StatePanel
-                    kind={isError ? "error" : "empty"}
-                    message={isError ? t("loadError") : t("table.noResults")}
-                    density="compact"
-                  />
+                <td colSpan={table.getVisibleLeafColumns().length} className="p-0">
+                  {/* sticky left-0 + largura visivel: o bloco fica parado na area que se ve
+                      enquanto a tabela rola na horizontal por baixo dele. */}
+                  <div className={cn("sticky left-0 flex justify-center", styles.emptyTd)} style={containerWidth > 0 ? { width: containerWidth } : undefined}>
+                    {isError ? (
+                      // Erro tem corpo proprio (tinta destrutiva): a tabela nao tem fundo e uma
+                      // frase solta lia como algo abaixo dela, nao no lugar das linhas.
+                      <StatePanel
+                        kind="error"
+                        title={t("loadErrorTitle")}
+                        message={t("loadErrorHint")}
+                        action={
+                          onRetry && (
+                            <Button type="button" onClick={() => onRetry()}>
+                              <IconRefresh className="h-4 w-4" />
+                              {t("retry")}
+                            </Button>
+                          )
+                        }
+                        frame="tint"
+                        className="my-6"
+                      />
+                    ) : (
+                      <StatePanel kind="empty" message={t("table.noResults")} density="compact" />
+                    )}
+                  </div>
                 </td>
               </tr>
             ) : (

@@ -54,9 +54,14 @@ const stackDensityClass: Record<StateDensity, string> = {
  * - `dashed`: no lugar de uma lista, grade ou coluna, no corpo da página. Tracejado
  *   apagado (`.frame-placeholder`), fundo transparente. Nunca em erro.
  * - `none`: dentro de algo que já tem moldura (card, modal, tabela, painel), e todo erro.
+ * - `tint`: SÓ erro, no lugar de conteúdo que não tem fundo próprio (tabela do Manager,
+ *   corpo do Boards). Lá uma frase solta lia como algo abaixo da tabela, não no lugar dela;
+ *   a tinta destrutiva dá corpo sem virar card elevado.
  * Não existe card elevado: estado vazio não é algo em que se age.
  */
-export type StateFrame = "dashed" | "none";
+export type StateFrame = "dashed" | "none" | "tint";
+
+const TINT_FRAME_CLASS = "max-w-lg rounded-lg border border-destructive-30 bg-destructive-10";
 
 /** `stack`: ícone em cima, título, mensagem, ação. `inline`: uma linha, para linha de tabela ou lista densa. */
 export type StateLayout = "stack" | "inline";
@@ -93,6 +98,7 @@ export function StatePanel({
   const iconMotion = kind === "loading" && "animate-spin";
   // Erro nunca é tracejado: não é um lugar esperando conteúdo, é um problema.
   const dashed = frame === "dashed" && kind !== "error";
+  const tinted = frame === "tint" && kind === "error";
 
   if (layout === "inline") {
     return (
@@ -117,6 +123,7 @@ export function StatePanel({
         stackDensityClass[density],
         fill && "min-h-[18rem] flex-1",
         dashed && "frame-placeholder rounded-lg",
+        tinted && TINT_FRAME_CLASS,
         className,
       )}
       role={kind === "error" ? "alert" : undefined}

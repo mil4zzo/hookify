@@ -80,7 +80,9 @@
   "manager": {
     "title": "Optimize",
     "subtitle": "Performance data for your ads",
-    "loadError": "Error loading data. Try reducing the date range or selecting fewer packs.",
+    "loadErrorTitle": "Couldn't load your ads",
+    "loadErrorHint": "The date range or number of packs was too heavy for the database. Try again or shorten the range.",
+    "retry": "Try again",
     "tabs": {
       "creatives": "Creatives",
       "byCampaign": "By campaign",
