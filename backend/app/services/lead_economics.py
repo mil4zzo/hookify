@@ -468,7 +468,7 @@ def _js_number(raw: Any) -> float:
         try:
             return float(raw)
         except OverflowError:
-            return math.copysign(math.inf, raw)
+            return math.inf if raw > 0 else -math.inf
     if isinstance(raw, str):
         text = _js_trim(raw)
         if text == "":
@@ -481,6 +481,8 @@ def _js_number(raw: Any) -> float:
                 return float(int(match.group(2), _RADIX_BASE[match.group(1).lower()]))
             except ValueError:
                 return _NAN
+            except OverflowError:
+                return math.inf
         return _NAN
     if isinstance(raw, list):
         # shortcut: só [] e [escalar]; array com 2+ itens vira "a,b" e é NaN no JS também.
@@ -786,14 +788,11 @@ def resolve_row_lead_economics(pack_ids: Any, by_pack: Dict[str, Any]) -> Tuple[
 
 
 def row_spend(spend: Any) -> Optional[float]:
-    if isinstance(spend, bool):
+    # Pelo `_js_number`: int gigante vira o double que o JS lê (Infinity → None), sem estourar.
+    if isinstance(spend, bool) or not isinstance(spend, (int, float, str)) or (isinstance(spend, str) and _js_trim(spend) == ""):
         return None
-    if isinstance(spend, (int, float)):
-        return spend if _is_finite(spend) else None
-    if isinstance(spend, str) and _js_trim(spend) != "":
-        n = _js_number(spend)
-        return n if math.isfinite(n) else None
-    return None
+    n = _js_number(spend)
+    return n if math.isfinite(n) else None
 
 
 def _row_leadscore_raw(row: Dict[str, Any]) -> Any:
@@ -848,7 +847,8 @@ def _has_any_scored_lead(raw: Any) -> bool:
     if isinstance(raw, list):
         return len(raw) > 0
     if isinstance(raw, dict):
-        return any((q := _js_trunc_qty(v)) is not None and q > 0 for v in raw.values())
+        # Math.trunc(x) > 0 ⇔ x >= 1 (NaN não passa; Infinity passa, como no JS).
+        return any(_js_number(v) >= 1 for v in raw.values())
     return False
 
 

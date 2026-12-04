@@ -167,6 +167,18 @@ function buildCases(): ComputeCase[] {
   one("borda:nome-duplicado-a-leitura-tolera", { pack_ids: ["k"], spend: 50, leadscore_histogram: { "70": 5 } }, {
     k: { ...cfg, products: [cfg.products[0], { ...cfg.products[0], id: "b" }] },
   });
+  // Bordas da revisão de 2026-12-04: entradas onde o Python divergia (ou caía) do JS.
+  one("borda:qtd-infinita-conta-como-lead", { pack_ids: ["z"], spend: 0, leadscore_histogram: { "60": "Infinity" } }, { z: null });
+  one("borda:nota-em-hexa-gigante", { pack_ids: ["k"], spend: 50, leadscore_histogram: { ["0x" + "f".repeat(300)]: 3, "70": 5 } });
+  cases.push({
+    name: "borda:gastos-estranhos",
+    by_pack: { k: cfg },
+    rows: [" 12.5 ", "1e3", "0x10", "Infinity", "-5", true, [], [12]].map((spend) => ({ pack_ids: ["k"], spend, leadscore_histogram: { "70": 5 } })),
+  });
+  const flat = { ...cfg, bands: [{ min: null, product: "a", conversion: 0.1 }] };
+  one("borda:margem-exata-na-meta", { pack_ids: ["k"], spend: 300, leadscore_histogram: { "70": 10 } }, { k: flat });
+  one("borda:amostra-19", { pack_ids: ["k"], spend: 50, leadscore_histogram: { "70": 19 } });
+  one("borda:amostra-20", { pack_ids: ["k"], spend: 50, leadscore_histogram: { "70": 20 } });
   return cases;
 }
 
