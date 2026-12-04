@@ -4677,6 +4677,11 @@ deploy: com 37 packs do mesmo dono, os 3,0 s estouravam o `statement_timeout` de
 papel de serviço herda do `authenticator` (o `authenticated` tem 30 s). A função agora
 carrega folga própria de 25 s — `ALTER FUNCTION ... SET statement_timeout` funciona para
 chamada de topo via PostgREST, dúvida que estava anotada em aberto desde setembro.
+**Corrigido em 2026-12-04: NÃO funciona.** O teto é armado no início do comando, e a troca
+feita pela função (que roda dentro do comando) não o rearma — nem para subir nem para
+descer. Provado em produção (PG 17.6): sessão com teto de 1 s, função com `SET
+statement_timeout = '5s'` dormindo 2 s → cancelada em 1,0 s. O 500 sumiu aqui porque a 146
+ficou mais rápida (2,4 s → 1,3 s), não pelo teto da função.
 
 **O teste veio antes do conserto.** `supabase/tests/146_conflito_de_packs.test.sql` monta
 dois packs do mesmo dono que compartilham um anúncio-dia de verdade, com a janela do segundo
@@ -5174,6 +5179,12 @@ que um erro aos 20 s. **Só a função do Manager** (`statement_timeout` na pró
 que o PostgREST aplica à transação): nas outras telas tudo mede menos de 1 s, e passar de
 20 s lá é defeito — esperar mais só atrasaria o erro. Aceitável agora porque a 162 cortou
 o pico de memória pela metade; com a v161, segurar ~1 GB por 40 s seria arriscado.
+
+**Corrigido em 2026-12-04: os 40 s nunca valeram.** `SET statement_timeout` na função não
+rearma o teto do comando que já começou (provado em produção; ver a nota da 146). O teto
+real do Manager sempre foi o do papel, 20 s — e a v184 em uso nem carrega mais o `SET`. Se
+a decisão dos 40 s continuar de pé, o caminho que funciona é trocar o teto ANTES do comando
+(ex.: `db-pre-request` do PostgREST olhando a rota) — ainda não feito nem medido.
 
 **A ordem continua: banco < backend < navegador** — 40 s / 45 s / 60 s. O navegador tinha
 um teto genérico de 2 min desde o primeiro commit; as leituras de análise passaram a 60 s,

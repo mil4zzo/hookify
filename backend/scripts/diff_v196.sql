@@ -1,9 +1,11 @@
 -- Diferencial da 196 em PRODUÇÃO, dentro de uma transação desfeita no fim (nada fica).
--- psql "$DB" -X -v ON_ERROR_STOP=1 -f backend/scripts/diff_v196.sql
+-- Da raiz do repo (a migration sem BEGIN/COMMIT, senão o COMMIT dela gravaria de verdade):
+--   sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' supabase/migrations/196_chat_manager_rankings.sql > /tmp/196_body.sql
+--   psql "$DB" -X -v ON_ERROR_STOP=1 -v body=/tmp/196_body.sql -f backend/scripts/diff_v196.sql
 \set actor '''c08d94e8-9afa-492b-a041-1d8b55055953'''
 \set packs 'array[''354a529b-a254-4474-876d-454edc24ab08'',''a8522861-a801-47dc-9c78-2cd43d73468a'']::uuid[]'
 begin;
-\i supabase/migrations/196_chat_manager_rankings.sql
+\i :body
 create temp table t_scope on commit drop as
   select (public.chat_open_scope(:actor::uuid, :packs, null, 300)->>'token')::uuid as token;
 

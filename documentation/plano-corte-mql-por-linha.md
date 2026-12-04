@@ -140,7 +140,8 @@ número. Agora:
   olhar o período inteiro custou +0,6 s na seleção com cortes diferentes (19 packs, 03/12) por
   um caso que não existe em produção — e a tela não desenha o sparkline da linha "—".
 - O chat lê o MQL por `sum(mql)`, um agregado (`chat.sum`) que aplica a mesma regra ao conjunto
-  de packs somado: grupo misto → NULL. Não há como o modelo somar cortes diferentes.
+  de packs somado: grupo misto → NULL. O único desvio é ler `(mql).qtd` direto (campo de tipo
+  composto não se esconde); o dicionário proíbe. Revisão de 04/12.
 - O navegador segue com `resolveRowMqlCut` (TS, 200 casos) até a tela passar a ler o corte do
   servidor, junto com a economia do lead.
 

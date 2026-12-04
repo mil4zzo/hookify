@@ -10,7 +10,10 @@ Sabotagens feitas: média sobre só as linhas com conta (a sem lead com nota tam
 test_filtro_usa_o_valor_exato falha; não anexar os cortes às linhas →
 test_vigencias_mandam_os_cortes_e_usam_os_trechos falha (vigencia_sem_dado);
 deixar linha sem valor passar no filtro → test_filtro_conta_e_media_de_quem_passou falha;
-trocar a função embrulhada na 196 sem trocar a do Manager → test_196_embrulha_a_funcao_do_manager.
+trocar a função embrulhada na 196 sem trocar a do Manager → test_196_embrulha_a_funcao_do_manager;
+condição de margem em % (×100) em vez de fração → test_borda_exata_da_meta_como_a_tela;
+média por pack concatenando os packs → test_por_pack_campanha_em_dois_packs_conta_uma_vez;
+situação desconhecida ignorada → test_entradas_invalidas_viram_mensagem.
 """
 import asyncio
 import re
@@ -61,11 +64,18 @@ class _Query:
         return _Res(self._data)
 
 
+def _pieces(rows):
+    """A resposta da v184: um pedaço de metadados + um pedaço por coluna (sempre, mesmo sem linha)."""
+    cols = sorted({k for r in rows for k in r}) or ["ad_name"]
+    return [{"row_count": len(rows), "pagination": {"has_more": False}}] + [{c: [r.get(c) for r in rows]} for c in cols]
+
+
 class FakeSb:
-    """packs.lead_economics + a RPC da 196, que devolve as linhas de cada pack pedido."""
+    """packs.lead_economics + a RPC da 196, que devolve as linhas de cada pack pedido.
+    Chave "p1,p2" em rows_by_pack = a resposta da consulta com esses packs juntos."""
 
     def __init__(self, configs: dict, rows_by_pack: dict):
-        self.configs, self.rows_by_pack, self.calls = configs, rows_by_pack, []
+        self.configs, self.rows_by_pack, self.calls, self.error = configs, rows_by_pack, [], None
 
     def table(self, name):
         assert name == "packs"
@@ -74,8 +84,12 @@ class FakeSb:
     def rpc(self, name, params):
         assert name == "chat_manager_rankings"
         self.calls.append(params)
-        rows = [dict(r) for pid in params["p_pack_ids"] for r in self.rows_by_pack.get(pid, [])]
-        return _Query([{"data": rows, "pagination": {"has_more": False}}])
+        if self.error:
+            raise self.error
+        joined = ",".join(params["p_pack_ids"])
+        rows = self.rows_by_pack[joined] if joined in self.rows_by_pack else [
+            r for pid in params["p_pack_ids"] for r in self.rows_by_pack.get(pid, [])]
+        return _Query(_pieces([dict(r) for r in rows]))
 
 
 def _row(name, packs, spend, hist, by_period=None):
@@ -139,7 +153,7 @@ class TestLeadEconomicsTool(unittest.TestCase):
     def test_filtro_conta_e_media_de_quem_passou(self):
         out = _run(self.scope, self.sb, condicoes=[{"metrica": "margem", "op": ">", "valor": 10}])
         margins = {r["ad_name"]: le.get_row_lead_economics(r, self.by_pack).get("result", {}).get("margin") for r in ROWS["p1"]}
-        passed = [r for r in ROWS["p1"] if margins[r["ad_name"]] is not None and margins[r["ad_name"]] * 100 > 10]
+        passed = [r for r in ROWS["p1"] if margins[r["ad_name"]] is not None and margins[r["ad_name"]] > 0.1]
         self.assertIsNone(margins["Sem gasto"])   # linha sem margem nunca passa
         self.assertEqual(out["passaram_no_filtro"], len(passed))
         self.assertEqual({r["nome"] for r in out["linhas"]}, {r["ad_name"] for r in passed})
@@ -181,7 +195,7 @@ class TestLeadEconomicsTool(unittest.TestCase):
 
     def test_agrupar_por_pack_e_tendencia(self):
         out = _run(self.scope, self.sb, agrupar_por="pack")
-        self.assertEqual([c["p_pack_ids"] for c in self.sb.calls], [["p1"], ["p2"]])
+        self.assertEqual([c["p_pack_ids"] for c in self.sb.calls], [["p1"], ["p2"], ["p1", "p2"]])
         self.assertEqual([r["nome"] for r in out["linhas"]], ["Pack 1"])
         self.assertEqual(out["indisponiveis"], {"sem_lead_com_nota": 1})
         trend = asyncio.run(tool.run(self.scope, self.sb, {"periodos": [
@@ -196,12 +210,52 @@ class TestLeadEconomicsTool(unittest.TestCase):
             {"inicio": "2025-01-01", "fim": "2025-01-31"},
             {"agrupar_por": "pack", "periodos": [{"inicio": "2026-11-01", "fim": "2026-11-02"}] * 7},
             {"inicio": "2026-11-01", "fim": "2026-11-30", "condicoes": [{"metrica": "roas", "op": ">", "valor": 1}]},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "condicoes": 5},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "condicoes": [{"metrica": "margem", "op": [">"], "valor": 1}]},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "condicoes": [{"metrica": "margem", "op": ">", "valor": 10**400}]},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "situacao": ["below_target"]},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "ordenar_por": "roas"},
+            {"inicio": "2026-11-01", "fim": "2026-11-30", "agrupar_por": ["pack"]},
         ]
         for inp in bad:
             res = asyncio.run(execute_tool("get_lead_economics", inp, self.scope, self.sb))
             self.assertIsInstance(res, ToolOutcome)
             self.assertFalse(res.ok, inp)
             self.assertIn("error", res.payload)
+
+    def test_situacao_em_texto_vale_como_lista(self):
+        self.assertEqual([r["nome"] for r in _run(self.scope, self.sb, situacao="prejuizo")["linhas"]], ["Ruim"])
+
+    def test_limite_infinito_nao_derruba(self):
+        self.assertEqual(len(_run(self.scope, self.sb, limite=float("inf"))["linhas"]), 4)
+
+    def test_teto_do_banco_vira_conselho(self):
+        class Timeout(Exception):
+            code = "57014"
+        self.sb.error = Timeout()
+        res = asyncio.run(execute_tool("get_lead_economics", {"inicio": "2026-11-01", "fim": "2026-11-30"}, self.scope, self.sb))
+        self.assertFalse(res.ok)
+        self.assertIn("tempo limite", res.payload["error"])
+
+    def test_borda_exata_da_meta_como_a_tela(self):
+        # A tela compara em fração (alvo / 100). 0,28 * 100 = 28,000000000000004 no float:
+        # comparando em % a meta de 28% deixaria de ser "<= 28".
+        cfg = {**CFG_A, "products": [{**PRODUCT, "target_margin": 0.28}]}
+        sb = FakeSb({"p1": cfg}, ROWS)
+        le_ = _run(_scope(("p1", "Pack 1")), sb, condicoes=[{"metrica": "meta", "op": "<=", "valor": 28}])
+        gt = _run(_scope(("p1", "Pack 1")), sb, condicoes=[{"metrica": "meta", "op": ">", "valor": 28}])
+        self.assertEqual(le_["passaram_no_filtro"], le_["com_conta"])
+        self.assertEqual(gt["passaram_no_filtro"], 0)
+
+    def test_por_pack_campanha_em_dois_packs_conta_uma_vez(self):
+        # A tela com os dois packs: UMA linha da campanha (pack_ids [p1, p2]), 10 leads com nota.
+        c = {"campaign_name": "C", "group_key": "c1", "spend": 100.0, "leadscore_histogram": {"80": 10}}
+        sb = FakeSb({"p1": CFG_A, "p2": CFG_A}, {
+            "p1": [{**c, "pack_ids": ["p1"]}], "p2": [{**c, "pack_ids": ["p2"]}], "p1,p2": [{**c, "pack_ids": ["p1", "p2"]}]})
+        out = _run(self.scope, sb, agrupar_por="pack", condicoes=[{"metrica": "margem", "op": ">", "valor": 0}])
+        self.assertEqual(out["media_todas"]["leads_com_nota"], 10)
+        self.assertEqual([r["leads_com_nota"] for r in out["linhas"]], [10, 10])
+        self.assertNotIn("media_das_que_passaram", out)
 
     def test_periodo_alem_da_cerca_e_cortado_com_aviso(self):
         out = asyncio.run(tool.run(self.scope, self.sb, {"inicio": "2026-10-01", "fim": "2026-11-30"}))

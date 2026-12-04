@@ -21,6 +21,12 @@
 --
 -- Manutenção: quando o Manager trocar de versão (config ANALYTICS_MANAGER_COLUMNS_RPC),
 -- esta função troca junto — `test_chat_lead_economics.py` quebra se as duas divergirem.
+--
+-- TETO DE TEMPO: 8 s (o do service_role), não os 20 s da tela. `SET statement_timeout` na
+-- função NÃO mudaria isso: o teto vale a partir do início do comando e a troca dentro da
+-- função não o rearma (provado no lab e em produção, PG 17.6, 2026-12-04). A ferramenta
+-- devolve o 57014 ao modelo como "encurte o período ou filtre por nome".
+BEGIN;
 
 CREATE OR REPLACE FUNCTION public.chat_manager_rankings(
   p_token uuid,
@@ -92,3 +98,5 @@ GRANT EXECUTE ON FUNCTION public.chat_manager_rankings(uuid, uuid, date, date, t
 
 COMMENT ON FUNCTION public.chat_manager_rankings(uuid, uuid, date, date, text, uuid[], text, text, text, date[], integer) IS
   '196: a consulta do Manager (fetch_manager_rankings_v184) para o chat, pelo token do escopo da mensagem. So service_role.';
+
+COMMIT;

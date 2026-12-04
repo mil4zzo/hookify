@@ -17,18 +17,17 @@ pelos leads com nota, nunca a média simples das margens.
 from __future__ import annotations
 
 import asyncio
-import logging
 import math
 import time
 from datetime import date
 from typing import Any, Callable, Optional
 
+from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
 from app.services import lead_economics as le
+from app.services.chat.sandbox import cap_rows
 from app.services.chat.scope import ChatScope
 from app.services.manager_columns import as_row_payload
-
-logger = logging.getLogger(__name__)
 
 TOOL_NAME = "get_lead_economics"
 # A função do Manager que a 196 embrulha. Trocar a do Manager sem trocar a da 196 faria o
@@ -36,7 +35,7 @@ TOOL_NAME = "get_lead_economics"
 WRAPPED_MANAGER_RPC = "fetch_manager_rankings_v184"
 
 MAX_PERIODS = 8
-MAX_CALLS = 12          # periodos x packs (agrupar por pack faz uma consulta por pack)
+MAX_CALLS = 12          # periodos x consultas (agrupar por pack: uma por pack + a da media)
 MAX_ROWS = 20000        # linhas por consulta; acima disso a resposta avisa que cortou
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 200
@@ -154,17 +153,22 @@ def _periods(inp: dict, scope: ChatScope) -> tuple[list[tuple[date, date]], list
 
 
 def _conditions(inp: dict) -> list[tuple[str, str, float]]:
+    raw = inp.get("condicoes") or []
+    if not isinstance(raw, list):
+        raise _InputError("`condicoes` precisa ser uma lista.")
     out = []
-    for c in inp.get("condicoes") or []:
-        if not isinstance(c, dict) or c.get("metrica") not in _METRICS or c.get("op") not in _OPS:
+    for c in raw:
+        if not isinstance(c, dict) or c.get("metrica") not in _METRICS or not isinstance(c.get("op"), str) or c["op"] not in _OPS:
             raise _InputError("Cada condicao precisa de `metrica` (" + ", ".join(_METRICS) + "), `op` (>, >=, <, <=) e `valor`.")
         try:
             value = float(c.get("valor"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise _InputError("`valor` de condicao precisa ser numero.") from None
         if not math.isfinite(value):
             raise _InputError("`valor` de condicao precisa ser numero finito.")
-        out.append((c["metrica"], c["op"], value))
+        # Margem e meta em fração, como a regra da tela compara (evaluate.ts: alvo / 100):
+        # 28 * 100 / 100 não volta a 28 no float, e a borda exata trocaria de lado.
+        out.append((c["metrica"], c["op"], value / 100 if c["metrica"] in ("margem", "meta") else value))
     return out
 
 
@@ -211,7 +215,7 @@ def _fetch_rows(sb: Any, scope: ChatScope, *, start: date, stop: date, group_by:
     data = res.data if res else None
     if not data:
         return [], False
-    payload = as_row_payload(data if isinstance(data, list) and len(data) > 1 else (data[0] if isinstance(data, list) else data))
+    payload = as_row_payload(data)  # os pedaços da v184 (um de metadados + um por coluna)
     rows = [r for r in (payload.get("data") or []) if isinstance(r, dict)]
     # Espelho de `attachLeadPeriodCuts`: a resposta traz só {trecho: histograma}; os cortes são os mandados.
     if cuts:
@@ -314,10 +318,7 @@ def _value(m: dict, spend: Optional[float], metric: str) -> Optional[float]:
         return spend
     key = {"margem": "margin", "meta": "target_margin", "cpl_max": "cpl_ceiling",
            "cpl_real": "cpl_actual", "leads_com_nota": "leads_scored"}[metric]
-    v = m.get(key)
-    if v is None:
-        return None
-    return v * 100 if metric in ("margem", "meta") else v
+    return m.get(key)
 
 
 def _passes(m: dict, spend: Optional[float], conds: list[tuple[str, str, float]], situations: set[str]) -> bool:
@@ -333,9 +334,9 @@ def _passes(m: dict, spend: Optional[float], conds: list[tuple[str, str, float]]
 
 
 class _Item:
-    """Uma linha com conta: o resultado exato, a linha crua (para a média) e a saída."""
+    """Uma linha com conta: o resultado exato, a linha crua (para a média; None num pack) e a saída."""
 
-    def __init__(self, raw: dict, metrics: dict, spend: Optional[float], out: dict):
+    def __init__(self, raw: Optional[dict], metrics: dict, spend: Optional[float], out: dict):
         self.raw, self.metrics, self.spend, self.out = raw, metrics, spend, out
 
 
@@ -357,13 +358,14 @@ def _evaluate(rows: list[dict], by_pack: dict, group: str) -> tuple[list[_Item],
     return items, reasons, unavailable
 
 
-def _pack_items(per_pack: list[tuple[str, list[dict]]], by_pack: dict) -> tuple[list[_Item], dict[str, int], list[dict]]:
-    """Agrupar por pack: a linha de média de cada pack (sobre as campanhas dele)."""
+def _pack_items(per_pack: list[tuple[str, list[str], list[dict]]], by_pack: dict) -> tuple[list[_Item], dict[str, int], list[dict]]:
+    """Agrupar por pack: a linha de média de cada pack (sobre as campanhas dele), como a tela
+    com SÓ esse pack selecionado — por isso só o cadastro dele."""
     items: list[_Item] = []
     reasons: dict[str, int] = {}
     unavailable: list[dict] = []
-    for name, rows in per_pack:
-        summary = le.aggregate_rows_lead_economics(rows, by_pack)
+    for name, ids, rows in per_pack:
+        summary = le.aggregate_rows_lead_economics(rows, {ids[0]: by_pack.get(ids[0])})
         spends = [s for s in (le.row_spend(r.get("spend")) for r in rows) if s is not None]
         spend = sum(spends) if spends else None
         if summary["aggregate"] is None:
@@ -379,8 +381,7 @@ def _pack_items(per_pack: list[tuple[str, list[dict]]], by_pack: dict) -> tuple[
                 unavailable.append({"nome": name, "motivo": reason})
             continue
         out = {"nome": name, "gasto": _r(spend), **_metrics(summary["aggregate"])}
-        # A linha crua do pack, para a média entre packs: as linhas do pack, todas.
-        items.append(_Item({"_rows": rows}, summary["aggregate"], spend, out))
+        items.append(_Item(None, summary["aggregate"], spend, out))
     return items, reasons, unavailable
 
 
@@ -397,11 +398,44 @@ def _with_bands(it: _Item) -> dict:
     return {**it.out, "faixas": _bands_out(r)}
 
 
-def _aggregate(items: list[_Item], by_pack: dict) -> dict:
-    rows: list[dict] = []
-    for it in items:
-        rows.extend(it.raw["_rows"] if "_rows" in it.raw else [it.raw])
-    return le.aggregate_rows_lead_economics(rows, by_pack)
+def _block(group: str, fetched: list[tuple[str, list[str], list[dict]]], all_rows: list[dict], by_pack: dict,
+           conds: list, situations: set[str], order: Optional[tuple[str, bool, int, bool]]) -> dict:
+    """A conta de um período (CPU pura: roda fora do event loop)."""
+    if group == "pack":
+        items, reasons, unavailable = _pack_items(fetched, by_pack)
+        total = len(fetched)
+    else:
+        items, reasons, unavailable = _evaluate(all_rows, by_pack, group)
+        total = len(all_rows)
+    passed = [it for it in items if _passes(it.metrics, it.spend, conds, situations)]
+    block: dict[str, Any] = {
+        "linhas_total": total,
+        "com_conta": len(items),
+        "indisponiveis": reasons,
+        # A linha de média da tela: TODAS as linhas (a sem lead com nota também gastou).
+        "media_todas": _summary_out(le.aggregate_rows_lead_economics(all_rows, by_pack)),
+    }
+    if conds or situations:
+        block["passaram_no_filtro"] = len(passed)
+        # Por pack, cada linha já é uma média; somar packs contaria duas vezes a campanha que está em dois.
+        if group != "pack":
+            block["media_das_que_passaram"] = (
+                _summary_out(le.aggregate_rows_lead_economics([it.raw for it in passed], by_pack)) if passed else None)
+    if order:
+        order_by, descending, limit, with_bands = order
+
+        def key(it: _Item) -> tuple:
+            v = _value(it.metrics, it.spend, order_by)
+            return (v is None, -(v or 0) if descending else (v or 0))
+        ordered = sorted(passed, key=key)[:limit]
+        lines, cut = cap_rows([_with_bands(it) if with_bands else it.out for it in ordered], limit, config.CHAT_SANDBOX_MAX_BYTES)
+        block["linhas"] = lines
+        block["linhas_mostradas"] = len(lines)
+        if cut == "bytes":
+            block["aviso_linhas"] = "Resposta grande demais: mostrei menos linhas. Peca menos (limite) ou sem faixas."
+        if unavailable:
+            block["sem_conta"] = unavailable
+    return block
 
 
 # ---------------------------------------------------------------------------
@@ -410,16 +444,23 @@ def _aggregate(items: list[_Item], by_pack: dict) -> dict:
 async def run(scope: ChatScope, sb: Any, inp: dict) -> dict:
     """Devolve o payload do tool_result. Erro de entrada levanta `_InputError` (vira mensagem ao modelo)."""
     group = inp.get("agrupar_por") or "anuncio"
-    if group not in _GROUPS:
+    if not isinstance(group, str) or group not in _GROUPS:
         raise _InputError("`agrupar_por` precisa ser anuncio, conjunto, campanha ou pack.")
     periods, notes = _periods(inp, scope)
     conds = _conditions(inp)
-    situations = {s for s in (inp.get("situacao") or []) if s in _STATUS.values()}
-    order_by = inp.get("ordenar_por") if inp.get("ordenar_por") in _METRICS else "gasto"
+    raw_sit = inp.get("situacao") or []
+    raw_sit = [raw_sit] if isinstance(raw_sit, str) else raw_sit
+    # Valor desconhecido não pode sumir calado: o filtro sumiria e a lista viria inteira.
+    if not isinstance(raw_sit, list) or any(s not in _STATUS.values() for s in raw_sit):
+        raise _InputError("`situacao` aceita: " + ", ".join(_STATUS.values()) + ".")
+    situations = set(raw_sit)
+    order_by = inp.get("ordenar_por") or "gasto"
+    if order_by not in _METRICS:
+        raise _InputError("`ordenar_por` aceita: " + ", ".join(_METRICS) + ".")
     descending = inp.get("ordem") != "asc"
     try:
-        limit = max(1, min(int(inp.get("limite") or DEFAULT_LIMIT), MAX_LIMIT))
-    except (TypeError, ValueError):
+        limit = DEFAULT_LIMIT if inp.get("limite") is None else max(1, min(int(inp["limite"]), MAX_LIMIT))
+    except (TypeError, ValueError, OverflowError):
         limit = DEFAULT_LIMIT
     # Detalhe por faixa pesa (um cadastro real tem 14 faixas): só quando pedido, e com teto de linhas.
     with_bands = inp.get("faixas") is True and group != "pack"
@@ -427,55 +468,43 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> dict:
         limit = min(limit, MAX_LIMIT_WITH_BANDS)
     filters = {k: _text_filter(inp, k) for k in ("campanha_contem", "conjunto_contem", "anuncio_contem")}
 
+    all_ids = [p.pack_id for p in scope.packs]
+    pack_targets = [(p.name, [p.pack_id]) for p in scope.packs] if group == "pack" else [("", all_ids)]
+    # Por pack, a média de todos é a tela com TODOS os packs juntos: uma consulta a mais
+    # (concatenar os packs contaria duas vezes a campanha que está em dois).
+    combined_call = group == "pack" and len(pack_targets) > 1
+    calls = len(periods) * (len(pack_targets) + combined_call)
+    if calls > MAX_CALLS:
+        raise _InputError(f"Consultas demais ({calls}: {len(periods)} periodos x {len(pack_targets) + combined_call} por periodo); o teto e {MAX_CALLS}.")
+
     by_pack = await asyncio.to_thread(_load_by_pack, sb, scope)
     if not any(by_pack.values()):
         return {"indisponivel": "Nenhum pack desta conversa tem a economia do lead cadastrada "
                                 "(produtos e faixas de nota, na configuracao do pack).",
                 "packs": [p.name for p in scope.packs]}
     cuts = _period_cuts(by_pack)
-    pack_targets = [(p.name, [p.pack_id]) for p in scope.packs] if group == "pack" else [("", [p.pack_id for p in scope.packs])]
-    if len(periods) * len(pack_targets) > MAX_CALLS:
-        raise _InputError(f"Consultas demais ({len(periods)} periodos x {len(pack_targets)} packs); o teto e {MAX_CALLS}.")
 
     results = []
     for start, stop in periods:
-        fetched: list[tuple[str, list[dict]]] = []
+        def fetch(ids: list[str]):
+            return asyncio.to_thread(_fetch_rows, sb, scope, start=start, stop=stop, group_by=_GROUPS[group],
+                                     pack_ids=ids, filters=filters, cuts=cuts)
+        fetched: list[tuple[str, list[str], list[dict]]] = []
         truncated = False
         for name, ids in pack_targets:
-            rows, more = await asyncio.to_thread(
-                _fetch_rows, sb, scope, start=start, stop=stop, group_by=_GROUPS[group], pack_ids=ids, filters=filters, cuts=cuts)
+            rows, more = await fetch(ids)
             truncated = truncated or more
-            fetched.append((name, rows))
-        all_rows = [r for _, rows in fetched for r in rows]
-        if group == "pack":
-            items, reasons, unavailable = _pack_items(fetched, by_pack)
-            total = len(fetched)
+            fetched.append((name, ids, rows))
+        if combined_call:
+            all_rows, more = await fetch(all_ids)
+            truncated = truncated or more
         else:
-            items, reasons, unavailable = _evaluate(all_rows, by_pack, group)
-            total = len(all_rows)
-        passed = [it for it in items if _passes(it.metrics, it.spend, conds, situations)]
-        block: dict[str, Any] = {
-            "inicio": start.isoformat(), "fim": stop.isoformat(),
-            "linhas_total": total,
-            "com_conta": len(items),
-            "indisponiveis": reasons,
-            # A linha de média da tela: TODAS as linhas (a sem lead com nota também gastou).
-            "media_todas": _summary_out(le.aggregate_rows_lead_economics(all_rows, by_pack)),
-        }
-        if conds or situations:
-            block["passaram_no_filtro"] = len(passed)
-            block["media_das_que_passaram"] = _summary_out(_aggregate(passed, by_pack)) if passed else None
+            all_rows = [r for _, _, rows in fetched for r in rows]
+        order = (order_by, descending, limit, with_bands) if len(periods) == 1 else None
+        block = {"inicio": start.isoformat(), "fim": stop.isoformat(),
+                 **await asyncio.to_thread(_block, group, fetched, all_rows, by_pack, conds, situations, order)}
         if truncated:
             block["aviso"] = f"Mais de {MAX_ROWS} linhas: a conta cobre so as {MAX_ROWS} de maior gasto. Filtre por nome."
-        if len(periods) == 1:
-            def key(it: _Item) -> tuple:
-                v = _value(it.metrics, it.spend, order_by)
-                return (v is None, -(v or 0) if descending else (v or 0))
-            ordered = sorted(passed, key=key)
-            block["linhas"] = [_with_bands(it) if with_bands else it.out for it in ordered[:limit]]
-            block["linhas_mostradas"] = len(block["linhas"])
-            if unavailable:
-                block["sem_conta"] = unavailable
         results.append(block)
 
     payload: dict[str, Any] = {"agrupamento": group}
@@ -507,5 +536,10 @@ async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any
         payload = await run(scope, sb, inp)
     except _InputError as exc:
         return outcome_cls(TOOL_NAME, False, {"error": str(exc)}, _ms(), purpose, error=str(exc), input_summary=summary)
+    except Exception as exc:  # noqa: BLE001 — só o teto do banco vira conselho; o resto segue para o handler geral
+        if getattr(exc, "code", None) != "57014":
+            raise
+        msg = "A consulta passou do tempo limite do banco. Encurte o periodo ou filtre por nome (campanha_contem, conjunto_contem, anuncio_contem)."
+        return outcome_cls(TOOL_NAME, False, {"error": msg}, _ms(), purpose, error="57014", input_summary=summary)
     rows = len(payload.get("linhas") or []) if "linhas" in payload else len(payload.get("periodos") or [])
     return outcome_cls(TOOL_NAME, True, payload, _ms(), purpose, rows=rows, input_summary=summary)

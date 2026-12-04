@@ -1,4 +1,5 @@
--- Volta atras da 195. Depois: ANALYTICS_ENTITY_RPC=fetch_entity_performance_v193.
+-- Volta atras da 195. ANTES de rodar: ANALYTICS_ENTITY_RPC=fetch_entity_performance_v193 e
+-- reiniciar o backend (este arquivo apaga a v195 que o backend esta chamando).
 BEGIN;
 
 CREATE OR REPLACE FUNCTION public.fetch_manager_rankings_series_v2(p_user_id uuid, p_date_start date, p_date_stop date, p_group_by text DEFAULT 'ad_name'::text, p_pack_ids uuid[] DEFAULT NULL::uuid[], p_account_ids text[] DEFAULT NULL::text[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_action_type text DEFAULT NULL::text, p_group_keys text[] DEFAULT NULL::text[], p_window integer DEFAULT 5)

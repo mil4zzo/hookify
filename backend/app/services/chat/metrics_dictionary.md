@@ -24,7 +24,9 @@ Contagens (some sempre): `spend`, `impressions`, `clicks`, `inline_link_clicks`,
 `mql`: os MQLs da linha, pelo corte do pack DELA. Só se lê somado — `sum(mql)` —, e a
 soma já aplica a regra do corte: vem NULL quando o grupo junta packs de cortes diferentes
 (ou um pack sem corte). É um tipo próprio: na linha aparece como `(pack_id,qtd)`, e
-`max`, `avg` ou comparar linha a linha dão erro — use sempre `sum(mql)`.
+`max`, `avg` ou comparar linha a linha dão erro — use sempre `sum(mql)`. **Nunca leia
+`(mql).qtd`**: ele pula a regra do corte (soma cortes diferentes e mostra 0 em pack sem
+corte). Para ordenar: `order by sum(mql) desc nulls last`.
 Numeradores ponderados (só fazem sentido divididos): `hook_wsum`, `hold_wsum`,
 `p50_wsum`, `p75_wsum`, `scroll_stop_wsum` (÷ `plays`), `freq_wsum` (÷ `impressions`),
 `leadscore_soma` (÷ `leads`).
@@ -141,6 +143,8 @@ criativo veiculado em vários conjuntos e campanhas, cada veiculação com o seu
    diferentes: some pack a pack, cada um pelo seu corte (é a conta do cabeçalho do
    Manager): `select sum(m) from (select pack_id, sum(mql) as m from ad_daily group by
    pack_id) t`; se algum pack vier NULL (sem corte), diga que o total não inclui esse pack.
+   O mesmo vale ao somar qualquer subtotal (`sum` de `sum(mql)` por grupo, ou janela
+   `over (...)`): grupo NULL fica fora da soma — diga quais ficaram de fora.
 7. **`reach` é aproximado**: somar dias conta a mesma pessoa mais de uma vez. A tela
    faz a mesma soma; ao citar, diga "aproximado".
 8. **`resultados` é o evento da conversa.** Sem evento selecionado, `resultados` é 0
@@ -163,7 +167,8 @@ Manager. Nunca as calcule nem aproxime com SQL ou com outra métrica.
 - **CPL Max**: quanto se pode pagar por lead sem sair da meta de margem, dada a mistura de
   notas dos leads. **CPL Real**: gasto ÷ leads com nota (não é o CPL da coluna `cpl`, que
   divide por todos os leads). **Margem**: lucro sobre o faturamento esperado; a meta vem do
-  cadastro. `situacao`: na_meta, abaixo_da_meta (lucra, mas abaixo da meta) ou prejuizo.
+  cadastro. `situacao`: na_meta, abaixo_da_meta (lucra, mas abaixo da meta), prejuizo ou
+  sem_margem (tem leads com nota mas nenhum gasto: há teto, não há CPL Real nem margem).
 - `amostra_baixa` = menos de 20 leads com nota: diga que o número é instável.
 - Linha sem conta tem motivo (`pack_sem_cadastro`, `packs_com_cadastros_diferentes`,
   `sem_lead_com_nota`, `vigencia_sem_dado`): diga quantas e por quê, nunca trate como zero.

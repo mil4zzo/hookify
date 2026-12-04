@@ -12,8 +12,9 @@
 --     na janela da serie); grupo misto -> MQL null;
 --   - fetch_entity_performance_v195 = v193 chamando a regra (mesmo resultado);
 --   - chat.ad_daily: `mql` vira (pack, MQLs pelo corte do pack) e `sum(mql)` e um agregado
---     (chat.sum) que devolve null quando os packs somados discordam. Escrever sum(mql) e o
---     unico jeito de ler o MQL, entao o chat nao tem como somar cortes diferentes.
+--     (chat.sum) que devolve null quando os packs somados discordam. sum(mql) e o caminho
+--     ensinado; `(mql).qtd` contorna a regra e o dicionario o proibe (campo de tipo
+--     composto nao tem como ser escondido).
 -- Diferencial: backend/scripts/diff_v195.sql. Volta atras: 195_rollback.sql + config.
 BEGIN;
 
