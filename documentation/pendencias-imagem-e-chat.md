@@ -83,6 +83,15 @@ assumindo o papel: `chat_readonly` **não lê tabela de `public` e não executa 
 Manager** — que era o furo. O schema `chat` tem as 4 views, o `sweep` está no pg_cron e
 `authenticated` não enxerga o schema.
 
+**Estado em 04/12:** senha do `chat_readonly` e `CHAT_DATABASE_URL` (pooler, porta 6543)
+✅ no servidor — conectam (testado de dentro do container). Falta a CHAVE do modelo: a
+`OPENAI_API_KEY` do servidor está vazia, e a conta da Anthropic recusa toda chamada com
+"Identity verification is required" (claude-opus-5, opus-5-5 e sonnet-5-5 testados).
+**Conferência automática chat × Manager (04/12):** `app/services/chat/parity.py` roda ao fim
+de todo deploy — métricas comuns das views do chat × a função do Manager em uso, em produção,
+2 packs próprios + 1 compartilhado, por variação e por nome. Primeira rodada: zero
+divergências; sabotada (gasto ×1,0001 e MQL +1 no lado do chat): 13.764 divergências pegas.
+
 Falta:
 
 1. **Senha do `chat_readonly`**, fora do git. O papel nasceu **sem senha** (não

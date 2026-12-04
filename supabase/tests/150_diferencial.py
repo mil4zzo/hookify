@@ -1,5 +1,8 @@
 """Diferencial da 150: as views de `chat` dao o MESMO numero que a RPC do Manager.
 
+(04/12) A versao AUTOMATICA, em producao e contra a funcao do Manager EM USO, e
+app/services/chat/parity.py (roda a cada deploy). Este script ficou para o laboratorio.
+
 Para cada cenario (pack proprio maior; pack compartilhado lido pelo convidado):
   * RPC  : fetch_manager_rankings_v170(group_by=ad_id E group_by=ad_name — o grao padrao do chat e o NOME; o pack, a cerca
            inteira, o 1o evento do pack) chamada como o ATOR (request.jwt.claims),

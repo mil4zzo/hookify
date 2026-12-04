@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict a7n0vPK4D4WKkFZ2Qp2diRi9UCK09I314UokucwsC0HYD6fvZSgU4u5pvFGLVci
+\restrict IVKZgIKwPiasddAobzCEb6pg5iZANa9e4RQfUrvjE4DH13JaD5po9yFghspysrC
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -1144,10 +1144,10 @@ CREATE FUNCTION public.chat_close_scope(p_token uuid) RETURNS void
 ALTER FUNCTION public.chat_close_scope(p_token uuid) OWNER TO postgres;
 
 --
--- Name: chat_manager_rankings(uuid, uuid, date, date, text, uuid[], text, text, text, date[], integer); Type: FUNCTION; Schema: public; Owner: postgres
+-- Name: chat_manager_rankings(uuid, uuid, date, date, text, uuid[], text, text, text, date[], integer, text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
-CREATE FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_lead_period_starts date[] DEFAULT NULL::date[], p_limit integer DEFAULT 5000) RETURNS SETOF json
+CREATE FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_lead_period_starts date[] DEFAULT NULL::date[], p_limit integer DEFAULT 5000, p_action_type text DEFAULT NULL::text) RETURNS SETOF json
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
@@ -1191,6 +1191,7 @@ BEGIN
     p_campaign_name_contains => p_campaign_name_contains,
     p_adset_name_contains => p_adset_name_contains,
     p_ad_name_contains => p_ad_name_contains,
+    p_action_type => p_action_type,
     p_include_leadscore => true,
     p_include_available_conversion_types => false,
     p_limit => greatest(1, least(coalesce(p_limit, 5000), 20000)),
@@ -1201,13 +1202,13 @@ END
 $$;
 
 
-ALTER FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) OWNER TO postgres;
+ALTER FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text) OWNER TO postgres;
 
 --
--- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer); Type: COMMENT; Schema: public; Owner: postgres
+-- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) IS '196: a consulta do Manager (fetch_manager_rankings_v184) para o chat, pelo token do escopo da mensagem. So service_role.';
+COMMENT ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text) IS '196/197: a consulta do Manager (fetch_manager_rankings_v184) para o chat, pelo token do escopo da mensagem, com o evento opcional. So service_role.';
 
 
 --
@@ -20213,11 +20214,11 @@ GRANT ALL ON FUNCTION public.chat_close_scope(p_token uuid) TO service_role;
 
 
 --
--- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer); Type: ACL; Schema: public; Owner: postgres
+-- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text); Type: ACL; Schema: public; Owner: postgres
 --
 
-REVOKE ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) TO service_role;
+REVOKE ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer, p_action_type text) TO service_role;
 
 
 --
@@ -21285,5 +21286,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict a7n0vPK4D4WKkFZ2Qp2diRi9UCK09I314UokucwsC0HYD6fvZSgU4u5pvFGLVci
+\unrestrict IVKZgIKwPiasddAobzCEb6pg5iZANa9e4RQfUrvjE4DH13JaD5po9yFghspysrC
 

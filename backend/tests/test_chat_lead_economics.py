@@ -268,8 +268,9 @@ class TestLeadEconomicsTool(unittest.TestCase):
 
     def test_196_embrulha_a_funcao_do_manager(self):
         self.assertEqual(tool.WRAPPED_MANAGER_RPC, config.ANALYTICS_MANAGER_COLUMNS_RPC)
-        sql = (ROOT / "supabase" / "migrations" / "196_chat_manager_rankings.sql").read_text(encoding="utf-8")
-        self.assertEqual(set(re.findall(r"public\.(fetch_manager_rankings_v\d+)\(", sql)), {tool.WRAPPED_MANAGER_RPC})
+        for f in ("196_chat_manager_rankings.sql", "197_chat_manager_rankings_evento.sql"):
+            sql = (ROOT / "supabase" / "migrations" / f).read_text(encoding="utf-8")
+            self.assertEqual(set(re.findall(r"public\.(fetch_manager_rankings_v\d+)\(", sql)), {tool.WRAPPED_MANAGER_RPC}, f)
 
 
 if __name__ == "__main__":

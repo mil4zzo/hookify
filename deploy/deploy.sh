@@ -601,6 +601,25 @@ health_checks() {
   echo ""
 }
 
+# O chat responde as metricas comuns por SQL nas views do schema `chat`; a tela, pela
+# funcao do Manager. Dois caminhos para o mesmo numero: aqui os dois rodam sobre os
+# mesmos anuncios de producao e sao comparados (app/services/chat/parity.py). Nao
+# reprova o deploy — a aplicacao esta no ar —, mas o aviso aparece no fim, onde se le.
+PARITY_STATUS=""
+chat_parity() {
+  [ "$HEALTH_FAILED" = true ] && return 0
+  echo "🔎 Conferencia chat x Manager..."
+  local out rc=0
+  out="$(timeout 300 docker exec "$(compose ps -q "$SERVICE_BACKEND")" python -m app.services.chat.parity 2>&1)" || rc=$?
+  echo "$out" | tail -n 20
+  case "$rc" in
+    0) PARITY_STATUS="ok" ;;
+    1) PARITY_STATUS="diverge" ;;
+    *) PARITY_STATUS="nao_conferido" ;;
+  esac
+  echo ""
+}
+
 final_report() {
   echo "📊 Status final:"
   compose ps || true
@@ -619,6 +638,15 @@ final_report() {
   if [ -n "$PENDING_MIGRATIONS" ]; then
     echo "⚠️  MIGRATIONS vieram neste pull — confirme se já estão aplicadas no banco:"
     echo "$PENDING_MIGRATIONS" | sed 's|^supabase/migrations/|   • |'
+    echo ""
+  fi
+
+  if [ "$PARITY_STATUS" = "diverge" ]; then
+    echo "⚠️  O CHAT DIVERGE DO MANAGER em métricas comuns — ver 'Conferencia chat x Manager' acima."
+    echo "   De novo: docker exec hookify-backend python -m app.services.chat.parity"
+    echo ""
+  elif [ "$PARITY_STATUS" = "nao_conferido" ]; then
+    echo "⚠️  Conferencia chat x Manager NAO rodou — ver a saída acima."
     echo ""
   fi
 
@@ -680,4 +708,5 @@ start_stack
 wait_running
 post_build_cleanup
 health_checks
+chat_parity
 final_report
