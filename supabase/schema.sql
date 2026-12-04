@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 98joviwGBixIYYYnhk7n6eUGu2qiMVJu2Tt4lZWwMbRbquPSs43YN4Uqz77Ubnl
+\restrict a7n0vPK4D4WKkFZ2Qp2diRi9UCK09I314UokucwsC0HYD6fvZSgU4u5pvFGLVci
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -1142,6 +1142,73 @@ CREATE FUNCTION public.chat_close_scope(p_token uuid) RETURNS void
 
 
 ALTER FUNCTION public.chat_close_scope(p_token uuid) OWNER TO postgres;
+
+--
+-- Name: chat_manager_rankings(uuid, uuid, date, date, text, uuid[], text, text, text, date[], integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text DEFAULT NULL::text, p_adset_name_contains text DEFAULT NULL::text, p_ad_name_contains text DEFAULT NULL::text, p_lead_period_starts date[] DEFAULT NULL::date[], p_limit integer DEFAULT 5000) RETURNS SETOF json
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_scope record;
+  v_allowed uuid[];
+BEGIN
+  IF p_token IS NULL OR p_actor_id IS NULL OR p_pack_ids IS NULL OR pg_catalog.cardinality(p_pack_ids) = 0
+     OR p_date_start IS NULL OR p_date_stop IS NULL THEN
+    RAISE EXCEPTION 'chat_manager_rankings: token, ator, packs e datas sao obrigatorios' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT s.pairs, s.fence_start, s.fence_stop INTO v_scope
+  FROM chat.query_scopes s
+  WHERE s.token = p_token AND s.expires_at > pg_catalog.now();
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'chat_manager_rankings: escopo inexistente ou vencido' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT pg_catalog.array_agg((e->>'pack_id')::uuid) INTO v_allowed
+  FROM pg_catalog.jsonb_array_elements(v_scope.pairs) e;
+  IF NOT (p_pack_ids <@ coalesce(v_allowed, ARRAY[]::uuid[])) THEN
+    RAISE EXCEPTION 'chat_manager_rankings: pack fora do escopo da conversa' USING ERRCODE = '42501';
+  END IF;
+  IF p_date_start > p_date_stop OR p_date_start < v_scope.fence_start OR p_date_stop > v_scope.fence_stop THEN
+    RAISE EXCEPTION 'chat_manager_rankings: periodo fora do historico disponivel (% a %)',
+      v_scope.fence_start, v_scope.fence_stop USING ERRCODE = '22023';
+  END IF;
+
+  -- A função do Manager confere auth.uid() = p_user_id: o ator, local a esta transação.
+  PERFORM pg_catalog.set_config('request.jwt.claim.sub', p_actor_id::text, true);
+  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', p_actor_id)::text, true);
+
+  RETURN QUERY
+  SELECT r FROM public.fetch_manager_rankings_v184(
+    p_user_id => p_actor_id,
+    p_date_start => p_date_start,
+    p_date_stop => p_date_stop,
+    p_group_by => p_group_by,
+    p_pack_ids => p_pack_ids,
+    p_campaign_name_contains => p_campaign_name_contains,
+    p_adset_name_contains => p_adset_name_contains,
+    p_ad_name_contains => p_ad_name_contains,
+    p_include_leadscore => true,
+    p_include_available_conversion_types => false,
+    p_limit => greatest(1, least(coalesce(p_limit, 5000), 20000)),
+    p_order_by => 'spend',
+    p_lead_period_starts => p_lead_period_starts
+  ) r;
+END
+$$;
+
+
+ALTER FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) OWNER TO postgres;
+
+--
+-- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) IS '196: a consulta do Manager (fetch_manager_rankings_v184) para o chat, pelo token do escopo da mensagem. So service_role.';
+
 
 --
 -- Name: chat_open_scope(uuid, uuid[], text, integer); Type: FUNCTION; Schema: public; Owner: postgres
@@ -20146,6 +20213,14 @@ GRANT ALL ON FUNCTION public.chat_close_scope(p_token uuid) TO service_role;
 
 
 --
+-- Name: FUNCTION chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.chat_manager_rankings(p_token uuid, p_actor_id uuid, p_date_start date, p_date_stop date, p_group_by text, p_pack_ids uuid[], p_campaign_name_contains text, p_adset_name_contains text, p_ad_name_contains text, p_lead_period_starts date[], p_limit integer) TO service_role;
+
+
+--
 -- Name: FUNCTION chat_open_scope(p_actor_id uuid, p_pack_ids uuid[], p_action_key text, p_ttl_seconds integer); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -21210,5 +21285,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 98joviwGBixIYYYnhk7n6eUGu2qiMVJu2Tt4lZWwMbRbquPSs43YN4Uqz77Ubnl
+\unrestrict a7n0vPK4D4WKkFZ2Qp2diRi9UCK09I314UokucwsC0HYD6fvZSgU4u5pvFGLVci
 
