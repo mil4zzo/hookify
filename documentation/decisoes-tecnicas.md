@@ -5174,6 +5174,10 @@ para a marca não envelhecer.
 
 ## O Manager espera 40 s; o resto do app, 20 s (migration 164) — 2026-09-16
 
+> **Revogado em 2026-12-04 (migration 199):** tudo em 20 s, o Manager incluso. Os 40 s nunca
+> valeram (ver abaixo) e a 198 tirou a carga fria da EI.32 de >20 s para 11,3 s. Backend do
+> Manager no cliente comum (25 s); navegador segue em 60 s.
+
 **Decisão do idealizador:** numa seleção enorme do Manager, esperar até 40 s é melhor do
 que um erro aos 20 s. **Só a função do Manager** (`statement_timeout` na própria função,
 que o PostgREST aplica à transação): nas outras telas tudo mede menos de 1 s, e passar de
@@ -5604,3 +5608,14 @@ Medido em v26 com `backend/scripts/meta_write_smoke.py` (escrita real, tudo paus
 
 O smoke compara texto, CTA, mídia, multi-anunciante e os 83 recursos com o modelo; `--force-fallback`
 cobre o plano B (criativo + anúncio do zero).
+
+## 2026-12-04 — Manager frio: o cache do banco não segura dado de um dia para o outro (nem de uma hora para a outra)
+
+Medido em produção: com o app em uso (refresh de pack + autovacuum), o banco tira do cache
+~150–240 MB a cada 1,5–2 min — o `shared_buffers` inteiro (256 MB) gira em minutos, e a
+máquina já tem ~630 MB em swap. Consequências: (1) **aquecer de manhã não segura** — o que
+um job pré-carregar some no primeiro refresh; (2) "frio" não é só a primeira carga do dia,
+é qualquer seleção não aberta nos últimos minutos; (3) página lida do disco custa
+0,45–0,85 ms, então o tempo frio ≈ páginas lidas × ~0,7 ms. Otimizar a primeira carga =
+ler menos páginas (ex.: a 198, que tirou 14 mil páginas de `ads` do dicionário de nomes),
+não pré-carregar.

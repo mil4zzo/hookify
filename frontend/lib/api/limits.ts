@@ -9,8 +9,8 @@ export const ANALYTICS_ALL_ROWS_LIMIT = 100000;
 
 /**
  * Quanto o navegador espera uma leitura de análise (Manager, detalhes, variações,
- * séries). A ordem é: banco desiste primeiro (20 s; a função do Manager, 40 s —
- * migration 164), depois o backend (25 s / 45 s), por último o navegador. Os 2 min
+ * séries). A ordem é: banco desiste primeiro (20 s, o Manager incluso desde a
+ * migration 199), depois o backend (25 s), por último o navegador. Os 2 min
  * do cliente geral só apareceriam num backend travado — aqui o erro chega em 1 min.
  */
 export const ANALYTICS_REQUEST_TIMEOUT_MS = 60_000

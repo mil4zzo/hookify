@@ -17,7 +17,6 @@ from app.core.auth import get_current_user
 from fastapi.responses import JSONResponse, Response
 from postgrest.exceptions import APIError
 from app.core import config as _config
-from app.core.config import ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS
 from app.services import supabase_repo
 from app.services import entity_performance as EP
 from app.services.pack_access import assert_owner_powers, assert_pack_role, resolve_entity_pack_scope, resolve_pack_roles
@@ -48,10 +47,9 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
 def _get_analytics_supabase(jwt_token: str):
-    return get_supabase_for_user(
-        jwt_token,
-        postgrest_timeout_seconds=ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS,
-    )
+    # Mesmo teto das outras leituras (20 s no banco, 25 s aqui): o Manager deixou de ter
+    # exceção na 199.
+    return get_supabase_for_user(jwt_token)
 
 
 def _is_transient_analytics_rpc_error(error: Exception) -> bool:
@@ -1683,8 +1681,6 @@ def get_campaign_children(
         include_available_conversion_types=False,
         lead_period_starts=_lead_period_starts_query(lead_period_starts),
     )
-    # Cliente do Manager: a função tem teto de 40 s no banco (164); o cliente comum
-    # desistiria aos 25 s e deixaria a consulta órfã.
     sb = _get_analytics_supabase(user["token"])
     if _config.ANALYTICS_MANAGER_V161:
         # Sem prefixo de miniatura de propósito: esta rota nunca hidratou a miniatura

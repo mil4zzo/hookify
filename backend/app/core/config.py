@@ -120,24 +120,8 @@ MIN_POSTGREST_READ_TIMEOUT_SECONDS = (
     DB_READ_STATEMENT_TIMEOUT_SECONDS + POSTGREST_TIMEOUT_MARGIN_SECONDS
 )
 
-# Exceção de propósito (migration 164, decisão do idealizador em 16/09): a função
-# do Manager tem teto PRÓPRIO de 40 s no banco — uma seleção enorme é pesada de
-# verdade, e esperar vale mais do que um erro. As demais leituras seguem em 20 s.
-MANAGER_STATEMENT_TIMEOUT_SECONDS = 40.0
-MIN_MANAGER_READ_TIMEOUT_SECONDS = MANAGER_STATEMENT_TIMEOUT_SECONDS + POSTGREST_TIMEOUT_MARGIN_SECONDS
-
-try:
-    ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = float(
-        os.getenv("ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS", "45")
-    )
-except ValueError:
-    ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = MIN_MANAGER_READ_TIMEOUT_SECONDS
-# Piso pela REGRA, não por sanidade genérica: um `max(1.0, ...)` aceitava 2 s
-# vindos do .env e invertia a ordem em produção sem ninguém notar. Todo caminho que
-# chama a função do Manager tem de usar este cliente (`_get_analytics_supabase`).
-ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS = max(
-    MIN_MANAGER_READ_TIMEOUT_SECONDS, ANALYTICS_MANAGER_POSTGREST_TIMEOUT_SECONDS
-)
+# O Manager segue a mesma regra (migration 199): o "teto de 40 s" da 164 nunca valeu
+# (SET statement_timeout na função não muda o teto do comando) e saiu em 2026-12-04.
 
 # Manager pela `fetch_manager_rankings_v161` (migration 161): todas as linhas, saída em
 # colunas, e a rota só repassa os bytes. `false` volta ao caminho antigo (v155 +
