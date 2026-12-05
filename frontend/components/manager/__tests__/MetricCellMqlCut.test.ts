@@ -38,5 +38,6 @@ test("linha com corte desenha as barras de MQL; a sem corte não", () => {
   const mixed = render({ mql_leadscore_min: null });
   const heights = (html: string) => [...html.matchAll(/height:(\d+)%/g)].map((m) => Number(m[1]));
   assert.deepEqual(heights(withCut), [60, 100], "3 e 5 MQLs");
-  assert.ok(heights(mixed).every((h) => h === 6), "só as barras de 'sem dado'");
+  // Barra "sem dado" = altura 0% (sobra só a linha de 2px do min-h-0.5, commit a83b2ef).
+  assert.ok(heights(mixed).length === 2 && heights(mixed).every((h) => h === 0), "só as barras de 'sem dado'");
 });
