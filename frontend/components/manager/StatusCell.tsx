@@ -3,6 +3,8 @@
 import { useTranslations } from "next-intl";
 import React, { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatLocaleDate } from "@/lib/i18n/locale";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 import { isTerminalEntityStatus, useAdStatusControl, type AdEntityType } from "@/lib/hooks/useAdStatusControl";
 import { RankingsItem } from "@/lib/api/schemas";
@@ -51,6 +53,30 @@ export function StatusCell({ original, currentTab, packIds }: StatusCellProps) {
 
   // Ads arquivados/deletados na Meta: o gasto histórico permanece no pack (paridade
   // com o Gerenciador), mas não há ação possível — badge no lugar do toggle.
+  // Encerrado (201): a Meta ainda diz ACTIVE, mas a data final do conjunto/campanha
+  // passou. Ativar não faz nada (já está ativo) — o caminho é estender a data no Meta,
+  // por isso selo no lugar do toggle, com a data e o que fazer.
+  if (String(effectiveStatus || "").toUpperCase() === "ENDED") {
+    const endedAt = (original as any)?.ended_at as string | null | undefined;
+    const date = endedAt ? formatLocaleDate(endedAt, { day: "2-digit", month: "2-digit" }) : "";
+    return (
+      <div className="flex items-center justify-center w-full" onClick={(e) => e.stopPropagation()}>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge variant="outline" className="rounded-sm px-1 py-0 text-2xs font-medium text-muted-foreground cursor-help whitespace-nowrap">
+                {t("ended", { date })}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <p className="text-xs max-w-xs">{t("endedTooltip", { date, kind: entityType })}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </div>
+    );
+  }
+
   if (isTerminalEntityStatus(effectiveStatus)) {
     return (
       <div className="flex items-center justify-center w-full" onClick={(e) => e.stopPropagation()}>

@@ -78,6 +78,18 @@ Isso também explicava a variação por período: alargar a janela captura mais 
 
 ---
 
+## "Ativo" na Meta não quer dizer "veiculando" — conjunto com data final vencida continua ACTIVE
+
+**Sintoma (05/12/2026):** criativo com "28 / 827 anúncios" ativos e sparkline vazio nos últimos 5 dias. Conferido na API: os 28 estavam `ACTIVE` no anúncio, no conjunto e na campanha, sem `issues_info`, e sem nenhum gasto desde 09/11.
+
+**Causa:** os 28 conjuntos tinham `end_time` = 09/11 20:00. Passada a data final, a Meta para de veicular mas **não muda o `effective_status`** — não existe status de "encerrado". O único sinal é a data (`end_time` no conjunto, `stop_time` na campanha).
+
+**Decisão (migration 201):** a data vai para `parent_entities.end_time` no mesmo passe dos edges que já traz status/orçamento (zero chamadas novas), e o Manager compara com `now()` **na leitura** (`ENDED`, `ended_count`, `ended_at`; `active_count` deixa de contar o encerrado). Rejeitado: gravar `ENDED` como status — a data passa sozinha, e todo caminho de escrita (refresh, toggle, lote, sync ao focar) teria de reescrever o status na hora certa.
+
+**Regra derivada:** diante de "ativo mas sem gasto", olhar a data final do conjunto/campanha antes de suspeitar de coleta. E `ENDED` é status do Hookify, não da Meta: ativar um encerrado é no-op (já está ativo) — o caminho é estender a data.
+
+---
+
 ## O verify pós-write de status também mente — read-after-write de effective_status é eventualmente consistente
 
 **Data:** 2026-07-12 · status: **implementado (graph_api.py, facebook.py, useAdStatusControl.ts, BulkActionsBar.tsx); 209 testes backend + tsc/design-system clean**

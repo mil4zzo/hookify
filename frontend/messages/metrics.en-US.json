@@ -86,7 +86,8 @@
       "ACTIVE": "Active",
       "PAUSED": "Paused",
       "ADSET_PAUSED": "Paused (Ad set)",
-      "CAMPAIGN_PAUSED": "Paused (Campaign)"
+      "CAMPAIGN_PAUSED": "Paused (Campaign)",
+      "ENDED": "Ended"
     },
     "marginStatus": {
       "on_target": "On or above target",

@@ -144,6 +144,21 @@ test('"não é nenhum de" nega o conjunto inteiro', () => {
   assert.equal(rowMatchesRules(parado, semStatus("ADSET_PAUSED")), false);
 });
 
+test("encerrado (201): sai do Ativo e é um motivo próprio", () => {
+  // O caso real: 28 anúncios ACTIVE na Meta, todos de conjuntos com a data final
+  // vencida. A RPC já tira os encerrados de `active_count`; o filtro "Ativo" não
+  // pode trazê-los de volta, e "Encerrado" tem de achá-los.
+  const encerrado = { active_count: 0, paused_self_count: 314, adset_paused_count: 120, campaign_paused_count: 292, ended_count: 28 };
+  assert.equal(rowMatchesRules(encerrado, status("ACTIVE")), false);
+  assert.equal(rowMatchesRules(encerrado, status("ENDED")), true);
+  // com algum rodando, o ativo manda e o encerrado não aparece como motivo
+  const misto = { active_count: 2, paused_self_count: 0, adset_paused_count: 0, campaign_paused_count: 0, ended_count: 5 };
+  assert.equal(rowMatchesRules(misto, status("ENDED")), false);
+  // a linha que É a entidade (conjunto, campanha) lê o próprio status
+  assert.equal(rowMatchesRules({ effective_status: "ENDED", active_count: 0 }, status("ENDED")), true);
+  assert.equal(rowMatchesRules({ effective_status: "ENDED", active_count: 0 }, status("ACTIVE")), false);
+});
+
 test("nada marcado é pergunta em branco: não restringe", () => {
   const qualquer = { active_count: 0, paused_self_count: 3, adset_paused_count: 0, campaign_paused_count: 0 };
   assert.equal(rowMatchesRules(qualquer, status()), true);

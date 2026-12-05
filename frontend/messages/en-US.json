@@ -109,7 +109,9 @@
     "status": {
       "toggle": "{action, select, activate {Activate} other {Pause}} {kind, select, ad {ad} adset {ad set} other {campaign}}",
       "deleted": "Deleted",
-      "archived": "Archived"
+      "archived": "Archived",
+      "ended": "Ended {date}",
+      "endedTooltip": "The {kind, select, campaign {campaign} other {ad set}} end date passed on {date}. To deliver again, extend the date in Meta."
     },
     "slowLoading": {
       "title": "Wow, that's a lot of data!",
@@ -234,7 +236,8 @@
     "nameCell": {
       "adsets": "{count, plural, one {# ad set} other {# ad sets}}",
       "ads": "{active} / {total, plural, one {# ad} other {# ads}}",
-      "days": "ID: {id} ({count} days)"
+      "days": "ID: {id} ({count} days)",
+      "ended": "{count, plural, one {# ad ended} other {# ads ended}}: the ad set or campaign end date passed ({date}). To deliver again, extend the date in Meta."
     },
     "leadEconomics": {
       "noEconomics": "No lead economics set up on this ad's pack.",

@@ -842,6 +842,7 @@ def _fetch_present_parent_ids(sb: "Client", user_id: str) -> Tuple[set, set]:
 
 _PARENT_COMPARE_FIELDS = (
     "level", "account_id", "campaign_id", "daily_budget", "lifetime_budget", "budget_mode", "effective_status",
+    "end_time",
 )
 
 
@@ -854,6 +855,12 @@ def _normalize_parent_value(field: str, value: Any) -> Any:
         try:
             return int(str(value))
         except (TypeError, ValueError):
+            return None
+    if field == "end_time":
+        # o banco devolve "...+00:00", a projeção manda o mesmo instante em outra grafia
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
             return None
     return str(value).strip() or None
 
@@ -913,8 +920,9 @@ def upsert_parent_entities(
     campanha CBO idem); entidade AUSENTE do edge (deletada/arquivada) não é tocada.
 
     `entities` = shape de AdsEnricher.project_parent_entities:
-    {"campaigns": {id: {daily_budget, lifetime_budget, budget_mode, effective_status, account_id}},
-     "adsets":    {id: {daily_budget, lifetime_budget, campaign_id, effective_status, account_id}}}.
+    {"campaigns": {id: {daily_budget, lifetime_budget, budget_mode, effective_status, end_time, account_id}},
+     "adsets":    {id: {daily_budget, lifetime_budget, campaign_id, effective_status, end_time, account_id}}}.
+    end_time (201) = data final lida do edge; NULL = sem data. O Manager compara com now().
     Devolve quantos pais foram de fato gravados (novos ou com algum campo diferente).
     """
     if not user_id or not entities:
@@ -946,6 +954,7 @@ def upsert_parent_entities(
                     "lifetime_budget": entity.get("lifetime_budget"),
                     "budget_mode": entity.get("budget_mode"),
                     "effective_status": entity.get("effective_status"),
+                    "end_time": entity.get("end_time"),
                     "updated_at": now_iso,
                 }
             )

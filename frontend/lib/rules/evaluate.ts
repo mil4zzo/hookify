@@ -161,7 +161,8 @@ function matchesMultiSelect(rowValues: unknown, value: RuleConditionValue, opera
 
 /**
  * Em que situação a LINHA está, no vocabulário do Meta que o usuário lê no
- * Gerenciador: ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED.
+ * Gerenciador: ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED — mais ENDED (201), que é
+ * do Hookify: a Meta diz ACTIVE para o conjunto que passou da data final.
  *
  * DUAS LINHAS, DUAS LEITURAS — e quem decide é o DADO, não um parâmetro
  *   Linha que É a entidade (um anúncio, um conjunto, uma campanha): o status dela
@@ -189,6 +190,9 @@ const PAUSE_REASON_COUNTERS: { field: string; status: string }[] = [
   { field: "paused_self_count", status: "PAUSED" },
   { field: "adset_paused_count", status: "ADSET_PAUSED" },
   { field: "campaign_paused_count", status: "CAMPAIGN_PAUSED" },
+  // 201: ativo na Meta, mas o conjunto/campanha passou da data final. Não é pausa,
+  // mas responde a mesma pergunta: por que este grupo parou?
+  { field: "ended_count", status: "ENDED" },
 ];
 
 function resolveRowStatuses(row: RuleRow): Set<string> {

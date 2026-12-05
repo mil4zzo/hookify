@@ -778,6 +778,11 @@ export const RankingsItemSchema = z.object({
   paused_self_count: z.number().nullable().optional(),
   adset_paused_count: z.number().nullable().optional(),
   campaign_paused_count: z.number().nullable().optional(),
+  // Encerrados (migration 201): anúncio ativo na Meta cujo conjunto/campanha já passou
+  // da data final. Não entram em `active_count`; `ended_at` é a data final (no grupo, a
+  // mais recente). Nas abas de conjunto/campanha só `ended_at` vem.
+  ended_count: z.number().nullable().optional(),
+  ended_at: z.string().nullable().optional(),
   // Orçamento (abas por-conjunto/por-campanha, read-only): budget da PRÓPRIA entidade da
   // linha em SUBUNIDADE da moeda da conta (ex.: R$ 150,00 → 15000). NULL com budget_mode
   // preenchido = budget vive no outro nível (CBO/ABO); tudo NULL = ainda não sincronizado.

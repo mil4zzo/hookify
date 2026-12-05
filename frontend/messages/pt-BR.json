@@ -109,7 +109,9 @@
     "status": {
       "toggle": "{action, select, activate {Ativar} other {Pausar}} {kind, select, ad {anúncio} adset {conjunto} other {campanha}}",
       "deleted": "Excluído",
-      "archived": "Arquivado"
+      "archived": "Arquivado",
+      "ended": "Encerrado {date}",
+      "endedTooltip": "A data final {kind, select, campaign {da campanha} other {do conjunto}} passou em {date}. Para voltar a veicular, estenda a data no Meta."
     },
     "slowLoading": {
       "title": "Uau, muitos dados!",
@@ -234,7 +236,8 @@
     "nameCell": {
       "adsets": "{count, plural, one {# conjunto} other {# conjuntos}}",
       "ads": "{active} / {total, plural, one {# anúncio} other {# anúncios}}",
-      "days": "ID: {id} ({count} dias)"
+      "days": "ID: {id} ({count} dias)",
+      "ended": "{count, plural, one {# anúncio encerrado} other {# anúncios encerrados}}: a data final do conjunto ou da campanha passou ({date}). Para voltar a veicular, estenda a data no Meta."
     },
     "leadEconomics": {
       "noEconomics": "Sem economia do lead cadastrada no pack deste anúncio.",

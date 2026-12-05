@@ -197,12 +197,13 @@ test("registry: campo conhece o proprio tipo, operadores e valor inicial", () =>
   assert.deepEqual(getDefaultRuleValue("pack_ids"), []);
   assert.equal(getDefaultRuleValue("spend"), "");
 
-  // Status voltou a ser caixa de marcar (migration 138), com os rotulos do Meta.
+  // Status voltou a ser caixa de marcar (migration 138), com os rotulos do Meta;
+  // ENDED (201) e do Hookify: conjunto ativo com a data final vencida.
   assert.deepEqual(getDefaultRuleValue("status"), []);
   assert.ok(getRuleOperators("status").some((op) => op.value === "has_any"));
   assert.deepEqual(
     getRuleField("status")?.options?.map((o) => o.value),
-    ["ACTIVE", "PAUSED", "ADSET_PAUSED", "CAMPAIGN_PAUSED"],
+    ["ACTIVE", "PAUSED", "ADSET_PAUSED", "CAMPAIGN_PAUSED", "ENDED"],
   );
   assert.ok(getRuleOperators("ad_name").some((op) => op.value === "contains"));
 });

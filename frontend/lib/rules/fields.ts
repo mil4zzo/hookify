@@ -258,6 +258,7 @@ const DIMENSION_FIELDS: RuleField[] = [
       { value: "PAUSED", get label() { return translate("rules.status.PAUSED"); } },
       { value: "ADSET_PAUSED", get label() { return translate("rules.status.ADSET_PAUSED"); } },
       { value: "CAMPAIGN_PAUSED", get label() { return translate("rules.status.CAMPAIGN_PAUSED"); } },
+      { value: "ENDED", get label() { return translate("rules.status.ENDED"); } },
     ],
   },
   // Contagem de anúncios ativos do grupo. Só onde a linha agrega anúncios E a RPC
