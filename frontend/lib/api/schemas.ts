@@ -1272,6 +1272,19 @@ export const ChatProgressEntrySchema = z.object({
   error: z.string().optional(),
 })
 
+// Tabela que a tela desenha a partir do resultado da ferramenta (backend/app/services/chat/widgets.py).
+// O texto da resposta cita o id (`{{lista-1}}`) onde ela entra.
+export const ChatListWidgetSchema = z.object({
+  type: z.literal('lista_anuncios'),
+  id: z.string(),
+  colunas: z.array(z.object({ campo: z.string(), rotulo: z.string(), tipo: z.enum(['money', 'percent', 'number']) })),
+  linhas: z.array(z.record(z.string(), z.unknown())),
+  total: z.number().nullable().optional(),
+  ver_no_manager: z.string().optional(),
+  aviso: z.string().optional(),
+})
+export type ChatListWidget = z.infer<typeof ChatListWidgetSchema>
+
 export const ChatToolCallSchema = z.object({
   tool: z.string(),
   input: z.record(z.string(), z.unknown()),
@@ -1279,6 +1292,8 @@ export const ChatToolCallSchema = z.object({
   rows: z.number().nullable().optional(),
   output_summary: z.string().optional(),
   error: z.string().optional(),
+  // Widget de forma inesperada (versão nova do backend) some, não derruba a conversa.
+  widget: ChatListWidgetSchema.optional().catch(undefined),
 })
 
 export const ChatMessageSchema = z.object({

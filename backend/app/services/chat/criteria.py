@@ -94,7 +94,7 @@ DIMENSION_FIELD_LABELS: dict[str, str] = {
 
 # Metricas que dependem do evento da conversa: sem evento, a tela le "sem dado"
 # (getResultsForActionType devolve null sem actionType) e a view le 0.
-_EVENT_METRICS = frozenset({"results", "cpr", "page_conv"})
+EVENT_METRICS = frozenset({"results", "cpr", "page_conv"})
 
 # Metricas que o CRITERIO nao consegue aplicar: a economia do lead (179/184) so existe na
 # ferramenta get_lead_economics (conta em Python sobre o cadastro de cada pack), e o
@@ -123,6 +123,7 @@ class MetricSpec:
     label: str
     formula: str
     ratio: bool      # `ratio` no dicionario = formatKind ratioPercent na tela (0-1)
+    money: bool = False   # "Em `moeda`" no dicionario
 
 
 @lru_cache(maxsize=1)
@@ -139,7 +140,7 @@ def metric_specs() -> dict[str, MetricSpec]:
             continue
         label = _LABEL.search(body)
         out[key] = MetricSpec(key, label.group(1).strip() if label else key,
-                              formula.group(1).strip(), "`ratio`" in body)
+                              formula.group(1).strip(), "`ratio`" in body, "`moeda`" in body)
     return out
 
 
@@ -511,7 +512,7 @@ def _metric_leaf(field_id: str, node: dict, ctx: _Ctx) -> tuple[str, Optional[st
     if spec is None:
         return "true", None              # fora do registro: a tela ignora a condicao
 
-    expr = "NULL::numeric" if (field_id in _EVENT_METRICS and not ctx.has_event) else spec.formula
+    expr = "NULL::numeric" if (field_id in EVENT_METRICS and not ctx.has_event) else spec.formula
     op = str(node.get("operator") or "")
     if op == "is_empty":
         return f"(({expr}) is null)", f"{spec.label} não se aplica"

@@ -25,7 +25,8 @@ from typing import Any, Callable, Optional
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
 from app.services import lead_economics as le
-from app.services.chat.manager_link import manager_link
+from app.services.chat.manager_link import manager_link, rule_tree
+from app.services.chat import widgets
 from app.services.chat.sandbox import cap_rows
 from app.services.chat.scope import ChatScope
 from app.services.manager_columns import as_row_payload
@@ -56,6 +57,8 @@ _LINK_FIELD = {"margem": "lead_margin", "cpl_max": "cpl_ceiling", "cpl_real": "c
 _LINK_NAME = {"campanha_contem": "campaign_name", "conjunto_contem": "adset_name", "anuncio_contem": "ad_name"}
 _LINK_NAMES_BY_GROUP = {"anuncio": {"anuncio_contem"}, "conjunto": {"conjunto_contem", "campanha_contem"},
                         "campanha": {"campanha_contem"}}
+_WIDGET_COLUMNS = [("gasto", "Gasto", "money"), ("leads_com_nota", "Leads com nota", "number"),
+                   ("cpl_max", "CPL Max", "money"), ("cpl_real", "CPL Real", "money"), ("margem_pct", "Margem", "percent")]
 _REASONS = {
     "no-economics": "pack_sem_cadastro",
     "mixed-economics": "packs_com_cadastros_diferentes",
@@ -552,7 +555,7 @@ def _link(scope: ChatScope, period: tuple[date, date], group: str, inp: dict, si
     if situations:
         back = {v: k for k, v in _STATUS.items()}
         rules.append({"field": "lead_margin_status", "operator": "has_any", "value": sorted(back[s] for s in situations)})
-    out = {"ver_no_manager": manager_link(scope, *period, tab=_LINK_TAB[group], rules=rules)}
+    out = {"ver_no_manager": manager_link(scope, *period, tab=_LINK_TAB[group], rules=rule_tree(rules))}
     if left_out:
         out["ver_no_manager_aviso"] = ("O link abre sem parte dos filtros (meta, ou nome de outro nivel), "
                                        "entao la aparecem mais linhas que aqui.")
@@ -582,4 +585,10 @@ async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any
         msg = "A consulta passou do tempo limite do banco. Encurte o periodo ou filtre por nome (campanha_contem, conjunto_contem, anuncio_contem)."
         return outcome_cls(TOOL_NAME, False, {"error": msg}, _ms(), purpose, error="57014", input_summary=summary)
     rows = len(payload.get("linhas") or []) if "linhas" in payload else len(payload.get("periodos") or [])
-    return outcome_cls(TOOL_NAME, True, payload, _ms(), purpose, rows=rows, input_summary=summary)
+    # O link vai no rodapé da tabela que a tela desenha; o modelo não precisa dele.
+    link = payload.pop("ver_no_manager", None)
+    widget = None
+    if link and "linhas" in payload:
+        total = payload.get("passaram_no_filtro", payload.get("com_conta"))
+        widget = widgets.ad_list(_WIDGET_COLUMNS, payload["linhas"], total, link, payload.get("ver_no_manager_aviso"))
+    return outcome_cls(TOOL_NAME, True, payload, _ms(), purpose, rows=rows, input_summary=summary, widget=widget)

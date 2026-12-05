@@ -16,6 +16,7 @@ import { logger } from "@/lib/utils/logger";
 import { useFilters } from "@/lib/hooks/useFilters";
 import { useFiltersStore } from "@/lib/store/filters";
 import { readManagerLinkRules, readManagerLinkScope, readManagerLinkTab } from "@/lib/manager/managerLink";
+import type { RuleTree } from "@/lib/rules/types";
 import { useMqlCutByPack } from "@/lib/hooks/useMqlLeadscore";
 import { resolveRowMqlCut } from "@/lib/utils/mqlMetrics";
 import { useStatusFocusSync } from "@/lib/hooks/useStatusFocusSync";
@@ -110,9 +111,9 @@ function ManagerPageContent() {
   const [cellMode, setCellMode] = useState<ManagerCellMode>(() => readManagerCellMode());
 
   // ── Search params → initial filters ───────────────────────────────────────
-  const initialFilters = useMemo(() => {
+  const initialRules = useMemo((): RuleTree | undefined => {
     const linkRules = readManagerLinkRules(searchParams);
-    if (linkRules.length > 0) return linkRules;
+    if (linkRules) return linkRules;
     const filter = searchParams.get("filter");
     const value = searchParams.get("value");
     const tab = searchParams.get("tab");
@@ -126,7 +127,7 @@ function ManagerPageContent() {
       };
       const expectedTab = validTabMap[filter];
       if (expectedTab && expectedTab === tab) {
-        return [{ id: filter, value }];
+        return { logic: "AND", conditions: [{ id: `url_${filter}`, type: "condition", field: filter, operator: "contains", value }] };
       }
     }
     return undefined;
@@ -428,7 +429,7 @@ function ManagerPageContent() {
           isError={!!managerError && !loading && packsReady}
           onRetry={refetchManager}
           serverTotal={(managerData as any)?.pagination?.total ?? null}
-          initialFilters={initialFilters}
+          initialRules={initialRules}
           averagesOverride={(() => {
             // "Média do conjunto" (headers + dialog de detalhe) = média PONDERADA de TODOS
             // os ads do pack (backend `averages`) — a média real que bate com o Meta. Não usar

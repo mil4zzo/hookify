@@ -275,11 +275,11 @@ class TestLeadEconomicsTool(unittest.TestCase):
         self.assertNotIn("(", url)  # parêntese cru fecharia o link do markdown
         q = parse_qs(urlsplit(url).query)
         self.assertEqual((q["packs"], q["inicio"], q["fim"], q["tab"]), (["p1,p2"], ["2026-11-01"], ["2026-11-30"], ["por-conjunto"]))
-        self.assertEqual(json.loads(q["regras"][0]), [
-            {"field": "campaign_name", "operator": "contains", "value": "Black (BF)"},
-            {"field": "lead_margin", "operator": ">", "value": "10"},
-            {"field": "lead_margin_status", "operator": "has_any", "value": ["loss"]},
-        ])
+        self.assertEqual(json.loads(q["regras"][0]), {"logic": "AND", "conditions": [
+            {"type": "condition", "field": "campaign_name", "operator": "contains", "value": "Black (BF)"},
+            {"type": "condition", "field": "lead_margin", "operator": ">", "value": "10"},
+            {"type": "condition", "field": "lead_margin_status", "operator": "has_any", "value": ["loss"]},
+        ]})
         self.assertNotIn("ver_no_manager_aviso", out)
         # Meta não é campo da tela, e nome de anúncio num agrupamento por conjunto corta outra coisa.
         out = _run(self.scope, self.sb, agrupar_por="conjunto", anuncio_contem="x",
@@ -287,6 +287,19 @@ class TestLeadEconomicsTool(unittest.TestCase):
         self.assertNotIn("regras", parse_qs(urlsplit(out["ver_no_manager"]).query))
         self.assertIn("ver_no_manager_aviso", out)
         self.assertNotIn("ver_no_manager", _run(self.scope, self.sb, agrupar_por="pack"))
+
+    def test_execute_leva_o_link_para_o_widget(self):
+        from app.services.chat.tools import ToolOutcome
+
+        o = asyncio.run(tool.execute(self.scope, self.sb, {"inicio": "2026-11-01", "fim": "2026-11-30", "limite": 1}, ToolOutcome))
+        self.assertTrue(o.ok, o.error)
+        self.assertNotIn("ver_no_manager", o.payload)  # o botao e do widget, o modelo nao monta link
+        w = o.widget
+        self.assertTrue(w["ver_no_manager"].startswith("/manager?"))
+        self.assertEqual(w["total"], o.payload["com_conta"])
+        self.assertEqual(len(w["linhas"]), 1)
+        self.assertEqual(set(w["linhas"][0]) - {"nome"}, {c["campo"] for c in w["colunas"]} & set(w["linhas"][0]))
+        self.assertIn("widget", o.tool_call_entry())
 
     def test_196_embrulha_a_funcao_do_manager(self):
         self.assertEqual(tool.WRAPPED_MANAGER_RPC, config.ANALYTICS_MANAGER_COLUMNS_RPC)

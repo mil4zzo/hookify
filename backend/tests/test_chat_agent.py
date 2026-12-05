@@ -135,6 +135,18 @@ class TestHappyPath(unittest.TestCase):
         self.assertEqual(len(marked), 1)
         self.assertEqual(marked[0][0], len(msgs) - 1)   # o ultimo turno
 
+    def test_cada_widget_da_mensagem_ganha_um_id_que_o_modelo_cita(self):
+        ask = {"inicio": "2026-08-01", "fim": "2026-08-31"}
+        llm = FakeLLM([reply_tool("list_ads", ask), reply_tool("run_query", {"sql": "select 1", "purpose": "x"}),
+                       reply_tool("list_ads", ask), reply_text("{{lista-1}}\n\n{{lista-2}}")])
+        store = FakeStore()
+        rows = QueryResult([{"nome": "A", "spend": 1.0, "_total": 1, "_pos": 1}], None, 1)
+        with _Harness(query_result=rows):
+            run(job(), llm, store)
+        calls = store.messages[MSG]["tool_calls"]
+        self.assertEqual([c.get("widget", {}).get("id") for c in calls], ["lista-1", None, "lista-2"])
+        self.assertIn('"widget": "lista-2"', llm.calls[3]["messages"][-1]["content"][0]["content"])
+
     def test_no_title_when_conversation_already_has_one(self):
         llm = FakeLLM([reply_text("Resposta direta sem consulta.")])
         store = FakeStore()
@@ -367,7 +379,7 @@ class TestHistory(unittest.TestCase):
         self.assertIn("Meu pack", sys_text)
         self.assertNotIn(ACTOR, sys_text)
         self.assertNotIn(PACK, sys_text)
-        self.assertEqual([t["name"] for t in llm.calls[0]["tools"]], ["run_query", "get_creatives", "get_transcripts", "get_lead_economics"])
+        self.assertEqual([t["name"] for t in llm.calls[0]["tools"]], ["run_query", "get_creatives", "get_transcripts", "get_lead_economics", "list_ads"])
 
 
 class TestTitle(unittest.TestCase):

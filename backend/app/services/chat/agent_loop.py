@@ -37,7 +37,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from app.core import config
-from app.services.chat import brakes, criteria as criteria_mod, scope as scope_mod, tools
+from app.services.chat import brakes, criteria as criteria_mod, scope as scope_mod, tools, widgets
 from app.services.chat.llm_client import (
     LLMClient,
     LLMError,
@@ -133,6 +133,12 @@ def history_messages(rows: list[dict], max_chars: int) -> list[dict]:
                 if isinstance(tc, dict) and tc.get("tool") == "run_query" and isinstance(tc.get("input"), dict)
             ]
             sqls = [s for s in sqls if s][:3]
+            # `{{lista-1}}` vira a tabela que a pessoa viu: sem isso a pergunta seguinte
+            # ("e o segundo da lista?") nao teria a lista.
+            for tc in r.get("tool_calls") or []:
+                w = tc.get("widget") if isinstance(tc, dict) else None
+                if isinstance(w, dict) and w.get("id"):
+                    text = text.replace("{{" + str(w["id"]) + "}}", widgets.as_text(w))
             if sqls:
                 text += "\n\n[Consultas usadas nesta resposta]\n" + "\n".join(f"```sql\n{s}\n```" for s in sqls)
             turns.append(("assistant", text))
@@ -404,6 +410,10 @@ async def _run(job: MessageJob, state: RunState, *, llm: LLMClient, store: ChatS
         results: list[dict] = []
         for use in reply.tool_uses:
             outcome = await tools.execute_tool(use.name, use.input, sc, sb)
+            if outcome.widget is not None:
+                wid = f"lista-{sum(1 for c in state.tool_calls if c.get('widget')) + 1}"
+                outcome.widget["id"] = wid
+                outcome.payload["widget"] = wid
             state.progress.append(outcome.progress_entry(len(state.progress) + 1))
             state.tool_calls.append(outcome.tool_call_entry())
             results.append({

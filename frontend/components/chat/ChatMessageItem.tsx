@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { InlineNotice } from "@/components/common/States";
 import type { ChatMessage } from "@/lib/api/schemas";
 import { describeMessageOutcome } from "@/lib/chat/format";
+import { splitByWidgets } from "@/lib/chat/widgets";
+import { ChatListWidget } from "./ChatListWidget";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatMessageFeedback } from "./ChatMessageFeedback";
 import { ChatProgress } from "./ChatProgress";
@@ -79,7 +81,9 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
           {/* Acima da resposta, como nos chats que o usuario ja usa: primeiro o "pensou
               por", depois o texto. Embaixo, virava rodape que ninguem lia. */}
           <ChatProgress message={message} modelLabelOf={modelLabelOf} />
-          <ChatMarkdown content={message.content} />
+          {splitByWidgets(message.content, message).map((seg, i) =>
+            seg.kind === "text" ? <ChatMarkdown key={i} content={seg.text} /> : <ChatListWidget key={seg.widget.id} widget={seg.widget} />,
+          )}
         </div>
       )}
       {!pending && !message.content && message.progress.length > 0 && <ChatProgress message={message} modelLabelOf={modelLabelOf} />}

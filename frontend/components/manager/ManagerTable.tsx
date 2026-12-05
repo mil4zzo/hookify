@@ -57,7 +57,8 @@ import {
   toggleManagerBelowTargetFilter,
 } from "@/lib/manager/managerRules";
 import { hasBelowTargetFilter } from "@/lib/rules/leadMarginFilter";
-import { isEmptyRuleTree, type RuleConditionLeaf, type RuleTree } from "@/lib/rules/types";
+import { isEmptyRuleTree, type RuleTree } from "@/lib/rules/types";
+import { LEAD_MARGIN_STATUS_FIELD_ID } from "@/lib/rules/fields";
 import type { RuleNameDictionary } from "@/lib/rules/evaluate";
 import { buildGroupedMetricBaseSeries, formatManagerAverageValue, type ManagerAverages } from "@/lib/metrics";
 import { isManagerColumnAvailable, loadManagerColumnPreferences, normalizeManagerColumnOrder, saveManagerColumnPreferences, type ManagerColumnPreferences } from "@/components/manager/managerColumnPreferences";
@@ -141,7 +142,8 @@ interface ManagerTableProps {
   /** Refaz a requisição que falhou — botão "Tentar de novo" do estado de erro. */
   onRetry?: () => void;
   /** Filtros iniciais a serem aplicados (ex: vindos de query params da URL) */
-  initialFilters?: Array<{ id: string; value: any; operator?: string }>;
+  /** Filtro de entrada (link do chat, busca global): aplicado uma vez, liga as colunas que ele filtra. */
+  initialRules?: RuleTree;
   /**
    * `pagination.total` da RPC: quantos grupos existem de fato no período. Quando
    * maior que o que chegou, a FilterBar avisa que a tabela está truncada — filtro
@@ -174,7 +176,7 @@ const MANAGER_TABS = [
 
 // ExpandedChildrenRow / CampaignChildrenRow são reusados como conteúdo do ManagerDrillModal.
 
-export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange, adsIndividual, isLoadingIndividual, adsAdset, isLoadingAdset, adsCampaign, isLoadingCampaign, actionType = "", selectedPackIds = [], endDate, dateStart, dateStop, availableConversionTypes = [], cellMode = "trend", onCellModeChange, averagesOverride, hasSheetIntegration = false, customColumns = EMPTY_CUSTOM_COLUMNS, names, isLoading = false, isError = false, onRetry, initialFilters, onVisibleGroupKeysChange, serverTotal }: ManagerTableProps) {
+export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange, adsIndividual, isLoadingIndividual, adsAdset, isLoadingAdset, adsCampaign, isLoadingCampaign, actionType = "", selectedPackIds = [], endDate, dateStart, dateStop, availableConversionTypes = [], cellMode = "trend", onCellModeChange, averagesOverride, hasSheetIntegration = false, customColumns = EMPTY_CUSTOM_COLUMNS, names, isLoading = false, isError = false, onRetry, initialRules, onVisibleGroupKeysChange, serverTotal }: ManagerTableProps) {
   const t = useTranslations("manager");
   const tBulk = useTranslations("manager.bulk");
   const tTabs = useTranslations("manager.tabs");
@@ -642,27 +644,24 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
     }
   }, [rules, globalFilter, currentTab]);
 
-  // Aplicar filtros iniciais (ex: vindos de query params da URL)
-  const initialFiltersAppliedRef = useRef(false);
+  // Aplicar o filtro de entrada (query params da URL: link do chat ou busca global).
+  const initialRulesAppliedRef = useRef(false);
   useEffect(() => {
-    if (initialFilters && initialFilters.length > 0 && !initialFiltersAppliedRef.current) {
-      // Vem da busca global (?filter=campaign_name&value=X): vira uma folha de
-      // texto "contém". O contrato da URL não mudou — só o formato interno.
-      const conditions: RuleConditionLeaf[] = initialFilters.map((filter, index) => ({
-        id: `url_${index}_${filter.id}`,
-        type: "condition",
-        field: filter.id,
-        operator: filter.operator ?? "contains",
-        value: filter.value,
-      }));
-
-      setRules({ logic: "AND", conditions });
-      initialFiltersAppliedRef.current = true;
-    } else if (!initialFilters || initialFilters.length === 0) {
-      // Resetar flag quando não há mais filtros iniciais
-      initialFiltersAppliedRef.current = false;
+    if (!initialRules || isEmptyRuleTree(initialRules)) {
+      initialRulesAppliedRef.current = false;
+      return;
     }
-  }, [initialFilters]);
+    if (initialRulesAppliedRef.current) return;
+    setRules(initialRules);
+    // Coluna oculta poda a condição dela (`pruneRulesForVisibleFields`): o filtro que chega
+    // liga as colunas que cita, senão "Hook > 20%" sumiria calado e a lista viria inteira.
+    const wanted = [...getFilteredFieldIds(initialRules)].map((f) => (f === LEAD_MARGIN_STATUS_FIELD_ID ? "lead_margin" : f));
+    setActiveColumns((prev) => {
+      const missing = wanted.filter((f) => !isManagerRuleFieldVisible(f, prev) && isManagerRuleFieldVisible(f, new Set([f])));
+      return missing.length ? new Set([...prev, ...(missing as ManagerColumnType[])]) : prev;
+    });
+    initialRulesAppliedRef.current = true;
+  }, [initialRules, setActiveColumns]);
 
   // Os dados já vêm agregados do servidor quando pais; não re-agregar aqui
   // Aplicar filtro de busca pelo nome do anúncio
