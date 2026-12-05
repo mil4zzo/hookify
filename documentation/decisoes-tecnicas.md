@@ -5640,3 +5640,40 @@ um job pré-carregar some no primeiro refresh; (2) "frio" não é só a primeira
 0,45–0,85 ms, então o tempo frio ≈ páginas lidas × ~0,7 ms. Otimizar a primeira carga =
 ler menos páginas (ex.: a 198, que tirou 14 mil páginas de `ads` do dicionário de nomes),
 não pré-carregar.
+
+---
+
+## 2026-12-05 — Desistir não cancela: a consulta abandonada segue até o teto
+
+**Incidente.** Manager com 13 packs × 7 semanas, banco frio. A aba voltou ao foco, o
+carimbo de frescor avançou (packs atualizados à tarde) e o Manager buscou de novo; ~2 s
+depois a página foi recarregada e pediu a MESMA consulta. As duas rodaram juntas no disco
+e morreram nos 20 s. Sozinha, 1 minuto depois: 5,3 s.
+
+**Medido:** abortar a chamada HTTP ao PostgREST com 1,5 s não para nada — a consulta
+seguiu ativa no `pg_stat_activity` até o teto do papel. A rota do backend também não
+para (thread presa na chamada). O `statement_timeout` é hoje o único freio de uma
+consulta que ninguém vai ler.
+
+**Não é o status-sync:** os UPDATEs de status leem ~10 páginas por lote de 200 anúncios
+(~400 páginas para 8 mil anúncios), contra 8,4 mil páginas da consulta do Manager. O custo
+real do status-sync é outro: quando acha mudança, refaz a consulta inteira do Manager
+para atualizar uma coluna (visto às 20:06 e 20:12 do mesmo dia).
+
+**O que entrou (migration 202 + backend):** a consulta do Manager sai com uma etiqueta
+aleatória (`x-hk-req`); uma função que o PostgREST roda antes de toda chamada
+(`hk_tag_request`, configurada como `pgrst.db_pre_request` do `authenticator`) copia a
+etiqueta para o `application_name` da transação; quando o navegador desiste, o
+middleware de desconexão chama `cancel_tagged_request` (só `service_role`). Medido em
+produção: a consulta lenta, cancelada aos 1,5 s, parou em 1,55 s em vez de seguir até
+o teto. Cuidado que custou um erro no primeiro teste: com o filtro e o
+`pg_cancel_backend` no mesmo WHERE, o planejador avaliou o cancelamento em sessão de
+superusuário (42501) — o filtro vai num CTE `materialized` antes.
+
+**Status-sync:** passa a esperar a carga em voo terminar e invalida com
+`cancelRefetch: false`. Antes, achar status mudado no meio da carga fria a cancelava e
+recomeçava do zero. **Rejeitado por ora:** corrigir só as linhas no navegador. A linha
+por nome de anúncio é um agregado (contagem de ativos, pausados por si/conjunto/campanha,
+encerrados) e o "Encerrado" da 201 é calculado na leitura; a resposta não traz os
+anúncios de cada linha, então seria uma segunda cópia da regra no navegador. A nova
+busca acontece logo depois da carga, com o dado em memória (~3 s, sem risco de teto).

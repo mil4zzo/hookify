@@ -11,6 +11,25 @@ import { logger } from "@/lib/utils/logger";
 const CLIENT_TTL_MS = 5 * 60 * 1000;
 // Delay no mount: não competir com o carregamento inicial da página (rankings em voo).
 const MOUNT_DELAY_MS = 3000;
+// Teto da espera pela carga em voo antes de invalidar (ver esperarCargaTerminar).
+const ESPERA_CARGA_MAX_MS = 60_000;
+
+/**
+ * Espera a consulta do Manager em voo terminar antes de invalidar o cache.
+ *
+ * Invalidar com a carga no meio a CANCELA e recomeça do zero (o padrão do TanStack é
+ * cancelRefetch) — na carga fria da manhã, o status mudado da noite jogava fora 15 s
+ * de disco e repetia tudo. Esperar também garante que a resposta em voo, pedida
+ * antes de o status ser gravado, não fique valendo com o status velho.
+ */
+export async function esperarCargaTerminar(
+  emVoo: () => number,
+  dormir: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  limiteMs: number = ESPERA_CARGA_MAX_MS,
+): Promise<void> {
+  const fim = Date.now() + limiteMs;
+  while (emVoo() > 0 && Date.now() < fim) await dormir(500);
+}
 
 /**
  * Sync de status on-focus: ao montar a página e ao voltar o foco/visibilidade da aba,
@@ -60,18 +79,21 @@ export function useStatusFocusSync(): void {
       if (res.synced.length > 0) {
         const changedAds = typeof res.changed_ads === "number" ? res.changed_ads : null;
         const changedParents = typeof res.changed_parents === "number" ? res.changed_parents : null;
+        if (changedAds !== 0 || changedParents !== 0) {
+          await esperarCargaTerminar(() => qc.isFetching({ queryKey: ["analytics", "rankings"] }));
+        }
         // O marco vem antes: a invalidação só alcança o que está em memória, e um período
         // visitado antes (só no disco) voltaria com o status da hora em que foi buscado.
         if (changedAds === null || changedAds > 0) {
           markAnalyticsChanged("all");
-          await qc.invalidateQueries({ queryKey: ["analytics", "rankings"], refetchType: "active" });
+          await qc.invalidateQueries({ queryKey: ["analytics", "rankings"], refetchType: "active" }, { cancelRefetch: false });
         } else if (changedParents === null || changedParents > 0) {
           markAnalyticsChanged("parents");
           await qc.invalidateQueries({
             queryKey: ["analytics", "rankings"],
             refetchType: "active",
             predicate: (q) => q.queryKey[4] === "adset_id" || q.queryKey[4] === "campaign_id",
-          });
+          }, { cancelRefetch: false });
         }
       }
     } catch (e) {

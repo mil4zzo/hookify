@@ -459,3 +459,64 @@ class TestOptInDoHelperCompartilhado:
             assert "_entity_payload(" in src, f"{rota.__name__} nao passa pelo read model"
             assert "ad_metrics" not in src, f"{rota.__name__} voltou a ler ad_metrics cru"
 
+
+
+class TestCancelamentoNoBanco:
+    """Migration 202: desligar no meio da consulta cancela a consulta NO BANCO.
+
+    Sem isto o F5 no meio da carga fria deixava a consulta antiga rodando até o
+    teto, disputando disco com a nova (incidente de 2026-12-05).
+    """
+
+    def _app(self, visto: dict):
+        app = FastAPI()
+
+        @app.get("/rankings")
+        def rankings():  # síncrona: a thread fica presa "na chamada ao banco"
+            import time
+
+            with client_disconnect.cancel_db_on_disconnect() as tag:
+                visto["tag"] = tag
+                time.sleep(0.3)
+            return {"ok": True}
+
+        app.add_middleware(ClientDisconnectMiddleware)
+        return app
+
+    def _rodar_com(self, monkeypatch, desconectar_apos):
+        import threading
+
+        cancelados: list = []
+        evento = threading.Event()
+
+        def _falso(tag):
+            cancelados.append(tag)
+            evento.set()
+
+        monkeypatch.setattr(client_disconnect, "_cancel_tagged", _falso)
+        visto: dict = {}
+        _rodar(_dirigir(self._app(visto), desconectar_apos=desconectar_apos))
+        evento.wait(timeout=2 if desconectar_apos is not None else 0.2)
+        return visto, cancelados
+
+    def test_desligar_cancela_a_consulta_etiquetada(self, monkeypatch):
+        visto, cancelados = self._rodar_com(monkeypatch, desconectar_apos=0.05)
+        assert visto["tag"] and len(visto["tag"]) == 32
+        assert cancelados == [visto["tag"]]
+
+    def test_cliente_presente_nao_cancela(self, monkeypatch):
+        visto, cancelados = self._rodar_com(monkeypatch, desconectar_apos=None)
+        assert visto["tag"]
+        assert cancelados == []
+
+    def test_fora_de_request_nao_etiqueta(self):
+        with client_disconnect.cancel_db_on_disconnect() as tag:
+            assert tag is None
+
+    def test_rota_do_manager_manda_a_etiqueta(self):
+        import inspect
+
+        from app.routes import analytics
+
+        fonte = inspect.getsource(analytics._get_rankings_v161_raw)
+        assert "cancel_db_on_disconnect()" in fonte and '"x-hk-req"' in fonte

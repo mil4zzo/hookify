@@ -58,8 +58,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Optional
+from typing import Iterator, Optional
 
 from app.core.config import CLIENT_DISCONNECT_ABORT_ENABLED
 
@@ -74,10 +76,13 @@ class _Liveness:
     sincronizacao extra -- e um unico bool, escrito por um unico escritor.
     """
 
-    __slots__ = ("disconnected",)
+    __slots__ = ("disconnected", "on_disconnect")
 
     def __init__(self) -> None:
         self.disconnected = False
+        # Chamados no event loop ao ver a desconexao (cancelar a consulta no banco).
+        # Devem ser rapidos: quem faz I/O abre a propria thread.
+        self.on_disconnect: list = []
 
 
 current_liveness: ContextVar[Optional[_Liveness]] = ContextVar("current_liveness", default=None)
@@ -160,6 +165,59 @@ def abort_if_client_gone(stage: str) -> None:
         raise ClientGone(stage)
 
 
+def _cancel_tagged(tag: str) -> None:
+    """Cancela no banco a consulta etiquetada (migration 202). Roda numa thread propria.
+
+    Segunda tentativa 1 s depois: a desconexao pode chegar enquanto a chamada ainda
+    espera conexao no PostgREST, antes de a consulta existir no banco.
+    """
+    import time
+
+    from app.core.supabase_client import get_supabase_service
+
+    for tentativa in (1, 2):
+        try:
+            res = get_supabase_service().rpc("cancel_tagged_request", {"p_tag": tag}).execute()
+            if res.data:
+                logger.info("[client_disconnect] consulta abandonada cancelada no banco (tag=%s...)", tag[:8])
+                return
+        except Exception:  # noqa: BLE001 - best-effort: o teto do papel ainda a encerra
+            logger.warning("[client_disconnect] falha ao cancelar consulta abandonada", exc_info=True)
+            return
+        if tentativa == 1:
+            time.sleep(1.0)
+
+
+@contextmanager
+def cancel_db_on_disconnect() -> Iterator[Optional[str]]:
+    """Etiqueta para o cabecalho `x-hk-req` de UMA chamada ao PostgREST.
+
+    Se o cliente desligar enquanto o bloco roda, a consulta etiquetada e cancelada no
+    banco -- sem isso ela segue ate o statement_timeout, porque nem o PostgREST nem a
+    thread presa na chamada a interrompem (medido em 2026-12-05). `None` fora de um
+    request HTTP (job, script, teste): nada a cancelar, nao mandar cabecalho.
+    """
+    state = current_liveness.get()
+    if state is None:
+        yield None
+        return
+    tag = uuid.uuid4().hex
+
+    def _disparar() -> None:
+        threading.Thread(target=_cancel_tagged, args=(tag,), daemon=True).start()
+
+    state.on_disconnect.append(_disparar)
+    if state.disconnected:  # desligou entre a ultima checagem e o registro
+        _disparar()
+    try:
+        yield tag
+    finally:
+        try:
+            state.on_disconnect.remove(_disparar)
+        except ValueError:
+            pass
+
+
 def get_stats() -> dict:
     """Snapshot para /health. Valores sao POR PROCESSO (x4 com --workers 4).
 
@@ -209,6 +267,11 @@ class ClientDisconnectMiddleware:
                 message = await receive()
                 if message.get("type") == "http.disconnect":
                     state.disconnected = True
+                    for callback in list(state.on_disconnect):
+                        try:
+                            callback()
+                        except Exception:  # noqa: BLE001 - best-effort, nunca derruba o request
+                            logger.warning("[client_disconnect] callback de desconexao falhou", exc_info=True)
                     await queue.put(message)
                     return
                 await queue.put(message)

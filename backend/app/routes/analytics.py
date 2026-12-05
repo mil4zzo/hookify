@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.core.supabase_client import get_supabase_for_user, get_supabase_service
 from app.core.supabase_retry import with_postgrest_retry
 from app.core.db_concurrency import db_slot
-from app.core.client_disconnect import ClientGone, abort_if_client_gone
+from app.core.client_disconnect import ClientGone, abort_if_client_gone, cancel_db_on_disconnect
 from app.core.auth import get_current_user
 from fastapi.responses import JSONResponse, Response
 from postgrest.exceptions import APIError
@@ -718,8 +718,15 @@ def _get_rankings_v161_raw(
     with db_slot("rankings_v161_rpc"):
         abort_if_client_gone("rankings:rpc_principal")
         rb = sb.rpc(_config.ANALYTICS_MANAGER_COLUMNS_RPC, params)
-        r = rb.session.request(rb.http_method, rb.path, json=rb.json, params=rb.params, headers=rb.headers)
+        headers = rb.headers.copy()
+        # F5 ou troca de filtro no meio da carga: sem a etiqueta a consulta segue no
+        # banco até o teto, disputando disco com a que a substitui (202).
+        with cancel_db_on_disconnect() as tag:
+            if tag:
+                headers["x-hk-req"] = tag
+            r = rb.session.request(rb.http_method, rb.path, json=rb.json, params=rb.params, headers=headers)
     if not r.is_success:
+        abort_if_client_gone("rankings:rpc_cancelada")
         try:
             erro = r.json()
         except ValueError:
