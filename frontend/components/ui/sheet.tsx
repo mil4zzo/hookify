@@ -21,12 +21,13 @@ const SheetOverlay = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Ov
 ));
 SheetOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
-const sheetVariants = cva("fixed z-modal flex flex-col gap-0 bg-card shadow-elevation-overlay outline-none transition ease-in-out data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:duration-300", {
+const sheetVariants = cva("fixed z-modal flex flex-col gap-0 bg-card shadow-elevation-overlay outline-none focus-visible:!outline-none transition ease-in-out data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:duration-300", {
   variants: {
     side: {
       right: "inset-y-0 right-0 h-full w-full border-l border-border data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-[480px]",
       left: "inset-y-0 left-0 h-full w-full border-r border-border data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left sm:max-w-[480px]",
       full: "inset-0 h-full w-full data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+      center: "inset-0 m-auto h-[min(85vh,860px)] w-[min(92vw,1120px)] overflow-hidden rounded-lg border border-border data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
     },
   },
   defaultVariants: { side: "right" },

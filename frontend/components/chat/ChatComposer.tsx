@@ -6,6 +6,7 @@ import { IconArrowUp, IconPlayerStopFilled } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils/cn";
 
 interface ChatComposerProps {
   disabled: boolean;
@@ -88,7 +89,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
 
   return (
     <div className="bg-background px-3 pb-3">
-      <div className="mx-auto w-full max-w-3xl rounded-md border border-surface-2 bg-card focus-within:border-primary">
+      <div className={cn("mx-auto w-full max-w-3xl rounded-md border border-surface-2 bg-card focus-within:border-primary", disabled && "cursor-not-allowed")}>
         <Textarea
           ref={ref}
           value={text}
@@ -98,7 +99,7 @@ export function ChatComposer({ disabled, disabledReason, sending, onSend, prefil
           disabled={disabled || sending}
           placeholder={disabled ? disabledReason ?? "Indisponível" : sending ? "Aguardando a resposta…" : "Pergunte sobre os packs selecionados…"}
           aria-label="Pergunta para o analista"
-          className="border-0 bg-transparent px-3 pb-1 pt-3 hover:border-0 focus-visible:border-0"
+          className="disabled:pointer-events-none border-0 bg-transparent px-3 pb-1 pt-3 hover:border-0 focus-visible:border-0"
         />
         <div className="flex items-center justify-end gap-3 px-2 pb-2">
           {models.length > 1 && model && onModelChange && (

@@ -1,6 +1,5 @@
 "use client";
 
-import { useSidebar } from "@/components/layout/SidebarContext";
 import { useChatStatus } from "@/lib/hooks/useChat";
 import { useChatDrawerStore } from "@/lib/store/chatDrawer";
 import { cn } from "@/lib/utils/cn";
@@ -25,13 +24,8 @@ function SparkIcon() {
   );
 }
 
-// Larguras da Sidebar (w-64 / w-16) + o respiro de 24 px do canto.
-const LEFT_OPEN = "calc(16rem + 1.5rem)";
-const LEFT_COLLAPSED = "calc(4rem + 1.5rem)";
-
 /**
- * Entrada do Analista: flutua no canto inferior esquerdo da área de conteúdo, logo
- * depois da Sidebar (acompanha quando ela recolhe). Desktop-only, como o drawer.
+ * Entrada do Analista: flutua no canto inferior direito da tela. Desktop-only, como o drawer.
  *
  * O "vivo" é todo CSS (globals.css, bloco CHAT LAUNCHER) e fica abaixo do limiar de
  * incômodo: halo girando em 9 s, estrelas piscando em ciclos de 2,6–4 s, um reflexo a
@@ -45,7 +39,6 @@ const LEFT_COLLAPSED = "calc(4rem + 1.5rem)";
 export function ChatLauncher() {
   const open = useChatDrawerStore((s) => s.open);
   const openDrawer = useChatDrawerStore((s) => s.openDrawer);
-  const { isCollapsed } = useSidebar();
   const { data: status } = useChatStatus(true);
   const busy = !!status?.busy;
 
@@ -54,10 +47,9 @@ export function ChatLauncher() {
   return (
     <div
       className={cn(
-        "fixed bottom-6 z-sticky hidden transition-[left,opacity,transform] duration-300 md:block",
+        "fixed bottom-6 right-6 z-sticky hidden transition-[opacity,transform] duration-300 md:block",
         open && "pointer-events-none translate-y-2 opacity-0"
       )}
-      style={{ left: isCollapsed ? LEFT_COLLAPSED : LEFT_OPEN }}
     >
       <button
         type="button"
@@ -70,7 +62,7 @@ export function ChatLauncher() {
         <span className="chat-launcher__aura" aria-hidden />
         <span className="chat-launcher__core btn-lit">
           <SparkIcon />
-          <span className="chat-launcher__label">Pergunte ao analista</span>
+          <span className="chat-launcher__label">Abrir o chat</span>
         </span>
       </button>
     </div>
