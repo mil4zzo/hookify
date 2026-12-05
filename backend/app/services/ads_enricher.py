@@ -10,6 +10,7 @@ import logging
 import time
 import urllib.parse
 import json
+from datetime import timezone
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import requests
@@ -560,9 +561,11 @@ class AdsEnricher:
     # Budget: int64 em SUBUNIDADE da moeda da conta (a Graph devolve como string).
     # Presente na campanha = CBO (Advantage Campaign Budget); ausente = ABO (budget nos
     # adsets). is_adset_budget_sharing_enabled: ABO com até 20% de budget móvel entre adsets.
+    # stop_time/end_time (201): data final. A Meta mantém effective_status ACTIVE depois
+    # dela, então o "encerrado" só existe na data — quem decide é a leitura do Manager.
     _PARENT_EDGE_FIELDS = {
-        "campaigns": "id,effective_status,daily_budget,lifetime_budget,is_adset_budget_sharing_enabled",
-        "adsets": "id,effective_status,daily_budget,lifetime_budget,campaign_id",
+        "campaigns": "id,effective_status,daily_budget,lifetime_budget,is_adset_budget_sharing_enabled,stop_time",
+        "adsets": "id,effective_status,daily_budget,lifetime_budget,campaign_id,end_time",
     }
 
     def _fetch_edge_entities(self, act_id: str, edge: str) -> Dict[str, Dict[str, Any]]:
@@ -628,6 +631,16 @@ class AdsEnricher:
         def _status(row: Dict[str, Any]) -> Optional[str]:
             return str(row.get("effective_status") or "").upper() or None
 
+        # import tardio: campaign_launch_service puxa graph_api, que este módulo não deve carregar
+        from app.services.campaign_launch_service import parse_meta_datetime
+
+        def _end(value: Any) -> Optional[str]:
+            # "2026-11-09T20:00:00-0300" -> ISO em UTC; ausente, ilegível ou epoch 0 = sem data final.
+            dt = parse_meta_datetime(value)
+            if dt is None or dt.year < 2000:
+                return None
+            return dt.astimezone(timezone.utc).isoformat()
+
         campaigns: Dict[str, Dict[str, Any]] = {}
         for campaign_id, row in (entities.get("campaigns") or {}).items():
             daily = _to_minor(row.get("daily_budget"))
@@ -643,6 +656,7 @@ class AdsEnricher:
                 "lifetime_budget": lifetime,
                 "budget_mode": mode,
                 "effective_status": _status(row),
+                "end_time": _end(row.get("stop_time")),
                 "account_id": act_id,
             }
 
@@ -653,6 +667,7 @@ class AdsEnricher:
                 "lifetime_budget": _to_minor(row.get("lifetime_budget")),
                 "campaign_id": str(row.get("campaign_id") or "").strip() or None,
                 "effective_status": _status(row),
+                "end_time": _end(row.get("end_time")),
                 "account_id": act_id,
             }
 

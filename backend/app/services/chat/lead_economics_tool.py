@@ -34,7 +34,7 @@ from app.services.manager_columns import as_row_payload
 TOOL_NAME = "get_lead_economics"
 # A função do Manager que a 196 embrulha. Trocar a do Manager sem trocar a da 196 faria o
 # chat divergir da tela: test_chat_lead_economics cobra que as duas andem juntas.
-WRAPPED_MANAGER_RPC = "fetch_manager_rankings_v184"
+WRAPPED_MANAGER_RPC = "fetch_manager_rankings_v201"
 
 MAX_PERIODS = 8
 MAX_CALLS = 12          # periodos x consultas (agrupar por pack: uma por pack + a da media)

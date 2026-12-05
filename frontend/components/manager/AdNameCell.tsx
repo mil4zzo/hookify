@@ -3,6 +3,8 @@
 import { useTranslations } from "next-intl";
 import React from "react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatLocaleDate } from "@/lib/i18n/locale";
 import { RankingsItem } from "@/lib/api/schemas";
 import { getAdThumbnail } from "@/lib/utils/thumbnailFallback";
 import { ThumbnailImage } from "@/components/common/ThumbnailImage";
@@ -56,6 +58,15 @@ export const AdNameCell = React.memo(function AdNameCell({ original, value, grou
   }
   const dotActive = activeCountForDisplay !== undefined && activeCountForDisplay > 0;
   const showDot = activeCountForDisplay !== undefined;
+  // Encerrados (201): ativos na Meta, mas com a data final do conjunto vencida. Quando
+  // NENHUM está rodando e algum encerrou, o ponto é cinza (parou pela data, não por
+  // pausa); com algum rodando, o verde manda e o encerrado só aparece na dica.
+  const endedCount = Number(original?.ended_count ?? 0);
+  const endedAt = original?.ended_at;
+  const dotEnded = !dotActive && endedCount > 0;
+  const endedHint = endedCount > 0
+    ? t("ended", { count: endedCount, date: endedAt ? formatLocaleDate(endedAt, { day: "2-digit", month: "2-digit" }) : "—" })
+    : null;
   if (currentTab === "individual") {
     const adsetName = (original as any)?.adset_name;
     secondLine = adsetName ? String(adsetName) : `ID: ${id || "-"}`;
@@ -69,6 +80,28 @@ export const AdNameCell = React.memo(function AdNameCell({ original, value, grou
     if (!onOpenDrill) return;
     onOpenDrill(original);
   };
+
+  const drillButton = canDrill ? (
+    <Button size="sm" variant="ghost" onClick={handleOpenDrill} className="h-auto py-1 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground">
+      {currentTab === "por-campanha" ? (
+        <>
+          {secondLine}
+          <IconChevronRight className="w-3 h-3 shrink-0 opacity-70" aria-hidden />
+        </>
+      ) : (
+        <>
+          {showDot && (
+            <span
+              className={`shrink-0 rounded-full w-1.5 h-1.5 ${dotActive ? "bg-success" : dotEnded ? "bg-muted-foreground" : "bg-destructive"}`}
+              aria-hidden
+            />
+          )}
+          {secondLine}
+          <IconChevronRight className="w-3 h-3 shrink-0 opacity-70" aria-hidden />
+        </>
+      )}
+    </Button>
+  ) : null;
 
   return (
     <div className="flex items-center gap-3 w-full">
@@ -88,20 +121,18 @@ export const AdNameCell = React.memo(function AdNameCell({ original, value, grou
         </div>
         {canDrill ? (
           <div className="mt-1">
-            <Button size="sm" variant="ghost" onClick={handleOpenDrill} className="h-auto py-1 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground">
-              {currentTab === "por-campanha" ? (
-                <>
-                  {secondLine}
-                  <IconChevronRight className="w-3 h-3 shrink-0 opacity-70" aria-hidden />
-                </>
-              ) : (
-                <>
-                  {showDot && <span className={`shrink-0 rounded-full w-1.5 h-1.5 ${dotActive ? "bg-success" : "bg-destructive"}`} aria-hidden />}
-                  {secondLine}
-                  <IconChevronRight className="w-3 h-3 shrink-0 opacity-70" aria-hidden />
-                </>
-              )}
-            </Button>
+            {endedHint ? (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>{drillButton}</TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    <p className="text-xs max-w-xs">{endedHint}</p>
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              drillButton
+            )}
           </div>
         ) : (
           <div className="text-xs text-muted-foreground truncate">{secondLine}</div>

@@ -86,7 +86,8 @@
       "ACTIVE": "Ativo",
       "PAUSED": "Pausado",
       "ADSET_PAUSED": "Pausado (Conjunto)",
-      "CAMPAIGN_PAUSED": "Pausado (Campanha)"
+      "CAMPAIGN_PAUSED": "Pausado (Campanha)",
+      "ENDED": "Encerrado"
     },
     "marginStatus": {
       "on_target": "Na meta ou acima",

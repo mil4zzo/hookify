@@ -144,10 +144,16 @@ ANALYTICS_MANAGER_V161 = os.getenv("ANALYTICS_MANAGER_V161", "true").strip().low
 # a mesma resposta byte a byte. MIGRATION ANTES DO DEPLOY. Volta atrás sem deploy: a v170
 # (a rota deixa de mandar os cortes e o navegador mostra o pack com vigência como
 # indisponível, nunca com uma taxa só).
+#
+# A 201 é a v184 com o ENCERRADO: anúncio ativo cujo conjunto/campanha passou da data
+# final sai como `ENDED` e deixa de contar em `active_count` (+ `ended_count`/`ended_at`).
+# MIGRATION ANTES DO DEPLOY. Volta atrás sem deploy: a v184 (a tela volta a chamar de
+# ativo o conjunto vencido).
 _MANAGER_COLUMNS_RPCS = ("fetch_manager_rankings_v161", "fetch_manager_rankings_v162",
-                         "fetch_manager_rankings_v170", "fetch_manager_rankings_v184")
+                         "fetch_manager_rankings_v170", "fetch_manager_rankings_v184",
+                         "fetch_manager_rankings_v201")
 ANALYTICS_MANAGER_COLUMNS_RPC = _rpc_escolhida(
-    "ANALYTICS_MANAGER_COLUMNS_RPC", _MANAGER_COLUMNS_RPCS, "fetch_manager_rankings_v184")
+    "ANALYTICS_MANAGER_COLUMNS_RPC", _MANAGER_COLUMNS_RPCS, "fetch_manager_rankings_v201")
 
 # ATENÇÃO: voltar para a v162 aqui desfaz a regra de imagem SÓ nas linhas. A série do
 # sparkline (171) e a curva (172) têm os seus próprios caminhos de volta — o da série é
@@ -166,7 +172,7 @@ ANALYTICS_ENTITY_RPC = _rpc_escolhida(
 
 # As funções que aceitam `p_lead_period_starts`. Mandar o parâmetro a uma que não o
 # conhece seria 404 do PostgREST: com a volta atrás, os cortes simplesmente não vão.
-LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_entity_performance_v184",
+LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_manager_rankings_v201", "fetch_entity_performance_v184",
                               "fetch_entity_performance_v193", "fetch_entity_performance_v195"})
 
 # Qual função desenha a curva de retenção de um grupo. A 172 é a v2 com a mesma regra

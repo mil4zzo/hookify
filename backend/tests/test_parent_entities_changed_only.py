@@ -158,3 +158,52 @@ class TestUpsertParentEntitiesChangedOnly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDataFinalDoPai(unittest.TestCase):
+    """201: a data final do conjunto/campanha entra no snapshot e na comparação.
+
+    A Meta mantém ACTIVE depois da data final; o Manager só sabe que o conjunto
+    encerrou por esta coluna. Se ela não for gravada, ou se a grafia diferente do
+    mesmo instante contar como mudança, o sync de 5 em 5 min regrava tudo de novo.
+    """
+
+    def _run(self, sb, entities):
+        with mock.patch.object(supabase_repo, "with_postgrest_retry", side_effect=lambda _l, fn: fn()):
+            return supabase_repo.upsert_parent_entities(None, "u1", entities, sb_client=sb)
+
+    def test_projecao_le_end_time_e_stop_time_em_utc(self):
+        from app.services.ads_enricher import AdsEnricher
+        out = AdsEnricher.project_parent_entities("act_1", {
+            "campaigns": {"c1": {"effective_status": "ACTIVE", "stop_time": "2026-11-01T09:00:00-0300"},
+                          "c2": {"effective_status": "ACTIVE"}},
+            "adsets": {"s1": {"effective_status": "ACTIVE", "campaign_id": "c1", "end_time": "2026-11-09T20:00:00-0300"},
+                       "s2": {"effective_status": "ACTIVE", "campaign_id": "c1", "end_time": "lixo"}},
+        })
+        self.assertEqual(out["adsets"]["s1"]["end_time"], "2026-11-09T23:00:00+00:00")
+        self.assertEqual(out["campaigns"]["c1"]["end_time"], "2026-11-01T12:00:00+00:00")
+        self.assertIsNone(out["campaigns"]["c2"]["end_time"], "sem stop_time = sem data final")
+        self.assertIsNone(out["adsets"]["s2"]["end_time"], "data ilegível não vira data")
+
+    def test_data_nova_grava(self):
+        sb = _FakeSB(ADS, _stored())
+        ent = _entities()
+        ent["adsets"]["s1"]["end_time"] = "2026-11-09T23:00:00+00:00"
+        self.assertEqual(self._run(sb, ent), 1)
+        self.assertEqual(sb.db["parent_entities"]["s1"]["end_time"], "2026-11-09T23:00:00+00:00")
+
+    def test_mesmo_instante_em_outra_grafia_nao_e_mudanca(self):
+        stored = _stored()
+        stored["s1"]["end_time"] = "2026-11-09T23:00:00Z"
+        sb = _FakeSB(ADS, stored)
+        ent = _entities()
+        ent["adsets"]["s1"]["end_time"] = "2026-11-09T23:00:00+00:00"
+        self.assertEqual(self._run(sb, ent), 0)
+
+    def test_data_removida_na_meta_apaga(self):
+        # alguém estendeu o conjunto para "sem data final": o encerrado tem de sumir
+        stored = _stored()
+        stored["s1"]["end_time"] = "2026-11-09T23:00:00+00:00"
+        sb = _FakeSB(ADS, stored)
+        self.assertEqual(self._run(sb, _entities()), 1)
+        self.assertIsNone(sb.db["parent_entities"]["s1"]["end_time"])

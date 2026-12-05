@@ -303,9 +303,11 @@ class TestLeadEconomicsTool(unittest.TestCase):
 
     def test_196_embrulha_a_funcao_do_manager(self):
         self.assertEqual(tool.WRAPPED_MANAGER_RPC, config.ANALYTICS_MANAGER_COLUMNS_RPC)
-        for f in ("196_chat_manager_rankings.sql", "197_chat_manager_rankings_evento.sql"):
-            sql = (ROOT / "supabase" / "migrations" / f).read_text(encoding="utf-8")
-            self.assertEqual(set(re.findall(r"public\.(fetch_manager_rankings_v\d+)\(", sql)), {tool.WRAPPED_MANAGER_RPC}, f)
+        # a definição VIGENTE do invólucro é a da última migration que o recria
+        migs = sorted(f for f in (ROOT / "supabase" / "migrations").glob("[0-9][0-9][0-9]_*.sql")
+                      if "rollback" not in f.name and "FUNCTION public.chat_manager_rankings(" in f.read_text(encoding="utf-8"))
+        sql = migs[-1].read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"public\.(fetch_manager_rankings_v\d+)\(", sql)), {tool.WRAPPED_MANAGER_RPC}, migs[-1].name)
 
 
 if __name__ == "__main__":

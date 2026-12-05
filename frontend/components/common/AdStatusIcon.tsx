@@ -1,5 +1,5 @@
 import React from "react";
-import { IconCircleCheck, IconPlayerPause, IconArchive, IconTrash, IconX, IconClock } from "@tabler/icons-react";
+import { IconCircleCheck, IconPlayerPause, IconArchive, IconTrash, IconX, IconClock, IconCalendarOff } from "@tabler/icons-react";
 
 // Função helper para renderizar ícone de status do anúncio
 export function AdStatusIcon({ status }: { status?: string | null }) {
@@ -14,6 +14,8 @@ export function AdStatusIcon({ status }: { status?: string | null }) {
     CAMPAIGN_PAUSED: { icon: IconPlayerPause, color: "text-warning" },
     ADSET_PAUSED: { icon: IconPlayerPause, color: "text-warning" },
     ARCHIVED: { icon: IconArchive, color: "text-muted-foreground" },
+    // 201: ativo na Meta, mas o conjunto/campanha passou da data final
+    ENDED: { icon: IconCalendarOff, color: "text-muted-foreground" },
     DELETED: { icon: IconTrash, color: "text-destructive" },
     DISAPPROVED: { icon: IconX, color: "text-destructive" },
     PENDING_REVIEW: { icon: IconClock, color: "text-warning" },
