@@ -5177,6 +5177,15 @@ para a marca não envelhecer.
 > **Revogado em 2026-12-04 (migration 199):** tudo em 20 s, o Manager incluso. Os 40 s nunca
 > valeram (ver abaixo) e a 198 tirou a carga fria da EI.32 de >20 s para 11,3 s. Backend do
 > Manager no cliente comum (25 s); navegador segue em 60 s.
+>
+> **Os três números não se padronizam:** cada camada embrulha a de dentro. Banco 20 s (para
+> primeiro, senão a consulta fica órfã); backend 25 s (o relógio dele começa antes: fila do
+> PostgREST, rede, resposta de vários MB); navegador 60 s (o backend pode segurar o pedido
+> até 20 s na própria fila antes de chamar o banco: 20 + 25 = 45 s). No caso comum o banco
+> corta aos 20 s e as folgas nunca disparam. A 200 tirou o último teto falso
+> (`detect_pack_conflicts`, que roda nos 8 s do papel de serviço: média 1,5 s, pior 5,4 s
+> em 1.043 chamadas). Fazer os 20 s valerem ali exigiria subir o teto do papel de serviço
+> inteiro ou abrir a função ao usuário logado (ela recebe o ator por parâmetro).
 
 **Decisão do idealizador:** numa seleção enorme do Manager, esperar até 40 s é melhor do
 que um erro aos 20 s. **Só a função do Manager** (`statement_timeout` na própria função,

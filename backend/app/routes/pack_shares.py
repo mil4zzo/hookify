@@ -174,11 +174,11 @@ def get_pack_conflicts(
 ):
     """Grafo de conflito cross-silo entre os packs ACESSIVEIS ao ator.
 
-    Um par conflita quando dois packs de DONOS diferentes contem o mesmo anuncio
-    no mesmo dia — selecionar os dois juntos forca o dedup a escolher uma das
-    linhas e o total deixa de ser exato. Decisao de produto: "impreciso e
+    Um par conflita quando dois packs contem o mesmo anuncio no mesmo dia — de
+    qualquer dono desde a 145 (cada linha pertence a um pack, entao o mesmo dono
+    tambem somaria o dia duas vezes). Decisao de produto: "impreciso e
     impreciso" — a UI usa este grafo para DESABILITAR a selecao (camada 1) e
-    para o estado bloqueante (camada 3). Mesmo dono nunca conflita.
+    para o estado bloqueante (camada 3). Teto: os 8 s do papel de servico (200).
 
     Rota declarada ANTES de /{pack_id}: 'conflicts' casaria com o parametro.
     A RPC e revogada do PostgREST; o escopo vem de resolve_pack_access dentro

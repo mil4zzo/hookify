@@ -9,9 +9,11 @@ import { ANALYTICS_REQUEST_TIMEOUT_MS } from "../limits";
 
 // Espelho de backend/app/core/config.py (MIN_POSTGREST_READ_TIMEOUT_SECONDS = 20 + 5).
 const BACKEND_MANAGER_TIMEOUT_MS = 25_000;
+// Espelho de DB_SLOT_ACQUIRE_TIMEOUT_S: fila do backend ANTES de chamar o banco.
+const BACKEND_QUEUE_TIMEOUT_MS = 20_000;
 
-test("o navegador espera mais que o backend do Manager", () => {
-  assert.ok(ANALYTICS_REQUEST_TIMEOUT_MS > BACKEND_MANAGER_TIMEOUT_MS);
+test("o navegador espera a fila do backend mais a chamada ao banco", () => {
+  assert.ok(ANALYTICS_REQUEST_TIMEOUT_MS > BACKEND_QUEUE_TIMEOUT_MS + BACKEND_MANAGER_TIMEOUT_MS);
 });
 
 test("e não fica nos 2 minutos genéricos", () => {
