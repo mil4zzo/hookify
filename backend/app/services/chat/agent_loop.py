@@ -413,6 +413,10 @@ async def _run(job: MessageJob, state: RunState, *, llm: LLMClient, store: ChatS
             if outcome.widget is not None:
                 wid = f"lista-{sum(1 for c in state.tool_calls if c.get('widget')) + 1}"
                 outcome.widget["id"] = wid
+                # o que a tela precisa para abrir o anúncio (vídeo, detalhes) nos packs DESTA conversa
+                outcome.widget["packs"] = [p.pack_id for p in sc.packs]
+                if sc.action_key:
+                    outcome.widget["evento"] = sc.action_key
                 outcome.payload["widget"] = wid
             state.progress.append(outcome.progress_entry(len(state.progress) + 1))
             state.tool_calls.append(outcome.tool_call_entry())

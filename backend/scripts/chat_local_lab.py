@@ -247,10 +247,10 @@ class LabChatStore:
 
 
 class _TranscriptsQuery:
-    """So o que `tools._fetch_transcripts_sync` usa: select + in_ + eq."""
+    """So o que `tools._fetch_transcripts_sync` e `chat/media.py` usam: select + in_ + eq."""
 
-    def __init__(self, db: LabDb):
-        self.db = db
+    def __init__(self, db: LabDb, sql: str = "select user_id, ad_name, full_text, timestamped_text from public.ad_transcriptions"):
+        self.db, self.sql = db, sql
         self._filters: list[tuple[str, str, Any]] = []
 
     def select(self, *_a, **_k) -> "_TranscriptsQuery":
@@ -279,7 +279,7 @@ class _TranscriptsQuery:
             else:
                 where.append(f"{col} = %s")
                 params.append(value)
-        sql = "select user_id, ad_name, full_text from public.ad_transcriptions"
+        sql = self.sql
         if where:
             sql += " where " + " and ".join(where)
         return _Res([_row(r) for r in self.db.query(sql, tuple(params))])
@@ -356,6 +356,8 @@ class LabSb:
     def table(self, name: str) -> Any:
         if name == "ad_transcriptions":
             return _TranscriptsQuery(self.db)
+        if name == "ads":  # miniaturas (chat/media.py)
+            return _TranscriptsQuery(self.db, "select ad_id, thumb_storage_path from public.ads")
         if name == "user_preferences":
             return _PrefsQuery(self.db)
         raise NotImplementedError(f"Tabela nao mapeada no atalho do laboratorio: {name}")

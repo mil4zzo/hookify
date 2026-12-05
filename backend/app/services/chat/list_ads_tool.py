@@ -23,7 +23,7 @@ import asyncio
 import time
 from typing import Any
 
-from app.services.chat import sandbox, widgets
+from app.services.chat import media, sandbox, widgets
 from app.services.chat.criteria import EVENT_METRICS, compile_criteria, load_criteria, load_tag_names, metric_specs, _tag_ids
 from app.services.chat.lead_economics_tool import _InputError, _periods
 from app.services.chat.manager_link import manager_link
@@ -33,6 +33,9 @@ TOOL_NAME = "list_ads"
 DEFAULT_LIMIT = 10
 MAX_LIMIT = widgets.MAX_ROWS
 MAX_COLUMNS = 6
+# Sem `colunas`, a linha mostra o que decide (pedido do idealizador, 05/12): gasto, CPMQL e
+# CTR no link. CPMQL só existe com corte de MQL no pack; sem ele, o CPR entra no lugar.
+DEFAULT_CHIPS = ["spend", "cpmql", "cpr", "website_ctr"]
 DELIVERED = {"type": "condition", "field": "impressions", "operator": ">", "value": "0"}
 
 TOOL_DEFINITION: dict = {
@@ -75,6 +78,10 @@ TOOL_DEFINITION: dict = {
                 "description": "true em ranking ou julgamento (melhor, pior, top N, quais pausar): junta o criterio de validacao de quem pergunta (regra 3), na lista e no link.",
             },
             "limite": {"type": "integer", "description": f"Linhas na tabela (padrao {DEFAULT_LIMIT}, max {MAX_LIMIT}). O total conta TODAS."},
+            "formato": {
+                "type": "string", "enum": ["ranking", "barras"],
+                "description": "ranking (padrao): numerado, com miniatura. barras: grafico de barras da metrica de `ordenar_por` com a media do periodo marcada — para comparar uma metrica entre poucos anuncios (ate 10).",
+            },
         },
         "required": ["inicio", "fim"],
     },
@@ -126,6 +133,39 @@ def _sql(cols: list[str], order_by: str, descending: bool, having: str, limit: i
         f"having coalesce(sum(impressions) > 0, false) and ({having})\n"
         f"order by _pos limit {int(limit)}"
     )
+
+
+_TOP_VARIATION_SQL = """
+select distinct on (anuncio) anuncio, ad_id from (
+  select anuncio, ad_id, sum(spend) as s from ad_daily
+  where dia between $1::date and $2::date and anuncio = any($3::text[])
+  group by anuncio, ad_id
+) v order by anuncio, s desc nulls last, ad_id"""
+
+
+async def top_variation(scope: ChatScope, names: list[str], start: Any, stop: Any) -> dict[str, str]:
+    """{nome: ad_id da variacao que mais gastou no periodo} — a miniatura e o video do
+    anuncio, que e um NOME e pode rodar em varios conjuntos. Falha vira {} (linha sem
+    miniatura), nunca derruba a resposta."""
+    if not names:
+        return {}
+    res = await sandbox.run_query(_TOP_VARIATION_SQL, scope.token, [start, stop, names])
+    return {str(r["anuncio"]): str(r["ad_id"]) for r in res.rows if r.get("ad_id")} if res.ok else {}
+
+
+async def period_value(scope: ChatScope, key: str, start: Any, stop: Any, has_event: bool) -> Any:
+    """A metrica no periodo inteiro (todos os anuncios da conversa): a "media" do grafico."""
+    if key in EVENT_METRICS and not has_event:
+        return None
+    spec = metric_specs()[key]
+    res = await sandbox.run_query(f'select ({spec.formula}) as v from ad_daily where dia between $1::date and $2::date',
+                                  scope.token, [start, stop])
+    return _shown(res.rows[0].get("v"), spec.ratio) if res.ok and res.rows else None
+
+
+def column_type(key: str) -> str:
+    spec = metric_specs()[key]
+    return "percent" if spec.ratio else "money" if spec.money else "number"
 
 
 def _as_group(tree: dict) -> list[dict]:
@@ -181,7 +221,12 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> tuple[dict, dict]:
     if raw_cols is not None and not isinstance(raw_cols, list):
         raise _InputError("`colunas` precisa ser uma lista de chaves de metrica.")
     asked = [_metric_key(c, "colunas") for c in raw_cols] if raw_cols else []
-    cols = list(dict.fromkeys(asked or ["spend", order_by, *_metric_fields(tree)]))[:MAX_COLUMNS]
+    filter_fields = _metric_fields(tree)
+    # a metrica da ordem vai primeiro: e o numero em destaque de cada linha
+    cols = list(dict.fromkeys([order_by, *asked] if asked else [order_by, *DEFAULT_CHIPS, *filter_fields]))
+    if asked:
+        cols = cols[:MAX_COLUMNS]
+    bars = inp.get("formato") == "barras"
     try:
         limit = DEFAULT_LIMIT if inp.get("limite") is None else max(1, min(int(inp["limite"]), MAX_LIMIT))
     except (TypeError, ValueError, OverflowError):
@@ -196,8 +241,23 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> tuple[dict, dict]:
     total = int(rows[0]["_total"]) if rows else 0
     lines = [{"nome": r.get("nome"), "moeda": r.get("moeda"),
               **{k: _shown(r.get(k), specs[k].ratio) for k in cols}} for r in rows]
-    columns = [(k, specs[k].label, "percent" if specs[k].ratio else "money" if specs[k].money else "number")
-               for k in cols]
+    if not asked:
+        drop = "cpr" if any(ln.get("cpmql") is not None for ln in lines) else "cpmql"
+        if drop != order_by and drop not in filter_fields:
+            cols.remove(drop)
+            for ln in lines:
+                ln.pop(drop, None)
+        cols = cols[:MAX_COLUMNS]
+    columns = [(k, specs[k].label, column_type(k)) for k in cols]
+    ids = await top_variation(scope, [str(ln["nome"]) for ln in lines], start, stop)
+    thumbs = await media.thumbnails(sb, scope.owners, list(ids.values()))
+    for ln in lines:
+        ad_id = ids.get(str(ln["nome"]))
+        if ad_id:
+            ln["ad_id"] = ad_id
+            if thumbs.get(ad_id):
+                ln["thumb"] = thumbs[ad_id]
+    average = await period_value(scope, order_by, start, stop, has_event) if bars else None
 
     # Os dois lados com o mesmo corte de entrega (ver o cabeçalho).
     link_tree = {"logic": "AND", "conditions": [DELIVERED, *extra, *_as_group(tree)]}
@@ -210,16 +270,21 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> tuple[dict, dict]:
         "ordem": f"{order_by} {'desc' if descending else 'asc'}",
         "colunas": {k: f"{label} ({'%' if t == 'percent' else 'moeda' if t == 'money' else 'numero'})"
                     for k, label, t in columns},
-        "linhas": lines,
+        "linhas": [{k: v for k, v in ln.items() if k not in ("ad_id", "thumb")} for ln in lines],
     }
+    if bars:
+        payload["media_do_periodo"] = average
     if notes:
         payload["nota"] = " ".join(notes)
-    return payload, widgets.ad_list(columns, lines, total, link)
+    widget = widgets.ad_list(columns, lines, total, link, destaque=order_by,
+                             formato="barras" if bars else None, media=average)
+    widget.update(inicio=start.isoformat(), fim=stop.isoformat())   # a tela abre o anúncio neste período
+    return payload, widget
 
 
 async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any:
     t0 = time.perf_counter()
-    summary = {k: inp.get(k) for k in ("inicio", "fim", "regras", "criterio", "ordenar_por", "ordem", "colunas", "limite")
+    summary = {k: inp.get(k) for k in ("inicio", "fim", "regras", "criterio", "ordenar_por", "ordem", "colunas", "limite", "formato")
                if inp.get(k) is not None}
     purpose = "listando os anuncios do filtro"
 

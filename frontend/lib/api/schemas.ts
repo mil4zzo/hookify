@@ -1274,16 +1274,87 @@ export const ChatProgressEntrySchema = z.object({
 
 // Tabela que a tela desenha a partir do resultado da ferramenta (backend/app/services/chat/widgets.py).
 // O texto da resposta cita o id (`{{lista-1}}`) onde ela entra.
-export const ChatListWidgetSchema = z.object({
-  type: z.literal('lista_anuncios'),
+// Widgets do chat (backend/app/services/chat/widgets.py e *_tool.py). Todos levam o
+// contexto para abrir o anúncio: packs da conversa, evento e período.
+const ChatWidgetBase = {
   id: z.string(),
-  colunas: z.array(z.object({ campo: z.string(), rotulo: z.string(), tipo: z.enum(['money', 'percent', 'number']) })),
+  packs: z.array(z.string()).optional(),
+  evento: z.string().optional(),
+  inicio: z.string().optional(),
+  fim: z.string().optional(),
+  ver_no_manager: z.string().optional(),
+}
+const ChatColumnTypeSchema = z.enum(['money', 'percent', 'number'])
+const ChatMetricSchema = z.object({
+  campo: z.string(),
+  rotulo: z.string(),
+  tipo: ChatColumnTypeSchema,
+  melhor: z.enum(['maior', 'menor']).nullable().optional(),
+})
+const ChatValuesSchema = z.record(z.string(), z.number().nullable())
+
+export const ChatListWidgetSchema = z.object({
+  ...ChatWidgetBase,
+  type: z.literal('lista_anuncios'),
+  colunas: z.array(z.object({ campo: z.string(), rotulo: z.string(), tipo: ChatColumnTypeSchema })),
   linhas: z.array(z.record(z.string(), z.unknown())),
   total: z.number().nullable().optional(),
-  ver_no_manager: z.string().optional(),
   aviso: z.string().optional(),
+  destaque: z.string().optional(),
+  formato: z.enum(['ranking', 'barras']).optional(),
+  media: z.number().nullable().optional(),
+  melhor: z.enum(['maior', 'menor']).nullable().optional(),
 })
 export type ChatListWidget = z.infer<typeof ChatListWidgetSchema>
+
+export const ChatAdsWidgetSchema = z.object({
+  ...ChatWidgetBase,
+  type: z.literal('anuncios'),
+  metricas: z.array(ChatMetricSchema),
+  anuncios: z.array(z.object({
+    nome: z.string(),
+    valores: ChatValuesSchema,
+    moeda: z.string().optional(),
+    ad_id: z.string().optional(),
+    thumb: z.string().optional(),
+    ativo: z.boolean().nullable().optional(),
+    tipo_midia: z.string().nullable().optional(),
+  })),
+  media: ChatValuesSchema,
+  moeda: z.string().nullable().optional(),
+})
+export type ChatAdsWidget = z.infer<typeof ChatAdsWidgetSchema>
+
+export const ChatVideoWidgetSchema = z.object({
+  ...ChatWidgetBase,
+  type: z.literal('video'),
+  modo: z.enum(['retencao', 'transcricao']),
+  nome: z.string(),
+  ad_id: z.string().optional(),
+  thumb: z.string().optional(),
+  hook: z.number().nullable().optional(),
+  hold_rate: z.number().nullable().optional(),
+  segmentos: z.array(z.object({ s: z.number(), texto: z.string() })).optional(),
+})
+export type ChatVideoWidget = z.infer<typeof ChatVideoWidgetSchema>
+
+export const ChatSeriesWidgetSchema = z.object({
+  ...ChatWidgetBase,
+  type: z.literal('serie'),
+  formato: z.enum(['linha', 'painel']),
+  metricas: z.array(ChatMetricSchema),
+  pontos: z.array(z.object({ dia: z.string() }).catchall(z.number().nullable())),
+  periodo: ChatValuesSchema,
+  anterior: ChatValuesSchema,
+  moeda: z.string().nullable().optional(),
+  anuncios: z.array(z.string()).optional(),
+})
+export type ChatSeriesWidget = z.infer<typeof ChatSeriesWidgetSchema>
+
+export const ChatWidgetSchema = z.discriminatedUnion('type', [
+  ChatListWidgetSchema, ChatAdsWidgetSchema, ChatVideoWidgetSchema, ChatSeriesWidgetSchema,
+])
+export type ChatWidget = z.infer<typeof ChatWidgetSchema>
 
 export const ChatToolCallSchema = z.object({
   tool: z.string(),
@@ -1293,7 +1364,7 @@ export const ChatToolCallSchema = z.object({
   output_summary: z.string().optional(),
   error: z.string().optional(),
   // Widget de forma inesperada (versão nova do backend) some, não derruba a conversa.
-  widget: ChatListWidgetSchema.optional().catch(undefined),
+  widget: ChatWidgetSchema.optional().catch(undefined),
 })
 
 export const ChatMessageSchema = z.object({

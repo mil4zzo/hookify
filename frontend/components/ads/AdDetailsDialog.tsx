@@ -190,6 +190,7 @@ export function AdDetailsDialog({ ad, groupByAdName, dateStart, dateStop, action
     dateStop: detailDateStop,
     actionType: localActionType,
     enabled: groupByAdName && !!detailDateStart && !!detailDateStop,
+    packIds,
   });
 
   const { data: childrenData, isLoading: loadingChildren } = useAdVariations(adName, dateStart || "", dateStop || "", packIds, shouldLoadVariations);

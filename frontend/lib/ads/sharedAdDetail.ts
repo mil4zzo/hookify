@@ -212,6 +212,8 @@ interface UseSharedAdNameDetailOptions {
   dateStop?: string;
   actionType?: string;
   enabled?: boolean;
+  /** Packs do contexto (ex.: os da conversa do chat). Vazio ou ausente: os do filtro global. */
+  packIds?: string[];
 }
 
 export function useSharedAdNameDetail({
@@ -220,6 +222,7 @@ export function useSharedAdNameDetail({
   dateStop,
   actionType,
   enabled = true,
+  packIds: contextPackIds,
 }: UseSharedAdNameDetailOptions) {
   const { selectedPackIds } = useFilters();
   const { mqlLeadscoreMin } = useMqlLeadscore();
@@ -227,7 +230,7 @@ export function useSharedAdNameDetail({
   const adName = String(ad?.ad_name || "");
   const adId = String(ad?.ad_id || "");
   const groupKey = String(ad?.group_key || ad?.ad_name || "");
-  const packIds = useMemo(() => Array.from(selectedPackIds), [selectedPackIds]);
+  const packIds = useMemo(() => (contextPackIds?.length ? contextPackIds : Array.from(selectedPackIds)), [contextPackIds, selectedPackIds]);
 
   const detailsEnabled = enabled && !!ad && !!adName && !!dateStart && !!dateStop;
   const detailQuery = useAdNameDetails(adName, dateStart || "", dateStop || "", packIds, detailsEnabled);

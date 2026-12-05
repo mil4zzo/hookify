@@ -4,10 +4,13 @@ import { IconInfoCircle } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
 import { InlineNotice } from "@/components/common/States";
-import type { ChatMessage } from "@/lib/api/schemas";
+import type { ChatMessage, ChatWidget } from "@/lib/api/schemas";
 import { describeMessageOutcome } from "@/lib/chat/format";
 import { splitByWidgets } from "@/lib/chat/widgets";
 import { ChatListWidget } from "./ChatListWidget";
+import { ChatAdsWidget } from "./widgets/ChatAdsWidget";
+import { ChatSeriesWidget } from "./widgets/ChatSeriesWidget";
+import { ChatVideoWidget } from "./widgets/ChatVideoWidget";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatMessageFeedback } from "./ChatMessageFeedback";
 import { ChatProgress } from "./ChatProgress";
@@ -82,7 +85,7 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
               por", depois o texto. Embaixo, virava rodape que ninguem lia. */}
           <ChatProgress message={message} modelLabelOf={modelLabelOf} />
           {splitByWidgets(message.content, message).map((seg, i) =>
-            seg.kind === "text" ? <ChatMarkdown key={i} content={seg.text} /> : <ChatListWidget key={seg.widget.id} widget={seg.widget} />,
+            seg.kind === "text" ? <ChatMarkdown key={i} content={seg.text} /> : <ChatWidgetView key={seg.widget.id} widget={seg.widget} />,
           )}
         </div>
       )}
@@ -92,4 +95,17 @@ export function ChatMessageItem({ message, onRetry, onCancel, cancelling, modelL
       {FEEDBACK_STATUSES.has(message.status) && !message.id.startsWith("optimistic") && <ChatMessageFeedback message={message} />}
     </div>
   );
+}
+
+function ChatWidgetView({ widget }: { widget: ChatWidget }) {
+  switch (widget.type) {
+    case "anuncios":
+      return <ChatAdsWidget widget={widget} />;
+    case "video":
+      return <ChatVideoWidget widget={widget} />;
+    case "serie":
+      return <ChatSeriesWidget widget={widget} />;
+    default:
+      return <ChatListWidget widget={widget} />;
+  }
 }

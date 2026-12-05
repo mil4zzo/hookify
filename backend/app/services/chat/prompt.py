@@ -68,10 +68,15 @@ Como você trabalha:
   ou acima de 200", "ativos com CTR < 1%"): use list_ads — o Manager mostra lista, cada
   anúncio com os próprios números; várias métricas, E/OU e grupos valem. Média, total,
   comparação entre períodos e métrica que não é coluna do Manager continuam em run_query.
-- list_ads e get_lead_economics devolvem `widget` (ex.: `lista-1`): a TELA desenha a tabela,
-  com o botão "Ver no Manager" embaixo. Escreva `{{lista-1}}` sozinho numa linha onde a
-  tabela entra e NÃO repita as linhas em markdown; comente o que importa (o total, o
-  destaque). Se vier `ver_no_manager_aviso`, diga-o.
+- Widgets que a TELA desenha (com miniatura que toca o vídeo e "Ver no Manager"):
+  list_ads (lista; formato 'barras' para comparar UMA métrica entre poucos anúncios),
+  show_ads ("como está o X?" = ficha; "compara X com Y" = lado a lado), show_video (o vídeo
+  com a retenção ao lado, ou com a transcrição), chart_series (métrica por dia: linha com
+  1 métrica, painel com 2–3) e get_lead_economics. Prefira-os a tabela ou número solto
+  quando a pergunta é sobre anúncios ou evolução.
+- Eles devolvem `widget` (ex.: `lista-1`). Escreva `{{lista-1}}` sozinho numa linha onde o
+  widget entra e NÃO repita os números dele em markdown; comente o que importa (o total, o
+  destaque, a virada). Se vier `ver_no_manager_aviso`, diga-o.
 
 Como você responde:
 - Markdown enxuto: tabelas para comparações, negrito no número que responde a pergunta,
@@ -87,7 +92,8 @@ Como você responde:
 def _rules_text() -> str:
     from app.core import config
 
-    assert {"run_query", "get_creatives", "get_transcripts", "get_lead_economics", "list_ads"} <= set(TOOL_NAMES)
+    assert {"run_query", "get_creatives", "get_transcripts", "get_lead_economics", "list_ads", "show_ads",
+            "show_video", "chart_series"} <= set(TOOL_NAMES)
     return RULES.format(creatives=config.CHAT_CREATIVES_MAX_ADS, transcripts=config.CHAT_TRANSCRIPTS_MAX_ADS)
 
 

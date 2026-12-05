@@ -57,7 +57,9 @@ class TestListAds(unittest.TestCase):
         self.assertEqual((o.payload["total"], [r["nome"] for r in o.payload["linhas"]]), (7, ["A", "B"]))
 
         w = o.widget
-        self.assertEqual(w["colunas"], [{"campo": "spend", "rotulo": "Spend", "tipo": "money"}])
+        # sem `colunas`: a da ordem em destaque + gasto, CPMQL (CPR sem MQL) e CTR no link
+        self.assertEqual([c["campo"] for c in w["colunas"]], ["spend", "cpr", "website_ctr"])
+        self.assertEqual((w["destaque"], w["inicio"], w["fim"]), ("spend", "2026-11-01", "2026-11-30"))
         self.assertEqual(w["linhas"][0], {"nome": "A", "moeda": "BRL", "spend": 50.5})
         q = parse_qs(urlsplit(w["ver_no_manager"]).query)
         self.assertEqual(q["tab"], ["por-anuncio"])
@@ -71,8 +73,8 @@ class TestListAds(unittest.TestCase):
                          [{"nome": "A", "moeda": "BRL", "spend": 10.0, "hook": 0.2345, "_total": 1, "_pos": 1}])
         self.assertTrue(o.ok, o.error)
         self.assertIn("(0.2::numeric)", calls[0][0])  # 20 digitado = 0,2 na comparação, como a tela
-        self.assertEqual([c["campo"] for c in o.widget["colunas"]], ["spend", "hook"])
-        self.assertEqual(o.widget["colunas"][1]["tipo"], "percent")
+        self.assertEqual([c["campo"] for c in o.widget["colunas"]], ["hook", "spend", "cpr", "website_ctr"])
+        self.assertEqual(o.widget["colunas"][0]["tipo"], "percent")
         self.assertEqual(o.payload["linhas"][0]["hook"], 23.45)
 
     def test_sem_filtro_e_lista_vazia(self):

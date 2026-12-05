@@ -590,5 +590,6 @@ async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any
     widget = None
     if link and "linhas" in payload:
         total = payload.get("passaram_no_filtro", payload.get("com_conta"))
-        widget = widgets.ad_list(_WIDGET_COLUMNS, payload["linhas"], total, link, payload.get("ver_no_manager_aviso"))
+        widget = widgets.ad_list(_WIDGET_COLUMNS, payload["linhas"], total, link, payload.get("ver_no_manager_aviso"),
+                                 destaque="margem_pct")
     return outcome_cls(TOOL_NAME, True, payload, _ms(), purpose, rows=rows, input_summary=summary, widget=widget)

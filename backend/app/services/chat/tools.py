@@ -6,6 +6,9 @@ API) e execucao (o que o backend faz quando o modelo pede).
 | get_transcripts(anuncios | ad_ids)| transcricao completa, por nome                 | 10 anuncios               |
 | get_lead_economics(...)           | CPL Max, CPL Real, Margem (lead_economics_tool) | 200 linhas / 12 consultas |
 | list_ads(regras, ...)             | lista filtrada pelas regras da tela, vira widget | 50 linhas                 |
+| show_ads(anuncios)                | ficha (1) ou comparacao (2-3), vira widget      | 3 anuncios                |
+| show_video(anuncio, modo)         | video com retencao ou transcricao, vira widget  | 1 anuncio                 |
+| chart_series(metricas)            | grafico por dia (linha / painel), vira widget   | 3 metricas, 120 dias      |
 
 **Anuncio e o NOME** — a chave da aba Criativos do Manager
 (`coalesce(nullif(ad_name, ''), ad_id)`, a coluna `anuncio` das views). Cada `ad_id`
@@ -39,7 +42,7 @@ from typing import Any, Optional
 
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
-from app.services.chat import lead_economics_tool, list_ads_tool, sandbox
+from app.services.chat import chart_tool, lead_economics_tool, list_ads_tool, sandbox, show_ads_tool, show_video_tool
 from app.services.chat.scope import ChatScope
 
 logger = logging.getLogger(__name__)
@@ -101,7 +104,13 @@ TOOL_DEFINITIONS: list[dict] = [
     },
     lead_economics_tool.TOOL_DEFINITION,
     list_ads_tool.TOOL_DEFINITION,
+    show_ads_tool.TOOL_DEFINITION,
+    show_video_tool.TOOL_DEFINITION,
+    chart_tool.TOOL_DEFINITION,
 ]
+_WIDGET_TOOLS = {lead_economics_tool.TOOL_NAME: lead_economics_tool, list_ads_tool.TOOL_NAME: list_ads_tool,
+                 show_ads_tool.TOOL_NAME: show_ads_tool, show_video_tool.TOOL_NAME: show_video_tool,
+                 chart_tool.TOOL_NAME: chart_tool}
 
 TOOL_NAMES: tuple[str, ...] = tuple(t["name"] for t in TOOL_DEFINITIONS)
 
@@ -126,7 +135,7 @@ class ToolOutcome:
     def tool_result_content(self) -> str:
         body = json.dumps(self.payload, ensure_ascii=False, default=str)
         # Nome de anuncio/conjunto/campanha tambem e texto de terceiros.
-        if self.tool in ("get_creatives", "get_transcripts", lead_economics_tool.TOOL_NAME, list_ads_tool.TOOL_NAME) and self.ok:
+        if (self.tool in ("get_creatives", "get_transcripts") or self.tool in _WIDGET_TOOLS) and self.ok:
             return DATA_FRAME + body
         return body
 
@@ -162,6 +171,12 @@ def _output_summary(payload: dict) -> str:
         return s
     if "creatives" in payload:
         return f"{len(payload['creatives'])} criativo(s)"
+    if "por_dia" in payload:
+        return f"{len(payload['por_dia'])} dia(s)"
+    if "anuncios" in payload:
+        return f"{len(payload['anuncios'])} anuncio(s)"
+    if "anuncio" in payload:
+        return "1 video"
     if "mostrados" in payload:
         return f"{payload['mostrados']} de {payload.get('total', 0)} anuncio(s)"
     if "linhas_total" in payload:
@@ -407,10 +422,8 @@ async def execute_tool(name: str, tool_input: Any, scope: ChatScope, sb: Any) ->
             return await _get_creatives(scope, inp)
         if name == "get_transcripts":
             return await _get_transcripts(scope, sb, inp)
-        if name == lead_economics_tool.TOOL_NAME:
-            return await lead_economics_tool.execute(scope, sb, inp, ToolOutcome)
-        if name == list_ads_tool.TOOL_NAME:
-            return await list_ads_tool.execute(scope, sb, inp, ToolOutcome)
+        if name in _WIDGET_TOOLS:
+            return await _WIDGET_TOOLS[name].execute(scope, sb, inp, ToolOutcome)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001
