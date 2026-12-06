@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict x9foaLMnxEYLDP9ciCFehkmKU4CPGrbAJePaKFV7GzV1EjJgvlSPusMLcFdIcd7
+\restrict 0Lwsdi7uRgiEsu5UVbJlH2JCSu9EWNTrarRtRAuhCqXPL1oGTD2wdETUDd0ydBd
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -17361,11 +17361,22 @@ begin
   -- (v161) O que o invólucro core_v2 fazia nas abas de conjunto e campanha, relendo o
   -- JSON e consultando `ads` linha a linha: status efetivo, orçamento e moeda. Aqui por
   -- conjunto — os anúncios pausados do ATOR (p_user_id, como no core_v2) lidos uma vez.
+  -- (208) Só os anúncios dos conjuntos/campanhas DA PÁGINA: as flags só são lidas por
+  -- k_adset/k_campaign de page_reps. Antes lia a conta inteira (102 mil anúncios, 20 s frio).
   paused_ads as materialized (
     select a.adset_id, a.campaign_id, upper(coalesce(a.effective_status, '')) as st
     from public.ads a
-    where v_group_by in ('adset_id', 'campaign_id')
+    where v_group_by = 'adset_id'
       and a.user_id = p_user_id
+      and a.adset_id in (select nullif(btrim(coalesce(pr.rep_adset_id, '')), '') from page_reps pr)
+      and upper(coalesce(a.effective_status, '')) in ('ADSET_PAUSED', 'CAMPAIGN_PAUSED')
+      and (v_touch_members is null or a.ad_id = any(v_touch_members))
+    union all
+    select a.adset_id, a.campaign_id, upper(coalesce(a.effective_status, '')) as st
+    from public.ads a
+    where v_group_by = 'campaign_id'
+      and a.user_id = p_user_id
+      and a.campaign_id in (select nullif(btrim(coalesce(pr.rep_campaign_id, '')), '') from page_reps pr)
       and upper(coalesce(a.effective_status, '')) in ('ADSET_PAUSED', 'CAMPAIGN_PAUSED')
       and (v_touch_members is null or a.ad_id = any(v_touch_members))
   ),
@@ -24614,5 +24625,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict x9foaLMnxEYLDP9ciCFehkmKU4CPGrbAJePaKFV7GzV1EjJgvlSPusMLcFdIcd7
+\unrestrict 0Lwsdi7uRgiEsu5UVbJlH2JCSu9EWNTrarRtRAuhCqXPL1oGTD2wdETUDd0ydBd
 
