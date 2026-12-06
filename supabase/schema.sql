@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict kaCSqOddxmgd0EKzGeA5iF7GzB7fJzhpetcP2AwAAtIa1cEv98klQ8HyybA9MTT
+\restrict x9foaLMnxEYLDP9ciCFehkmKU4CPGrbAJePaKFV7GzV1EjJgvlSPusMLcFdIcd7
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -21000,7 +21000,10 @@ CREATE TABLE public.mcp_calls (
     tool text NOT NULL,
     ok boolean NOT NULL,
     duration_ms integer,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    packs smallint,
+    error text,
+    CONSTRAINT mcp_calls_error_check CHECK ((char_length(error) <= 300))
 );
 
 
@@ -24611,5 +24614,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict kaCSqOddxmgd0EKzGeA5iF7GzB7fJzhpetcP2AwAAtIa1cEv98klQ8HyybA9MTT
+\unrestrict x9foaLMnxEYLDP9ciCFehkmKU4CPGrbAJePaKFV7GzV1EjJgvlSPusMLcFdIcd7
 

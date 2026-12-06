@@ -56,14 +56,14 @@ def test_cota_diaria_bloqueia_sem_chamar_a_ferramenta(monkeypatch):
 def test_chamada_registrada_com_desfecho(monkeypatch):
     logged = []
     monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: 0)
-    monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms: logged.append((uid, tid, tool, ok)))
+    monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms, packs, error: logged.append((uid, tid, tool, ok, packs, error)))
 
     async def fake(sb, uid, name, args):
-        return "erro de uso", False
+        return "57014: passou do limite", False
     monkeypatch.setattr(mcp, "call_tool", fake)
-    r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": {}}})
-    assert r["result"] == {"content": [{"type": "text", "text": "erro de uso"}], "isError": True}
-    assert logged == [("u1", "t1", "run_query", False)]
+    r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": {"packs": ["a", "b", "c"]}}})
+    assert r["result"] == {"content": [{"type": "text", "text": "57014: passou do limite"}], "isError": True}
+    assert logged == [("u1", "t1", "run_query", False, 3, "57014: passou do limite")]
     r = _call({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "inexistente"}})
     assert r["error"]["code"] == -32602
 

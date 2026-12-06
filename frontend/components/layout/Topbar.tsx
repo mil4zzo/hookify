@@ -822,9 +822,7 @@ export default function Topbar() {
                       { value: "accounts", label: t("tabs.accounts"), icon: IconUsers },
                       { value: "validation", label: t("tabs.validationShort"), icon: IconCheck },
                       { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
-                    { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                       { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
-      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                     ] as const).map((tab) => {
                       const Icon = tab.icon;
                       const isActive = activeSettingsTab === tab.value;
@@ -873,9 +871,7 @@ export default function Topbar() {
                       { value: "accounts", label: t("tabs.accounts"), icon: IconUsers },
                       { value: "validation", label: t("tabs.validation"), icon: IconCheck },
                       { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
-                    { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                       { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
-      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                     ]}
                     tabsContainerClassName="h-full w-fit"
                     tabsListClassName="flex-col w-auto border-r-0 border-t-0 border-border bg-card rounded-none gap-1 space-y-1 p-2 flex-shrink-0"
@@ -912,7 +908,6 @@ export default function Topbar() {
                     { value: "validation", label: t("tabs.validation"), icon: IconCheck },
                     { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
                     { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
-      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                   ]}
                   tabsContainerClassName="flex flex-col h-full flex-1"
                   tabsListClassName="hidden"

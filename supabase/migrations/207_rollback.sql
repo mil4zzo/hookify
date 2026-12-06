@@ -1,0 +1,1 @@
+ALTER TABLE public.mcp_calls DROP COLUMN IF EXISTS error, DROP COLUMN IF EXISTS packs;

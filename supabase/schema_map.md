@@ -383,6 +383,8 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 | ok | boolean | NOT NULL |
 | duration_ms | integer |  |
 | created_at | timestamp | NOT NULL, DEFAULT |
+| packs | smallint |  |
+| error | text |  |
 
 ---
 

@@ -119,10 +119,12 @@ def calls_today(sb: Any, user_id: str) -> int:
     return int(res.count or 0)
 
 
-def log_call(sb: Any, user_id: str, token_id: Optional[str], tool: str, ok: bool, ms: int) -> None:
+def log_call(sb: Any, user_id: str, token_id: Optional[str], tool: str, ok: bool, ms: int,
+             packs: Optional[int] = None, error: Optional[str] = None) -> None:
+    # packs + error (207): sem teto de packs, é aqui que se conta estouro de tempo (57014) por nº de packs.
     try:
         sb.table("mcp_calls").insert({"user_id": user_id, "token_id": token_id, "tool": tool[:80],
-                                      "ok": ok, "duration_ms": ms}).execute()
+                                      "ok": ok, "duration_ms": ms, "packs": packs, "error": error}).execute()
     except Exception as exc:  # noqa: BLE001 — registro não derruba a resposta
         logger.warning("[mcp] falha ao registrar chamada: %s", type(exc).__name__)
 
@@ -283,7 +285,9 @@ async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional
     except Exception as exc:  # noqa: BLE001
         logger.exception("[mcp] %s falhou", name)
         text, ok = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False
-    await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000))
+    packs = (params.get("arguments") or {}).get("packs") if isinstance(params.get("arguments"), dict) else None
+    await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000),
+                            len(packs) if isinstance(packs, list) else None, None if ok else text[:300])
     return {"content": [{"type": "text", "text": text}], "isError": not ok}
 
 
