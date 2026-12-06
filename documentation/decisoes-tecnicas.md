@@ -5677,3 +5677,15 @@ por nome de anúncio é um agregado (contagem de ativos, pausados por si/conjunt
 encerrados) e o "Encerrado" da 201 é calculado na leitura; a resposta não traz os
 anúncios de cada linha, então seria uma segunda cópia da regra no navegador. A nova
 busca acontece logo depois da carga, com o dado em memória (~3 s, sem risco de teto).
+
+## 2026-12-05 — `git worktree remove` atravessa junction e apaga a pasta do `main`
+
+Ao remover o worktree `Hookify-chat`, o `backend/venv` dele era uma junction para o venv do
+`main` (o mesmo atalho que o CLAUDE.md sugere para `node_modules`). O git apagou os pacotes do
+venv do `main` em ordem alfabética (annotated-*, anyio, asyncpg, certifi, cffi…) até travar
+num `.pyd` em uso pelo backend local, e saiu com código 2. O backend que já rodava continuou de
+pé; o estrago só apareceu no import seguinte. O `node_modules` do `main` quebrou do mesmo jeito
+mais cedo no mesmo dia. Conserto: reinstalar (`pip install -r requirements.txt`, `npm install`).
+
+**Regra:** antes de `git worktree remove`, listar junctions do worktree
+(`cmd /c dir /AL /S <worktree>`) e desfazê-las com `cmd /c rmdir <junction>`, que remove só o link.
