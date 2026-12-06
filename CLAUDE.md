@@ -143,6 +143,12 @@ NEXT_PUBLIC_SENTRY_DSN
 
 Supabase PostgreSQL with Row-Level Security (RLS). Migrations live in `supabase/migrations/`. The full schema is in `supabase/schema.sql`.
 
+**RPC de leitura: toda leitura recortada pela seleção.** Nenhuma CTE/subconsulta lê tabela
+base filtrando só por usuário — recorte por pack, período ou pelas chaves das linhas que vão
+sair, com índice que traga as colunas lidas (`INCLUDE`). Meça cada CTE frio, em páginas
+(`EXPLAIN (ANALYZE, BUFFERS)`), não em ms quente: produção tem 256 MB de cache e o
+`service_role` corta em 8 s. Caso real: migration 208 (20 s → 21 ms).
+
 ### Arquivos de referência do schema
 
 | Arquivo | Quando usar |

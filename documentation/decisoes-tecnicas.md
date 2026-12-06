@@ -5700,3 +5700,11 @@ mais cedo no mesmo dia. Conserto: reinstalar (`pip install -r requirements.txt`,
 
 **Armadilhas:** `ad_pack_inventory` guarda só anúncio entregável no refresh, então não define pertencimento sozinho (faltavam 353 anúncios, R$ 18,2 mil); membros = `ads` ∪ inventário. O patch só avança `fetched_at` se a base já era atual. Os índices de membros precisam de `INCLUDE (ad_id)` (206): sem isso cada membro é uma ida à tabela (3 s frio). Tipo de retorno de RPC em produção não muda no lugar: função nova e a antiga vira wrapper. A consulta fria da tela inteira era sobretudo CPU sobre ~800 mil páginas em memória (13 por linha diária), não só disco.
 
+## 2026-12-06 — Leitura de RPC sempre recortada pela seleção (208)
+
+**Incidente:** o chat/MCP (lead economics por campanha, 3 dias, 4 packs do EI.33) estourou os 8 s do `service_role` na leitura fria. Causa: a CTE `paused_ads` da `fetch_manager_rankings_v205` (herdada da v161/v201) lia todos os anúncios do usuário pausados por conjunto/campanha, sem pack, período nem página: 102 mil anúncios, 29 mil páginas, 20 s frio, para alimentar flags de 12 linhas. Quente custava ~0,3 s, então passou meses sem ser notada. Recortada pelos conjuntos/campanhas da página: 894 páginas, 21 ms.
+
+**Regra:** nenhuma leitura de tabela base dentro de RPC de leitura filtra só por usuário. Toda CTE é recortada pelo que a resposta mostra (packs, período, chaves das linhas da página). Em plpgsql com variante por aba, um ramo `union all` por aba com o guarda da aba (não `OR`/`CASE`, que derrubam o índice). O índice do recorte inclui as colunas lidas (`INCLUDE`, como na 206). Medir por CTE com `EXPLAIN (ANALYZE, BUFFERS)`, olhando páginas e o frio, não o tempo quente.
+
+**Leitura sem recorte conhecida e aceita:** o mapa de pais encerrados (`parent_entities` com `end_time <= now`), 610 páginas e 10 ms em 06/12. Recortar se crescer.
+
