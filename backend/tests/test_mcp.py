@@ -1,0 +1,157 @@
+"""MCP do Hookify: protocolo, cota, validação de entrada e chave do rate limit."""
+import asyncio
+
+import pytest
+from starlette.requests import Request
+
+from app.core import rate_limit
+from app.services.chat import mcp, prompt
+
+
+def _run(coro):
+    # loop próprio: asyncio.run() zera o loop global e quebra testes que usam get_event_loop()
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def _call(msg, **kw):
+    return _run(mcp.handle(msg, sb=object(), user_id="u1", token_id="t1", **kw))
+
+
+def test_initialize_negocia_versao_e_manda_instrucoes():
+    r = _call({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+    assert r["result"]["protocolVersion"] == "2025-06-18"
+    assert "listar_packs" in r["result"]["instructions"]
+    r = _call({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}})
+    assert r["result"]["protocolVersion"] == mcp.PROTOCOL_VERSIONS[0]
+
+
+def test_notificacao_nao_tem_resposta_e_metodo_desconhecido_da_erro():
+    assert _call({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    assert _call({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["error"]["code"] == -32601
+    assert _call({"id": 4, "method": "ping"})["error"]["code"] == -32600
+
+
+def test_toda_ferramenta_do_chat_pede_packs():
+    tools = {t["name"]: t for t in mcp.tool_list()}
+    assert tools["listar_packs"]["inputSchema"]["properties"] == {}
+    for name in ("run_query", "list_ads", "show_video", "chart_series", "get_lead_economics", "contexto"):
+        schema = tools[name]["inputSchema"]
+        assert schema["required"][0] == "packs" and "evento" in schema["properties"], name
+
+
+def test_cota_diaria_bloqueia_sem_chamar_a_ferramenta(monkeypatch):
+    monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: mcp.DAILY_CALL_QUOTA)
+
+    async def boom(*a, **k):
+        raise AssertionError("não devia chamar")
+    monkeypatch.setattr(mcp, "call_tool", boom)
+    r = _call({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "list_ads", "arguments": {}}})
+    assert r["result"]["isError"] and "Limite" in r["result"]["content"][0]["text"]
+
+
+def test_chamada_registrada_com_desfecho(monkeypatch):
+    logged = []
+    monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: 0)
+    monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms: logged.append((uid, tid, tool, ok)))
+
+    async def fake(sb, uid, name, args):
+        return "erro de uso", False
+    monkeypatch.setattr(mcp, "call_tool", fake)
+    r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": {}}})
+    assert r["result"] == {"content": [{"type": "text", "text": "erro de uso"}], "isError": True}
+    assert logged == [("u1", "t1", "run_query", False)]
+    r = _call({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "inexistente"}})
+    assert r["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("args, trecho", [
+    ({}, "obrigatório"),
+    ({"packs": []}, "obrigatório"),
+    ({"packs": [str(i) for i in range(99)]}, "No máximo"),
+])
+def test_packs_invalidos_voltam_como_erro_legivel_sem_banco(args, trecho):
+    text, ok = _run(mcp.call_tool(object(), "u1", "list_ads", args))
+    assert not ok and trecho in text
+
+
+def test_periodo_do_contexto():
+    from datetime import date
+    hoje = date(2026, 12, 5)
+    assert mcp._period({}, hoje) == (date(2026, 11, 29), hoje)
+    with pytest.raises(ValueError):
+        mcp._period({"inicio": "2026-12-05", "fim": "2026-12-01"}, hoje)
+    with pytest.raises(ValueError):
+        mcp._period({"inicio": "ontem"}, hoje)
+
+
+def test_regras_do_mcp_sao_as_do_chat_sem_o_widget():
+    chat = prompt._rules_text()
+    m = prompt._mcp_rules_text()
+    assert "{{lista-1}}" in chat and "{{lista" not in m and "Widgets que a TELA" not in m
+    # o miolo das regras é o mesmo texto (recortado, não copiado)
+    for trecho in ("Toda razão é soma sobre soma", "Nunca refaça essa conta em SQL", "Como você responde:"):
+        assert trecho in chat and trecho in m
+
+
+def test_rate_limit_chaveia_mcp_pelo_token_e_nao_pelo_ip():
+    def req(token):
+        return Request({"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())],
+                        "client": ("1.2.3.4", 1)})
+    a, b = rate_limit._bucket_key(req("hkf_aaa")), rate_limit._bucket_key(req("hkf_bbb"))
+    assert a.startswith("mcp:") and a != b
+    assert rate_limit._match_rule("POST", "/mcp")[0] == "mcp"
+
+
+class _Q:
+    """Fake mínimo do PostgREST para mcp_tokens: select/eq/limit/update/execute."""
+
+    def __init__(self, rows, log):
+        self.rows, self.log, self.filters, self.upd = rows, log, {}, None
+
+    def select(self, *_a, **_k):
+        return self
+
+    def update(self, data):
+        self.upd = data
+        return self
+
+    def eq(self, col, val):
+        self.filters[col] = val
+        return self
+
+    def limit(self, *_a):
+        return self
+
+    def execute(self):
+        hit = [r for r in self.rows if all(r.get(k) == v for k, v in self.filters.items())]
+        if self.upd:
+            self.log.append(self.upd)
+        return type("R", (), {"data": hit})()
+
+
+def test_porta_mcp_exige_token_valido(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.core import config
+    from app.main import app
+    from app.routes import mcp as route
+
+    rows = [{"id": "t1", "user_id": "u1", "token_hash": route.hash_token("hkf_bom"), "last_used_at": None, "revoked_at": None},
+            {"id": "t2", "user_id": "u1", "token_hash": route.hash_token("hkf_velho"), "last_used_at": None, "revoked_at": "2026-01-01"}]
+    updates = []
+    monkeypatch.setattr(route, "get_supabase_service", lambda: type("Sb", (), {"table": lambda self, n: _Q(rows, updates)})())
+    monkeypatch.setattr(config, "CHAT_ENABLED", True)
+    c = TestClient(app)
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+    assert c.post("/mcp", json=init).status_code == 401
+    assert c.post("/mcp", json=init, headers={"Authorization": "Bearer eyJhbGciOi.jwt.do.app"}).status_code == 401
+    assert c.post("/mcp", json=init, headers={"Authorization": "Bearer hkf_velho"}).status_code == 401
+    r = c.post("/mcp", json=init, headers={"Authorization": "Bearer hkf_bom"})
+    assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "hookify"
+    assert len(updates) == 1 and "last_used_at" in updates[0]      # último uso gravado
+    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    assert c.post("/mcp", json=note, headers={"Authorization": "Bearer hkf_bom"}).status_code == 202
+    assert c.get("/mcp").status_code == 405

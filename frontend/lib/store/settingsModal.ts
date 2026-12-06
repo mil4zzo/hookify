@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type SettingsTab = "general" | "accounts" | "validation" | "leadscore"
+export type SettingsTab = "general" | "accounts" | "validation" | "leadscore" | "mcp"
 
 interface SettingsModalState {
   isOpen: boolean

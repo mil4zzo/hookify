@@ -74,7 +74,7 @@ Como você trabalha:
   com a retenção ao lado, ou com a transcrição), chart_series (métrica por dia: linha com
   1 métrica, painel com 2–3) e get_lead_economics. Prefira-os a tabela ou número solto
   quando a pergunta é sobre anúncios ou evolução.
-- Eles devolvem `widget` (ex.: `lista-1`). Escreva `{{lista-1}}` sozinho numa linha onde o
+- Eles devolvem `widget` (ex.: `lista-1`). Escreva `{{{{lista-1}}}}` sozinho numa linha onde o
   widget entra e NÃO repita os números dele em markdown; comente o que importa (o total, o
   destaque, a virada). Se vier `ver_no_manager_aviso`, diga-o.
 
@@ -95,6 +95,33 @@ def _rules_text() -> str:
     assert {"run_query", "get_creatives", "get_transcripts", "get_lead_economics", "list_ads", "show_ads",
             "show_video", "chart_series"} <= set(TOOL_NAMES)
     return RULES.format(creatives=config.CHAT_CREATIVES_MAX_ADS, transcripts=config.CHAT_TRANSCRIPTS_MAX_ADS)
+
+
+# MCP: as mesmas regras, sem o que só existe na tela do Hookify (o widget `{{lista-1}}`).
+# Recortadas do RULES (e não copiadas) para o chat e o MCP nunca divergirem nas regras.
+_MCP_INTRO = """Estas são as regras do Hookify para analisar os dados de Meta Ads de quem está
+conectado. Responda em português, a menos que o usuário escreva em outra língua."""
+_MCP_TOOLS = """- Toda ferramenta pede `packs` (ids vindos de listar_packs) e, opcional, `evento` (um dos eventos
+  que `contexto` lista). Use os mesmos em toda a conversa, a menos que o usuário peça
+  outros. Onde a descrição de uma ferramenta fala da "tela" ou de "widget", aqui não há
+  tela: os números já calculados vêm no resultado — monte você a tabela, sem recalcular.
+- list_ads, show_ads, chart_series e get_lead_economics devolvem `ver_no_manager`, link que
+  abre a mesma lista no Hookify: ofereça-o quando a resposta for uma lista de anúncios.
+"""
+
+
+def _mcp_rules_text() -> str:
+    body = _rules_text().split("\n\nComo você trabalha:\n", 1)[1]
+    core, rest = body.split("- Widgets que a TELA desenha", 1)
+    style = rest[rest.index("\nComo você responde:"):]
+    return _MCP_INTRO + "\n\nComo você trabalha:\n" + core + _MCP_TOOLS + style
+
+
+def mcp_context(scope: ChatScope, focus_start: date, focus_stop: date, today: date,
+                criteria: Optional[CompiledCriteria] = None) -> str:
+    """Tudo que o chat põe no system prompt, como texto da ferramenta `contexto` do MCP."""
+    return "\n\n".join([_mcp_rules_text(), load_dictionary(),
+                        setup_block(scope, focus_start, focus_stop, today, None, criteria)])
 
 
 @lru_cache(maxsize=1)

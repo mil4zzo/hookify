@@ -3,6 +3,7 @@
 import { IconArrowLeft } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
+import { useSettingsModalStore } from "@/lib/store/settingsModal";
 
 /** O que o analista sabe fazer, com perguntas prontas. Cada grupo é uma ferramenta do backend. */
 const SECTIONS: { title: string; what: string; examples: string[] }[] = [
@@ -54,6 +55,7 @@ const GOOD_TO_KNOW: [string, string][] = [
  * exemplo põe a pergunta no campo (não envia: dá para ajustar antes e não gasta cota).
  */
 export function ChatHelp({ onPick, onBack }: { onPick: (text: string) => void; onBack?: () => void }) {
+  const openSettings = useSettingsModalStore((s) => s.openSettings);
   return (
     <div className="space-y-4">
       {onBack && (
@@ -90,6 +92,12 @@ export function ChatHelp({ onPick, onBack }: { onPick: (text: string) => void; o
             <span className="text-foreground">{k}:</span> {v}
           </li>
         ))}
+        <li>
+          <span className="text-foreground">No seu Claude ou Cursor:</span> as mesmas ferramentas, pelo MCP.{" "}
+          <button type="button" className="focus-inset rounded-sm text-primary underline-offset-4 hover:underline" onClick={() => openSettings("mcp")}>
+            Ver como conectar
+          </button>
+        </li>
       </ul>
     </div>
   );

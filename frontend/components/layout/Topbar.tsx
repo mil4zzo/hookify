@@ -16,11 +16,12 @@ import { FacebookConnectionCard } from "@/components/facebook/FacebookConnection
 import { showError, showSuccess, showWarning } from "@/lib/utils/toast";
 import { AuthPopupError } from "@/lib/utils/authPopup";
 import { getAggregatedPackStatistics } from "@/lib/utils/adCounting";
-import { IconLogout, IconUserFilled, IconUsers, IconBell, IconSettings, IconBrandFacebook, IconLoader2, IconMoon, IconSun, IconCheck, IconTarget, IconTrash, IconRefresh } from "@tabler/icons-react";
+import { IconLogout, IconUserFilled, IconUsers, IconBell, IconSettings, IconBrandFacebook, IconLoader2, IconMoon, IconSun, IconCheck, IconTarget, IconTrash, IconRefresh, IconPlugConnected } from "@tabler/icons-react";
 import { AppDialog } from "@/components/common/AppDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useSessionStore } from "@/lib/store/session";
 import { useSettingsModalStore } from "@/lib/store/settingsModal";
+import { McpConnectSettings } from "@/components/chat/McpConnectSettings";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { pageTitles } from "@/lib/config/pageConfig";
@@ -821,6 +822,9 @@ export default function Topbar() {
                       { value: "accounts", label: t("tabs.accounts"), icon: IconUsers },
                       { value: "validation", label: t("tabs.validationShort"), icon: IconCheck },
                       { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
+                    { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
+                      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
+      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                     ] as const).map((tab) => {
                       const Icon = tab.icon;
                       const isActive = activeSettingsTab === tab.value;
@@ -850,6 +854,7 @@ export default function Topbar() {
                 {activeSettingsTab === "accounts" && renderAccountsTabContent()}
                 {activeSettingsTab === "validation" && renderValidationTabContent()}
                 {activeSettingsTab === "leadscore" && renderLeadscoreTabContent()}
+                {activeSettingsTab === "mcp" && <McpConnectSettings />}
               </div>
 
               {/* Desktop: Sidebar with Title and Tabs */}
@@ -868,6 +873,9 @@ export default function Topbar() {
                       { value: "accounts", label: t("tabs.accounts"), icon: IconUsers },
                       { value: "validation", label: t("tabs.validation"), icon: IconCheck },
                       { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
+                    { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
+                      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
+      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                     ]}
                     tabsContainerClassName="h-full w-fit"
                     tabsListClassName="flex-col w-auto border-r-0 border-t-0 border-border bg-card rounded-none gap-1 space-y-1 p-2 flex-shrink-0"
@@ -882,6 +890,9 @@ export default function Topbar() {
                       {null}
                     </TabbedContentItem>
                     <TabbedContentItem value="leadscore" variant="with-icons" orientation="vertical" className="hidden">
+                      {null}
+                    </TabbedContentItem>
+                    <TabbedContentItem value="mcp" variant="with-icons" orientation="vertical" className="hidden">
                       {null}
                     </TabbedContentItem>
                   </TabbedContent>
@@ -900,6 +911,8 @@ export default function Topbar() {
                     { value: "accounts", label: t("tabs.accounts"), icon: IconUsers },
                     { value: "validation", label: t("tabs.validation"), icon: IconCheck },
                     { value: "leadscore", label: t("tabs.leadscore"), icon: IconTarget },
+                    { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
+      { value: "mcp", label: t("tabs.mcp"), icon: IconPlugConnected },
                   ]}
                   tabsContainerClassName="flex flex-col h-full flex-1"
                   tabsListClassName="hidden"
@@ -908,6 +921,7 @@ export default function Topbar() {
                   <TabbedContentItem value="accounts" variant="with-icons" orientation="vertical">{renderAccountsTabContent()}</TabbedContentItem>
                   <TabbedContentItem value="validation" variant="with-icons" orientation="vertical">{renderValidationTabContent()}</TabbedContentItem>
                   <TabbedContentItem value="leadscore" variant="with-icons" orientation="vertical">{renderLeadscoreTabContent()}</TabbedContentItem>
+                  <TabbedContentItem value="mcp" variant="with-icons" orientation="vertical">{activeSettingsTab === "mcp" && <McpConnectSettings />}</TabbedContentItem>
                 </TabbedContent>
               </div>
             </div>

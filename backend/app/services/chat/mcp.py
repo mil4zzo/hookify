@@ -1,0 +1,293 @@
+"""MCP do Hookify: as ferramentas do Chat Analista para o Claude/Cursor do cliente.
+
+Protocolo MCP (JSON-RPC 2.0 sobre HTTP, "streamable HTTP" sem sessão): cada POST traz
+uma mensagem e volta uma resposta JSON. Sem estado no servidor de propósito: com 4
+workers, sessão em memória quebraria na segunda chamada (memória
+in_memory_state_multiplied_by_uvicorn_workers). Feito à mão (são 4 métodos) em vez da SDK
+`mcp`, que puxaria starlette/pydantic próprios para dentro do backend.
+
+O que muda em relação ao chat interno:
+- não há conversa: toda ferramenta recebe `packs` (+ `evento`) e o escopo é aberto e
+  fechado a cada chamada, com a mesma RPC do chat (chat_open_scope) — mesmo acesso;
+- as regras e o dicionário, que no chat vão no system prompt, saem da ferramenta
+  `contexto` (o modelo do cliente chama no começo);
+- quem paga a IA é o cliente; aqui só há a cota diária de chamadas (banco).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+
+from app.core import config
+from app.core.supabase_retry import with_postgrest_retry
+from app.services.chat import criteria as criteria_mod
+from app.services.chat import prompt as prompt_mod
+from app.services.chat import scope as scope_mod
+from app.services.chat import tools as chat_tools
+
+logger = logging.getLogger(__name__)
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+SERVER_INFO = {"name": "hookify", "title": "Hookify", "version": "1.0.0"}
+DAILY_CALL_QUOTA = 300
+CONFLICT_CACHE_S = 600
+
+INSTRUCTIONS = (
+    "Hookify: dados de Meta Ads (gasto, CPR, CPMQL, hook, CTR, retenção, copy, transcrições) dos "
+    "packs do usuário. Comece por listar_packs; depois chame contexto UMA vez com os packs da "
+    "conversa e siga as regras que ele devolve (todo número vem de uma ferramenta, nunca de "
+    "cabeça). Use os mesmos packs em todas as chamadas."
+)
+
+_PACKS_PROP = {
+    "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": config.CHAT_MAX_PACKS,
+    "description": "Ids dos packs (de listar_packs). Os mesmos em toda a conversa.",
+}
+_EVENTO_PROP = {
+    "type": "string",
+    "description": "Evento de conversão (um dos listados por `contexto`). Define `resultados` e o CPR. Omita se o usuário não escolheu.",
+}
+
+LIST_PACKS = {
+    "name": "listar_packs",
+    "description": "Packs que o usuário pode analisar (próprios e compartilhados): id, nome e período com dados. Os eventos de conversão de cada pack vêm em `contexto`.",
+    "inputSchema": {"type": "object", "properties": {}},
+    "annotations": {"readOnlyHint": True},
+}
+CONTEXT = {
+    "name": "contexto",
+    "description": (
+        "Regras de análise do Hookify, dicionário das métricas e das views, critério de validação "
+        "do usuário e o histórico disponível dos packs. Chame uma vez no começo da conversa "
+        "(e de novo se mudar os packs ou o evento)."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "packs": _PACKS_PROP, "evento": _EVENTO_PROP,
+            "inicio": {"type": "string", "description": "AAAA-MM-DD; padrão: últimos 7 dias."},
+            "fim": {"type": "string", "description": "AAAA-MM-DD, inclusivo."},
+        },
+        "required": ["packs"],
+    },
+    "annotations": {"readOnlyHint": True},
+}
+
+
+class McpError(Exception):
+    """Erro do protocolo (vira `error` do JSON-RPC), não da ferramenta."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def tool_list() -> list[dict]:
+    out = [LIST_PACKS, CONTEXT]
+    for d in chat_tools.tool_definitions():
+        schema = d["input_schema"]
+        schema["properties"] = {"packs": _PACKS_PROP, "evento": _EVENTO_PROP, **schema.get("properties", {})}
+        schema["required"] = ["packs", *[r for r in schema.get("required", []) if r != "packs"]]
+        out.append({"name": d["name"], "description": d["description"], "inputSchema": schema,
+                    "annotations": {"readOnlyHint": True}})
+    return out
+
+
+TOOL_NAMES = frozenset(t["name"] for t in tool_list())
+
+
+# ---------------------------------------------------------------------------
+# Cota e registro
+# ---------------------------------------------------------------------------
+def _today_start_utc() -> str:
+    from app.services.chat.brakes import quota_window
+    return quota_window()[0].isoformat()
+
+
+def calls_today(sb: Any, user_id: str) -> int:
+    res = with_postgrest_retry(
+        "mcp:calls_today",
+        lambda: sb.table("mcp_calls").select("id", count="exact")
+        .eq("user_id", user_id).gte("created_at", _today_start_utc()).limit(1).execute(),
+    )
+    return int(res.count or 0)
+
+
+def log_call(sb: Any, user_id: str, token_id: Optional[str], tool: str, ok: bool, ms: int) -> None:
+    try:
+        sb.table("mcp_calls").insert({"user_id": user_id, "token_id": token_id, "tool": tool[:80],
+                                      "ok": ok, "duration_ms": ms}).execute()
+    except Exception as exc:  # noqa: BLE001 — registro não derruba a resposta
+        logger.warning("[mcp] falha ao registrar chamada: %s", type(exc).__name__)
+
+
+# ---------------------------------------------------------------------------
+# Ferramentas
+# ---------------------------------------------------------------------------
+def list_packs(sb: Any, user_id: str) -> list[dict]:
+    from app.services import supabase_repo
+    cols = "id,name,date_start,date_stop"
+    own = with_postgrest_retry("mcp:list_packs",
+                               lambda: sb.table("packs").select(cols).eq("user_id", user_id).execute()).data or []
+    shared = supabase_repo.list_shared_packs(user_id)
+    out = []
+    for p in own + shared:
+        # Sem conversion_types: com dezenas de packs a lista passava de 150 KB (os eventos saem em `contexto`).
+        item = {k: p.get(k) for k in ("id", "name", "date_start", "date_stop")}
+        if p.get("shared_role"):
+            item["compartilhado"] = {"papel": p["shared_role"], "dono": p.get("shared_owner_name")}
+        out.append(item)
+    return sorted(out, key=lambda p: str(p.get("name") or "").lower())
+
+
+def _events(sb: Any, pack_ids: list[str]) -> list[str]:
+    rows = with_postgrest_retry("mcp:events", lambda: sb.table("packs").select("conversion_types").in_("id", pack_ids).execute()).data or []
+    return sorted({e for r in rows for e in (r.get("conversion_types") or [])})
+
+
+_conflicts: dict[tuple[str, tuple[str, ...]], tuple[float, list]] = {}
+
+
+def _conflicts_cached(sb: Any, user_id: str, ids: list[str]) -> list:
+    """detect_pack_conflicts custa 1–2 s; o cliente repete os mesmos packs a cada chamada."""
+    key = (user_id, tuple(sorted(ids)))
+    hit = _conflicts.get(key)
+    if hit and time.monotonic() - hit[0] < CONFLICT_CACHE_S:
+        return hit[1]
+    pairs = scope_mod.find_pack_conflicts(sb, user_id, ids)
+    if len(_conflicts) > 1000:
+        _conflicts.clear()
+    _conflicts[key] = (time.monotonic(), pairs)
+    return pairs
+
+
+def _pack_ids(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ValueError("`packs` é obrigatório: uma lista de ids de listar_packs.")
+    ids: list[str] = []
+    for x in raw:
+        s = str(x or "").strip()
+        if s and s not in ids:
+            ids.append(s)
+    if not ids:
+        raise ValueError("`packs` é obrigatório: uma lista de ids de listar_packs.")
+    if len(ids) > config.CHAT_MAX_PACKS:
+        raise ValueError(f"No máximo {config.CHAT_MAX_PACKS} packs por chamada.")
+    return ids
+
+
+def _period(args: dict, today: date) -> tuple[date, date]:
+    try:
+        stop = date.fromisoformat(str(args["fim"])) if args.get("fim") else today
+        start = date.fromisoformat(str(args["inicio"])) if args.get("inicio") else stop - timedelta(days=6)
+    except ValueError:
+        raise ValueError("Datas no formato AAAA-MM-DD.") from None
+    if stop < start:
+        raise ValueError("Período inválido: fim antes do início.")
+    return start, stop
+
+
+def _text(obj: Any) -> str:
+    return obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
+
+
+async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool]:
+    """(texto do resultado, ok). Erro de uso volta como texto com ok=False: o modelo lê e corrige."""
+    args = dict(args) if isinstance(args, dict) else {}
+    if name == "listar_packs":
+        packs = await asyncio.to_thread(list_packs, sb, user_id)
+        return _text({"packs": packs}), True
+    try:
+        ids = _pack_ids(args.pop("packs", None))
+        today = datetime.now(timezone.utc).date()
+        period = _period(args, today) if name == "contexto" else None
+    except ValueError as exc:
+        return str(exc), False
+    evento = str(args.pop("evento", "") or "").strip() or None
+
+    conflicts = await asyncio.to_thread(_conflicts_cached, sb, user_id, ids)
+    if conflicts:
+        return ("Estes packs compartilham anúncios no mesmo dia (o gasto seria somado duas vezes). "
+                f"Use-os em chamadas separadas. Pares: {conflicts}"), False
+    sc = await asyncio.to_thread(scope_mod.open_scope, sb, user_id, ids, evento, config.CHAT_SCOPE_TTL_S)
+    try:
+        if sc.is_empty or sc.missing_pack_ids:
+            return ("Pack inacessível para este usuário: " + ", ".join(sc.missing_pack_ids or ids)
+                    + ". Use os ids de listar_packs."), False
+        if name == "contexto":
+            crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, user_id, sc.action_key is not None,
+                                           {p.pack_id: p.name for p in sc.packs}, sc.owners, period)
+            events = await asyncio.to_thread(_events, sb, [p.pack_id for p in sc.packs])
+            text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit)
+            return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True
+        outcome = await chat_tools.execute_tool(name, args, sc, sb)
+        if outcome.widget and outcome.widget.get("ver_no_manager") and outcome.ok:
+            outcome.payload["ver_no_manager"] = config.FRONTEND_BASE_URL.rstrip("/") + outcome.widget["ver_no_manager"]
+        return outcome.tool_result_content(), outcome.ok
+    finally:
+        await asyncio.to_thread(scope_mod.close_scope, sb, sc.token)
+
+
+# ---------------------------------------------------------------------------
+# JSON-RPC
+# ---------------------------------------------------------------------------
+async def handle(message: Any, *, sb: Any, user_id: str, token_id: Optional[str]) -> Optional[dict]:
+    """Uma mensagem JSON-RPC -> resposta (None para notificação)."""
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+        return _err(None, -32600, "Invalid Request")
+    mid = message.get("id")
+    if "id" not in message:          # notificação (ex.: notifications/initialized): sem resposta
+        return None
+    method, params = message["method"], message.get("params") or {}
+    try:
+        if method == "initialize":
+            asked = str(params.get("protocolVersion") or "")
+            return _ok(mid, {
+                "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": SERVER_INFO,
+                "instructions": INSTRUCTIONS,
+            })
+        if method == "ping":
+            return _ok(mid, {})
+        if method == "tools/list":
+            return _ok(mid, {"tools": tool_list()})
+        if method == "tools/call":
+            return _ok(mid, await _tools_call(params, sb=sb, user_id=user_id, token_id=token_id))
+        raise McpError(-32601, f"Method not found: {method}")
+    except McpError as exc:
+        return _err(mid, exc.code, str(exc))
+
+
+async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional[str]) -> dict:
+    name = str(params.get("name") or "")
+    if name not in TOOL_NAMES:
+        raise McpError(-32602, f"Ferramenta desconhecida: {name}")
+    used = await asyncio.to_thread(calls_today, sb, user_id)
+    if used >= DAILY_CALL_QUOTA:
+        return {"content": [{"type": "text", "text": f"Limite de {DAILY_CALL_QUOTA} chamadas por dia ao Hookify atingido. Volta à meia-noite (horário de Brasília)."}],
+                "isError": True}
+    t0 = time.perf_counter()
+    try:
+        text, ok = await call_tool(sb, user_id, name, params.get("arguments"))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[mcp] %s falhou", name)
+        text, ok = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False
+    await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000))
+    return {"content": [{"type": "text", "text": text}], "isError": not ok}
+
+
+def _ok(mid: Any, result: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def _err(mid: Any, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}

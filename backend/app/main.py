@@ -33,6 +33,7 @@ from app.routes.pack_shares import router as pack_shares_router
 from app.routes.tags import router as tags_router
 from app.routes.boards import router as boards_router
 from app.routes.chat import router as chat_router
+from app.routes.mcp import router as mcp_router
 from app.routes.folders import router as folders_router
 from app.routes.folder_shares import router as folder_shares_router
 from app.routes.campaign_launch import router as campaign_launch_router
@@ -183,6 +184,7 @@ app.include_router(pack_shares_router)
 app.include_router(tags_router)
 app.include_router(boards_router)
 app.include_router(chat_router)
+app.include_router(mcp_router)
 app.include_router(folders_router)
 app.include_router(folder_shares_router)
 app.include_router(campaign_launch_router)

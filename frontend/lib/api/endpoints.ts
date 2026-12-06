@@ -81,6 +81,14 @@ export interface InitialSettingsRequest {
   niche?: string
 }
 
+export interface McpToken {
+  id: string
+  name: string
+  prefix: string
+  created_at: string
+  last_used_at: string | null
+}
+
 export interface SuccessResponse {
   success: boolean
 }
@@ -947,8 +955,14 @@ export const api = {
    * em getMessage/listMessages ate sair de `pending`. Erros vem com `detail`
    * estruturado (`code` em ChatErrorDetailSchema).
    */
+  // MCP do Hookify: tokens pessoais que o Claude/Cursor do cliente usa (backend: routes/mcp.py).
+  mcp: {
+    listTokens: (): Promise<{ tokens: McpToken[]; calls_today: number; daily_quota: number }> => apiClient.get('/mcp/tokens'),
+    createToken: (name: string): Promise<McpToken & { token: string }> => apiClient.post('/mcp/tokens', { name }),
+    revokeToken: (id: string): Promise<void> => apiClient.delete(`/mcp/tokens/${id}`),
+  },
   chat: {
-    status: (options?: { signal?: AbortSignal }): Promise<ChatStatusResponse> =>
+    status:(options?: { signal?: AbortSignal }): Promise<ChatStatusResponse> =>
       apiClient.get('/chat/status', { signal: options?.signal }),
     listConversations: (options?: { signal?: AbortSignal }): Promise<{ conversations: ChatConversation[] }> =>
       apiClient.get('/chat/conversations', { signal: options?.signal }),

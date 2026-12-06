@@ -398,7 +398,8 @@
       "accounts": "Accounts",
       "validation": "Validation criteria",
       "validationShort": "Validation",
-      "leadscore": "Leadscore"
+      "leadscore": "Leadscore",
+      "mcp": "Connect to Claude"
     },
     "general": {
       "title": "Preferences",

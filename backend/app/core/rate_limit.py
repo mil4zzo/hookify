@@ -33,6 +33,7 @@ limite disparar em produção para uso legítimo, suba o limite, não silencie o
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
@@ -101,6 +102,8 @@ _RULES: Tuple[Tuple[str, re.Pattern[str], str, int], ...] = tuple(
         # o rate limit contem flood de 409 e criacao de conversas em massa.
         ("POST", r"^/chat/conversations/[^/]+/messages$", "chat-message", 20),
         ("POST", r"^/chat/conversations$", "chat-conversation", 20),
+        # MCP: chamadas de ferramenta do Claude/Cursor do cliente (a cota diária é 300).
+        ("POST", r"^/mcp$", "mcp", 60),
     ]
 )
 
@@ -139,6 +142,10 @@ def _bucket_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.startswith("Bearer "):
         token = auth[7:].strip()
+        # Token do MCP (não é JWT): chave pelo token, não pelo IP — o claude.ai chama de
+        # IPs compartilhados por todos os clientes.
+        if token.startswith("hkf_"):
+            return "mcp:" + hashlib.sha256(token.encode()).hexdigest()[:16]
         try:
             sub = jose_jwt.get_unverified_claims(token).get("sub")
             if sub:

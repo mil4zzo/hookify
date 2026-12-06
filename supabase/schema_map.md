@@ -372,6 +372,35 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 
 ---
 
+### mcp_calls
+
+| Coluna | Tipo | Flags |
+|--------|------|-------|
+| id | bigint | NOT NULL |
+| user_id | uuid | NOT NULL |
+| token_id | uuid |  |
+| tool | text | NOT NULL |
+| ok | boolean | NOT NULL |
+| duration_ms | integer |  |
+| created_at | timestamp | NOT NULL, DEFAULT |
+
+---
+
+### mcp_tokens
+
+| Coluna | Tipo | Flags |
+|--------|------|-------|
+| id | uuid | NOT NULL, DEFAULT |
+| user_id | uuid | NOT NULL |
+| name | text | NOT NULL |
+| token_hash | text | NOT NULL |
+| prefix | text | NOT NULL |
+| created_at | timestamp | NOT NULL, DEFAULT |
+| last_used_at | timestamp |  |
+| revoked_at | timestamp |  |
+
+---
+
 ### meta_api_usage
 
 | Coluna | Tipo | Flags |
@@ -495,6 +524,7 @@ Agrupamentos de anúncios definidos pelo usuário para análise comparativa.
 | effective_status | text |  |
 | updated_at | timestamp | NOT NULL, DEFAULT |
 | ads_count | integer |  |
+| end_time | timestamp |  |
 
 ---
 
@@ -585,4 +615,4 @@ Preferências e configurações personalizadas por usuário.
 
 ---
 
-*Gerado em: 2026-12-04 — via `supabase/generate_schema_map.py`*
+*Gerado em: 2026-12-05 — via `supabase/generate_schema_map.py`*
