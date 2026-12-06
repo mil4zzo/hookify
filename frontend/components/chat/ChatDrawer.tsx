@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconArrowDown, IconInfoCircle, IconLayoutSidebarLeftExpand, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { InlineNotice, StatePanel, StateSkeleton } from "@/components/common/States";
 import { useFilters } from "@/lib/hooks/useFilters";
@@ -19,6 +18,7 @@ import { cn } from "@/lib/utils/cn";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChatComposer } from "./ChatComposer";
 import { ChatConversationList } from "./ChatConversationList";
+import { ChatHelp } from "./ChatHelp";
 import { ChatMessageItem } from "./ChatMessageItem";
 
 const QUOTA_WARN_AT = 35;
@@ -107,6 +107,13 @@ export function ChatDrawer() {
   // ── Envio, erros, retry ───────────────────────────────────────────────────
   const [lastError, setLastError] = useState<ChatErrorDetail | { code: "network"; detail: string } | null>(null);
   const [prefill, setPrefill] = useState<string | null>(null);
+  // Ajuda por cima de uma conversa aberta (a conversa vazia já mostra a ajuda sozinha).
+  const [helpOpen, setHelpOpen] = useState(false);
+  useEffect(() => setHelpOpen(false), [conversationId]);
+  const pickExample = useCallback((text: string) => {
+    setPrefill(text);
+    setHelpOpen(false);
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
 
   // Envio otimista: a pergunta aparece na hora, com o "Lendo sua pergunta…" rodando,
@@ -273,10 +280,13 @@ export function ChatDrawer() {
                 : `Você mudou o período no topo; esta conversa continua em ${formatPeriodShort(conversation.focus_date_start, conversation.focus_date_stop)}.`}
           </InlineNotice>
         )}
-        {messages.data?.messages.map((m) => (
+        {enabled && (helpOpen || (!conversationId && !optimistic)) && (
+          <ChatHelp onPick={pickExample} onBack={helpOpen && conversationId ? () => setHelpOpen(false) : undefined} />
+        )}
+        {!helpOpen && messages.data?.messages.map((m) => (
           <ChatMessageItem key={m.id} message={m} onRetry={onRetry} modelLabelOf={modelLabelOf} />
         ))}
-        {optimisticMessages.map((m) => (
+        {!helpOpen && optimisticMessages.map((m) => (
           <ChatMessageItem key={m.id} message={m} />
         ))}
         {lastError && (
@@ -368,29 +378,9 @@ export function ChatDrawer() {
         </SheetDescription>
       </div>
       <div className="flex flex-shrink-0 items-center gap-3">
-        {/* O que o analista enxerga/não faz mora AQUI, não no corpo: era texto fixo que
-            parecia mensagem da conversa e que quem usa todo dia relê à toa. */}
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button type="button" variant="ghost" size="icon" aria-label="O que o analista faz">
-              <IconInfoCircle className="h-4 w-4" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-80 space-y-2 text-xs">
-            <p className="text-foreground">Pergunte sobre os dados dos packs selecionados no topo.</p>
-            <ul className="space-y-1.5 text-muted-foreground">
-              <li>
-                <span className="text-foreground">O que ele enxerga:</span> métricas, campanhas, conjuntos, copy e transcrições dos packs selecionados, no período da conversa (e todo o histórico dos packs, se você pedir).
-              </li>
-              <li>
-                <span className="text-foreground">O que ele não faz:</span> não vê imagens nem vídeos, e não altera nada na Meta — só analisa e sugere.
-              </li>
-              <li>
-                <span className="text-foreground">Tempo:</span> respostas levam cerca de 1 minuto. Você pode fechar e voltar.
-              </li>
-            </ul>
-          </PopoverContent>
-        </Popover>
+        <Button type="button" variant="ghost" size="icon" onClick={() => setHelpOpen((v) => !v)} aria-label="O que o analista faz" aria-pressed={helpOpen}>
+          <IconInfoCircle className="h-4 w-4" />
+        </Button>
         <Button type="button" variant="ghost" size="icon" onClick={toggleFullscreen} aria-label={fullscreen ? "Reduzir" : "Expandir"}>
           {fullscreen ? <IconMinimize className="h-4 w-4" /> : <IconMaximize className="h-4 w-4" />}
         </Button>
