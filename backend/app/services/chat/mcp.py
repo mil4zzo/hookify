@@ -38,7 +38,9 @@ CONFLICT_CACHE_S = 600
 
 INSTRUCTIONS = (
     "Hookify: dados de Meta Ads (gasto, CPR, CPMQL, hook, CTR, retenção, copy, transcrições) dos "
-    "packs do usuário. Comece por listar_packs; depois chame contexto UMA vez com os packs da "
+    "packs do usuário. Comece por listar_packs. Se o usuário não disse o pack, use o que o nome "
+    "da pergunta identifica sem ambiguidade; senão pergunte qual, mostrando os mais recentes "
+    "(nunca escolha sozinho entre vários). Depois chame contexto UMA vez com os packs da "
     "conversa e siga as regras que ele devolve (todo número vem de uma ferramenta, nunca de "
     "cabeça). Use os mesmos packs em todas as chamadas."
 )

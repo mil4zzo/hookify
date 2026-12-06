@@ -122,9 +122,10 @@ Falta:
    resposta). Custo com 10 packs × 3,5 meses: ~0,2 s só com métrica; ~1–1,3 s com
    qualquer número de condições de dimensão (uma varredura por nível do critério).
 6. ✅ Chave da Anthropic rotacionada em 21/09.
-7. **Packs por conversa: 10** (era 5), ajustável por `CHAT_MAX_PACKS`. Medido no lab com
-   10 packs (105 mil linhas-dia, 13 meses): pior consulta de métrica 1,7 s contra o teto de
-   10 s. A produção tem disco mais lento que o lab — medir de novo no passo 7.
+7. **Packs por conversa: sem teto de produto desde 05/12** (era 5, depois 10; 200 é o teto
+   técnico), ajustável por `CHAT_MAX_PACKS`. Medido no lab com 10 packs (105 mil linhas-dia,
+   13 meses): pior consulta de métrica 1,7 s contra o teto de 10 s. Estouro de tempo fica no
+   log como `pack_timeout` com o nº de packs (chat e MCP); se aparecer com frequência, voltar o teto.
 8. **Feedback nas respostas (23/09)**: 👍/👎 + comentário embaixo de cada resposta
    terminada; o clique grava a nota e abre o comentário. Relatório:
    `psql "$DB_URL" -v dias=7 -f backend/scripts/chat_feedback.sql` (pergunta, resposta,

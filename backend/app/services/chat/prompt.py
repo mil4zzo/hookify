@@ -105,6 +105,10 @@ _MCP_TOOLS = """- Toda ferramenta pede `packs` (ids vindos de listar_packs) e, o
   que `contexto` lista). Use os mesmos em toda a conversa, a menos que o usuário peça
   outros. Onde a descrição de uma ferramenta fala da "tela" ou de "widget", aqui não há
   tela: os números já calculados vêm no resultado — monte você a tabela, sem recalcular.
+- O que o usuário não disse (no Hookify a tela escolhe; aqui não há tela):
+  período — use os últimos 7 dias e diga o período na resposta; evento — se a pergunta
+  envolve resultado, CPR ou conversão e os packs têm um evento só, use-o e diga qual; com
+  vários, pergunte qual, listando-os, antes de calcular (sem evento o CPR não existe).
 - list_ads, show_ads, chart_series e get_lead_economics devolvem `ver_no_manager`, link que
   abre a mesma lista no Hookify: ofereça-o quando a resposta for uma lista de anúncios.
 """

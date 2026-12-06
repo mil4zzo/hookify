@@ -71,11 +71,23 @@ def test_chamada_registrada_com_desfecho(monkeypatch):
 @pytest.mark.parametrize("args, trecho", [
     ({}, "obrigatório"),
     ({"packs": []}, "obrigatório"),
-    ({"packs": [str(i) for i in range(99)]}, "No máximo"),
+    ({"packs": [str(i) for i in range(201)]}, "No máximo"),
 ])
 def test_packs_invalidos_voltam_como_erro_legivel_sem_banco(args, trecho):
     text, ok = _run(mcp.call_tool(object(), "u1", "list_ads", args))
     assert not ok and trecho in text
+
+
+def test_estouro_de_tempo_fica_no_log_com_o_numero_de_packs(monkeypatch, caplog):
+    from app.services.chat import tools
+    sc = type("Sc", (), {"packs": [object()] * 37})()
+
+    async def fake(name, inp, scope, sb):
+        return tools.ToolOutcome(name, False, {}, 10_000, "x", error="57014: A consulta passou do limite")
+    monkeypatch.setattr(tools, "_dispatch", fake)
+    with caplog.at_level("WARNING"):
+        _run(tools.execute_tool("run_query", {}, sc, None))
+    assert "pack_timeout" in caplog.text and "37 packs" in caplog.text
 
 
 def test_periodo_do_contexto():

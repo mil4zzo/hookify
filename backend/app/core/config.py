@@ -341,11 +341,12 @@ CHAT_SANDBOX_CLIENT_TIMEOUT_S = _env_int("CHAT_SANDBOX_CLIENT_TIMEOUT_S", 12, 3,
 CHAT_SANDBOX_POOL_SIZE = _env_int("CHAT_SANDBOX_POOL_SIZE", 1, 1, 4)
 # Escopo de uma mensagem em chat.query_scopes (apagado no fim; sweep pega orfaos).
 CHAT_SCOPE_TTL_S = _env_int("CHAT_SCOPE_TTL_S", 300, 30, 900)
-# Packs por conversa. 5 era o teto da fase de testes; 10 desde 23/09 (uso interno, sob
-# controle). Mais packs = mais linhas por consulta, contra o MESMO statement_timeout do
-# sandbox: a consulta pesada que passar do limite volta como erro para o modelo, que
-# costuma refazer mais estreita. Medir antes de subir de novo.
-CHAT_MAX_PACKS = _env_int("CHAT_MAX_PACKS", 10, 1, 50)
+# Packs por conversa (e por chamada do MCP). 5 na fase de testes, 10 desde 23/09, sem teto
+# de produto desde 05/12: 200 é só o teto técnico do corpo da requisição. Mais packs = mais
+# linhas por consulta contra o MESMO statement_timeout do sandbox; o estouro volta como erro
+# para o modelo (que refaz mais estreita) e fica no log como "pack_timeout" com o nº de
+# packs. Se aparecer com frequência, volte o teto por env (ex.: CHAT_MAX_PACKS=10).
+CHAT_MAX_PACKS = _env_int("CHAT_MAX_PACKS", 200, 1, 200)
 # Freios de custo (passo 4 do plano; declarados aqui para ficarem num lugar so).
 CHAT_DAILY_MESSAGE_QUOTA = _env_int("CHAT_DAILY_MESSAGE_QUOTA", 40, 1, 10_000)
 CHAT_MAX_OUTPUT_TOKENS = _env_int("CHAT_MAX_OUTPUT_TOKENS", 4_000, 256, 32_000)

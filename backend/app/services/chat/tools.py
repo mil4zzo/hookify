@@ -412,6 +412,14 @@ async def _get_transcripts(scope: ChatScope, sb: Any, inp: dict) -> ToolOutcome:
 
 async def execute_tool(name: str, tool_input: Any, scope: ChatScope, sb: Any) -> ToolOutcome:
     """Despacha um pedido do modelo. Nunca levanta: erro vira ToolOutcome(ok=False)."""
+    out = await _dispatch(name, tool_input, scope, sb)
+    if not out.ok and "57014" in (out.error or ""):
+        # Sem teto de packs desde 05/12: este aviso diz se a quantidade de packs passou a estourar o tempo.
+        logger.warning("[chat] pack_timeout: %s estourou o tempo com %d packs", name, len(scope.packs))
+    return out
+
+
+async def _dispatch(name: str, tool_input: Any, scope: ChatScope, sb: Any) -> ToolOutcome:
     inp = tool_input if isinstance(tool_input, dict) else {}
     try:
         if name == "run_query":
