@@ -790,43 +790,43 @@ def _attach_pack_to_ads(sb: "Client", user_id: str, pack_id: str, ad_ids: List[s
             f"Falha ao vincular {len(failed_attach_ids)} ads ao pack {pack_id} apos retries"
         )
 
-def _fetch_present_parent_ids(sb: "Client", user_id: str) -> Tuple[set, set]:
-    """(campaign_ids, adset_ids) com linhas em `ads` para o usuário — escopo real do inventário.
+def _fetch_parents_in_scope(
+    sb: "Client", user_id: str, campaign_ids: List[str], adset_ids: List[str]
+) -> Dict[str, Optional[Dict[str, Any]]]:
+    """Dos pais candidatos, os que têm anúncio importado no silo, com a linha atual de
+    `parent_entities` (None = pai novo, ainda sem linha). RPC `parent_entities_in_scope`
+    (migration 209).
 
-    UMA chamada à RPC `present_parent_ids` (migration 151), que agrega no servidor e
-    devolve dois arrays.
+    Antes eram duas leituras: `present_parent_ids` (151) trazia os pares campanha/conjunto
+    do silo INTEIRO — 102 mil anúncios de 12 contas no maior, para gravar os pais de uma —
+    e depois as linhas atuais iam em lotes de 200 pela URL (43 idas na maior conta). Agora
+    a presença é uma sonda no índice por candidato, e a resposta é UM valor jsonb: o teto
+    silencioso de 1.000 linhas do PostgREST, que fez a 151 desistir de filtrar pelos ids,
+    não tem o que cortar (`supabase/tests/209_...test.sql` trava com 1.200 pais).
 
-    Antes daqui isto era uma varredura paginada da tabela `ads` inteira do usuário
-    (46.581 linhas em mil-a-mil) da qual só se aproveitavam duas colunas. Rodava em todo
-    refresh e no sync on-focus, e era — medido — o MAIOR consumidor do banco: 175.008
-    chamadas e 5.011 s em 14 dias. O `.range()` do PostgREST vira LIMIT/OFFSET, então
-    cada página custava mais que a anterior (2 ms na primeira, 59 ms na quadragésima).
-    Varredura completa: 47 páginas, ~1,4 s de banco. Agora: 1 ida, 84 ms.
-
-    Por que não filtrar pelos ids que o chamador já tem, que seria mais barato ainda:
-    o PostgREST devolveria uma linha por ANÚNCIO (não por campanha) e o teto silencioso
-    de 1.000 linhas cortaria a resposta sem erro — campanhas sumiriam do escopo e ficariam
-    com orçamento e status por gravar. Com a agregação no servidor não há linha para
-    truncar. O teste `supabase/tests/151_escopo_de_pais.test.sql` trava isso com um silo
-    de 1.200 campanhas.
-
-    O filtro de vazio continua aqui, e não só no SQL: a RPC descarta NULL, este laço
-    descarta também string vazia — que é o que o `if r.get(...)` fazia antes. Hoje não
-    existe nenhuma em produção (medido), mas o contrato do chamador não muda por isso.
+    Lotes de 5 mil candidatos: uma ida para a conta típica, e a conta enorme (o edge traz
+    até 20 mil por nível) não vira um corpo de requisição de meio MB nem passa perto do
+    teto de 8 s do service_role na leitura fria.
     """
-    res = with_postgrest_retry(
-        "present_parent_ids",
-        lambda: sb.rpc("present_parent_ids", {"p_user_id": user_id}).execute(),
-    )
-    data = getattr(res, "data", None) or []
-    row = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
-
-    def _as_set(value: Any) -> set:
-        if not isinstance(value, (list, tuple)):
-            return set()
-        return {str(v).strip() for v in value if v is not None and str(v).strip()}
-
-    return _as_set(row.get("campaign_ids")), _as_set(row.get("adset_ids"))
+    candidatos = [(eid, "c") for eid in campaign_ids] + [(eid, "s") for eid in adset_ids]
+    out: Dict[str, Optional[Dict[str, Any]]] = {}
+    for i in range(0, len(candidatos), 5000):
+        lote = candidatos[i : i + 5000]
+        params = {
+            "p_user_id": user_id,
+            "p_campaign_ids": [e for e, n in lote if n == "c"],
+            "p_adset_ids": [e for e, n in lote if n == "s"],
+        }
+        res = with_postgrest_retry(
+            f"parent_entities_in_scope[{len(lote)}]",
+            lambda p=params: sb.rpc("parent_entities_in_scope", p).execute(),
+        )
+        data = getattr(res, "data", None)
+        if isinstance(data, list) and len(data) == 1:
+            data = data[0]
+        if isinstance(data, dict):
+            out.update(data)
+    return out
 
 
 # `write_parent_statuses` foi REMOVIDA na migracao do read-path de status (passo 3).
@@ -875,27 +875,6 @@ def _parent_row_differs(existing: Optional[Dict[str, Any]], new: Dict[str, Any])
     return False
 
 
-def _fetch_existing_parent_rows(sb: "Client", user_id: str, entity_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Linhas atuais de parent_entities para os ids (lotes de 200: limite de URL do PostgREST)."""
-    out: Dict[str, Dict[str, Any]] = {}
-    for i in range(0, len(entity_ids), 200):
-        chunk = entity_ids[i : i + 200]
-        res = with_postgrest_retry(
-            f"fetch_existing_parent_rows[{len(chunk)}]",
-            lambda c=chunk: (
-                sb.table("parent_entities")
-                .select("entity_id," + ",".join(_PARENT_COMPARE_FIELDS))
-                .eq("user_id", user_id)
-                .in_("entity_id", c)
-                .execute()
-            ),
-        )
-        for r in (getattr(res, "data", None) or []):
-            if r.get("entity_id"):
-                out[str(r["entity_id"])] = r
-    return out
-
-
 def upsert_parent_entities(
     user_jwt: Optional[str],
     user_id: str,
@@ -932,18 +911,20 @@ def upsert_parent_entities(
     sb = _get_sb(user_jwt, sb_client)
 
     # FILTRO DE ESCOPO (unico guardiao desde o passo 3): só pais com ads importados — contas grandes
-    # têm milhares de campanhas/adsets fora do escopo do Hookify.
-    present_campaigns, present_adsets = _fetch_present_parent_ids(sb, user_id)
+    # têm milhares de campanhas/adsets fora do escopo do Hookify. A mesma ida traz a linha atual
+    # de cada pai no escopo, para a comparação abaixo (209).
+    no_escopo = _fetch_parents_in_scope(
+        sb, user_id,
+        [str(eid) for eid in (entities.get("campaigns") or {})],
+        [str(eid) for eid in (entities.get("adsets") or {})],
+    )
 
     now_iso = _now_iso()
     rows: List[Dict[str, Any]] = []
-    for level, key, present in (
-        ("campaign", "campaigns", present_campaigns),
-        ("adset", "adsets", present_adsets),
-    ):
+    for level, key in (("campaign", "campaigns"), ("adset", "adsets")):
         for entity_id, entity in (entities.get(key) or {}).items():
             eid = str(entity_id)
-            if eid not in present:
+            if eid not in no_escopo:
                 continue
             rows.append(
                 {
@@ -968,8 +949,7 @@ def upsert_parent_entities(
     # usa a contagem para decidir se refaz a busca das visoes de conjunto/campanha.
     # Efeito colateral aceito: `updated_at` de um pai inalterado deixa de avancar (nao ha
     # leitor dessa coluna).
-    existing = _fetch_existing_parent_rows(sb, user_id, [r["entity_id"] for r in rows])
-    changed = [r for r in rows if _parent_row_differs(existing.get(r["entity_id"]), r)]
+    changed = [r for r in rows if _parent_row_differs(no_escopo.get(r["entity_id"]), r)]
     if not changed:
         logger.info("upsert_parent_entities: %d entidades no escopo, nenhuma mudou (user %s)", len(rows), user_id)
         return 0
@@ -1058,9 +1038,9 @@ def write_parent_entity_statuses(
     ON CONFLICT DO UPDATE apenas das colunas presentes no payload, entao um
     payload estreito preserva o resto da linha.
 
-    Sem `_fetch_present_parent_ids` de proposito, e o motivo mudou de natureza na
-    migration 151: aquele filtro deixou de ser caro (era uma varredura paginada de
-    `ads`, 47 paginas; virou uma RPC de 84 ms), mas continua sem cabimento AQUI.
+    Sem `_fetch_parents_in_scope` de proposito, e o motivo mudou de natureza nas
+    migrations 151/209: aquele filtro deixou de ser caro (era uma varredura paginada de
+    `ads`, 47 paginas; virou uma ida so), mas continua sem cabimento AQUI.
     Ele existe para podar snapshots de conta inteira, que trazem milhares de pais
     fora do escopo. Neste caminho os ids vem de uma acao explicita do usuario sobre
     entidades que ele esta vendo na tela — ja sao, por construcao, do escopo dele.

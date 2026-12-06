@@ -5708,3 +5708,9 @@ mais cedo no mesmo dia. Conserto: reinstalar (`pip install -r requirements.txt`,
 
 **Leitura sem recorte conhecida e aceita:** o mapa de pais encerrados (`parent_entities` com `end_time <= now`), 610 páginas e 10 ms em 06/12. Recortar se crescer.
 
+
+## 2026-12-06 — Escopo dos pais pelos candidatos, numa ida (209)
+
+**Antes:** a cada refresh e a cada sync de status ao focar, `upsert_parent_entities` lia o silo inteiro do usuário (`present_parent_ids`, 102 mil anúncios de 12 contas no maior silo) para gravar os pais de UMA conta, e depois as linhas atuais de `parent_entities` em lotes de 200 pela URL (43 idas na maior conta). **Agora:** `parent_entities_in_scope` recebe os pais que vieram da Meta e devolve, numa ida, só os que têm anúncio no silo, com a linha atual (null = pai novo). A 151 tinha rejeitado filtrar pelos ids por causa do teto de 1.000 linhas do PostgREST; a resposta agora é UM valor jsonb, então não há o que cortar.
+
+**Índice com o usuário só no INCLUDE não recorta o silo.** O `ads_campaign_user_ad_idx` da 206 era `(campaign_id) INCLUDE (user_id, ad_id)`. Com a mesma conta Meta conectada por vários usuários, a busca de um silo andava pelos anúncios dos vizinhos naquela campanha, e o Index Only Scan checa a visibilidade na tabela ANTES de aplicar o filtro de usuário, então logo depois de um refresh do vizinho virava uma ida à tabela por anúncio alheio (laboratório: 54 mil páginas e 753 ms contra 170 ms do caminho antigo). Trocado por `(user_id, campaign_id) INCLUDE (ad_id)`: 4 páginas do disco, 32 ms. Todo consumidor já filtrava por usuário. Achado da revisão adversarial antes de ir para produção.

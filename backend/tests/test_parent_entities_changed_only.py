@@ -46,16 +46,12 @@ class _Query:
 
     def execute(self):
         if self.op == "select":
-            if self.table == "ads":
-                # Desde a migration 151 o escopo vem da RPC `present_parent_ids`, não de
-                # uma varredura paginada de `ads`. Se alguém reintroduzir a varredura,
-                # este teste tem de quebrar em vez de passar silenciosamente.
-                raise AssertionError(
-                    "varredura de `ads` reintroduzida — o escopo é da RPC present_parent_ids (151)"
-                )
-            ids = set(self.filtros.get("entity_id", []))
-            rows = [dict(r, entity_id=eid) for eid, r in self.db["parent_entities"].items() if eid in ids]
-            return type("Res", (), {"data": rows})()
+            # Desde a 209 escopo E linha atual vêm de UMA ida à RPC `parent_entities_in_scope`.
+            # Uma varredura de `ads` ou os lotes de 200 em `parent_entities` de volta têm de
+            # quebrar o teste, não passar em silêncio.
+            raise AssertionError(
+                f"SELECT em `{self.table}` reintroduzido — escopo e linha atual vêm da RPC (209)"
+            )
         # upsert: grava e registra
         self.registro.append([dict(r) for r in self.payload])
         for r in self.payload:
@@ -81,12 +77,15 @@ class _FakeSB:
         return _Query(nome, self.db, self.registro)
 
     def rpc(self, nome, params):
-        """`present_parent_ids` (migration 151): o servidor agrega e devolve dois arrays."""
+        """`parent_entities_in_scope` (209): {id: linha atual | None} dos candidatos com anúncio."""
         self.rpcs.append((nome, dict(params)))
-        assert nome == "present_parent_ids", f"RPC inesperada: {nome}"
-        campanhas = sorted({r["campaign_id"] for r in self.db["ads"] if r.get("campaign_id")})
-        conjuntos = sorted({r["adset_id"] for r in self.db["ads"] if r.get("adset_id")})
-        return _RpcCall([{"campaign_ids": campanhas, "adset_ids": conjuntos}])
+        assert nome == "parent_entities_in_scope", f"RPC inesperada: {nome}"
+        campanhas = {r["campaign_id"] for r in self.db["ads"] if r.get("campaign_id")}
+        conjuntos = {r["adset_id"] for r in self.db["ads"] if r.get("adset_id")}
+        presentes = [e for e in params["p_campaign_ids"] if e in campanhas] + [
+            e for e in params["p_adset_ids"] if e in conjuntos
+        ]
+        return _RpcCall({e: self.db["parent_entities"].get(e) for e in presentes})
 
 
 ADS = [{"campaign_id": "c1", "adset_id": "s1"}, {"campaign_id": "c2", "adset_id": "s2"}]

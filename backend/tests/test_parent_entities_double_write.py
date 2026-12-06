@@ -55,11 +55,10 @@ class _FakeQuery:
     def execute(self):
         if self.op == "select":
             if self.table == "ads":
-                # Desde a migration 151 o escopo do inventario vem da RPC
-                # `present_parent_ids`, agregada no servidor. Reintroduzir a varredura
-                # paginada de `ads` tem de quebrar o teste, nao passar em silencio.
+                # Desde a 209 o escopo do inventario vem da RPC `parent_entities_in_scope`.
+                # Reintroduzir a varredura de `ads` tem de quebrar o teste, nao passar em silencio.
                 raise AssertionError(
-                    "varredura de `ads` reintroduzida - o escopo e da RPC present_parent_ids (151)"
+                    "varredura de `ads` reintroduzida - o escopo e da RPC parent_entities_in_scope (209)"
                 )
             inicio, fim = self._range or (0, 999)
             dados = self._linhas_select[inicio : fim + 1]
@@ -91,8 +90,8 @@ class _FakeSB:
 
     def __init__(self, ads_presentes=None):
         self.registro = []
-        # Escopo real do inventario. Desde a migration 151 ele vem da RPC
-        # `present_parent_ids` (agregada no servidor), nao de uma varredura de `ads`.
+        # Escopo real do inventario. Desde a 209 ele vem da RPC `parent_entities_in_scope`
+        # (pais candidatos com anuncio + linha atual), nao de uma varredura de `ads`.
         self._linhas_ads = ads_presentes or []
         self.rpcs = []
 
@@ -103,10 +102,12 @@ class _FakeSB:
 
     def rpc(self, nome, params):
         self.rpcs.append((nome, dict(params)))
-        assert nome == "present_parent_ids", f"RPC inesperada: {nome}"
-        campanhas = sorted({r["campaign_id"] for r in self._linhas_ads if r.get("campaign_id")})
-        conjuntos = sorted({r["adset_id"] for r in self._linhas_ads if r.get("adset_id")})
-        data = [{"campaign_ids": campanhas, "adset_ids": conjuntos}]
+        assert nome == "parent_entities_in_scope", f"RPC inesperada: {nome}"
+        campanhas = {r["campaign_id"] for r in self._linhas_ads if r.get("campaign_id")}
+        conjuntos = {r["adset_id"] for r in self._linhas_ads if r.get("adset_id")}
+        # Nenhum pai tem linha ainda (None = pai novo): todo pai no escopo e gravado.
+        data = {e: None for e in params["p_campaign_ids"] if e in campanhas}
+        data.update({e: None for e in params["p_adset_ids"] if e in conjuntos})
         return type("_Rpc", (), {"execute": staticmethod(lambda: type("Res", (), {"data": data})())})()
 
     # --- helpers de leitura do registro ---
@@ -186,10 +187,10 @@ class TestWriteParentEntityStatuses(unittest.TestCase):
         # O toggle age sobre entidades que o usuario esta vendo na tela: por construcao
         # ja sao do escopo dele. Consultar o escopo aqui e perguntar o que ja se sabe.
         # (Ate a migration 151 isso tambem custava 47 paginas sobre `ads`; hoje custa uma
-        # RPC de 84 ms — o motivo mudou de natureza, a conclusao nao.)
+        # ida so (209) — o motivo mudou de natureza, a conclusao nao.)
         sb = _FakeSB(ads_presentes=[{"campaign_id": "c1", "adset_id": "a1"}])
         with patch.object(
-            supabase_repo, "_fetch_present_parent_ids", side_effect=AssertionError("nao deve paginar")
+            supabase_repo, "_fetch_parents_in_scope", side_effect=AssertionError("nao deve consultar o escopo")
         ):
             supabase_repo.write_parent_entity_statuses(
                 None, "u1", {"campaigns": {"c1": "ACTIVE"}}, sb_client=sb
