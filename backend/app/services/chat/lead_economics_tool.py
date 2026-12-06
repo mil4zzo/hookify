@@ -222,7 +222,15 @@ def _fetch_rows(sb: Any, scope: ChatScope, *, start: date, stop: date, group_by:
         "p_lead_period_starts": cuts or None,
         "p_limit": MAX_ROWS,
     }
-    res = with_postgrest_retry("chat:lead_economics:rows", lambda: sb.rpc("chat_manager_rankings", params).execute())
+    call = lambda: with_postgrest_retry("chat:lead_economics:rows", lambda: sb.rpc("chat_manager_rankings", params).execute())  # noqa: E731
+    try:
+        res = call()
+    except Exception as exc:  # noqa: BLE001
+        # Disco frio: em 06/12 cada pack do EI.33 estourou os 8 s na 1ª leitura e levou 1 s na 2ª
+        # (a leitura que estourou já trouxe as páginas para a memória). Uma segunda tentativa só.
+        if getattr(exc, "code", None) != "57014":
+            raise
+        res = call()
     data = res.data if res else None
     if not data:
         return [], False

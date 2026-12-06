@@ -238,6 +238,20 @@ class TestLeadEconomicsTool(unittest.TestCase):
         res = asyncio.run(execute_tool("get_lead_economics", {"inicio": "2026-11-01", "fim": "2026-11-30"}, self.scope, self.sb))
         self.assertFalse(res.ok)
         self.assertIn("tempo limite", res.payload["error"])
+        self.assertEqual(len(self.sb.calls), 2)   # tentou de novo uma vez, não mais
+
+    def test_disco_frio_estoura_uma_vez_e_a_segunda_leitura_responde(self):
+        class Timeout(Exception):
+            code = "57014"
+        rpc = self.sb.rpc
+
+        def once(name, params):
+            self.sb.error = Timeout() if not self.sb.calls else None
+            return rpc(name, params)
+        self.sb.rpc = once
+        out = _run(self.scope, self.sb)
+        self.assertEqual(len(self.sb.calls), 2)
+        self.assertTrue(out["linhas"])
 
     def test_borda_exata_da_meta_como_a_tela(self):
         # A tela compara em fração (alvo / 100). 0,28 * 100 = 28,000000000000004 no float:
