@@ -1268,99 +1268,65 @@ def get_cached_thumbs_by_ad_names(
             source_url=thumb_source_url,
         )
 
-    select_fields = "ad_id,ad_name,thumb_storage_path,thumb_cached_at,thumb_source_url"
-    page_size = 1000
-    batches = pages = 0
+    # Uma linha por nome, já a do menor ad_id com miniatura, e exato + variante de caixa/espaço
+    # numa busca só (migration 210). A busca antiga trazia TODOS os anúncios de cada nome
+    # (~24) paginando por OFFSET e, faltando algum nome, varria até 20 mil anúncios: a consulta
+    # mais cara do banco em 06/12. Resposta jsonb = um valor, sem o teto de 1.000 linhas.
+    # Só com a chave de serviço: sob RLS o banco não usa o índice e varre o silo por nome (210).
+    # shortcut: o banco corta os mesmos brancos do strip(), mas usa lower e não casefold; nome
+    # que só bate pelo casefold (ß/ss) reenvia a miniatura UMA vez, ao mesmo caminho do Storage.
+    # Em 06/12: nenhuma colisão de caixa em 3.577 nomes; olhar se aparecer.
+    queue = [(unique_names[i : i + 1000], True) for i in range(0, len(unique_names), 1000)]
+    calls = answered = lost = 0
     db_queue_full = False
-
-    # Passo 1: busca direta por nomes exatos, SÓ de anúncios com miniatura, PAGINADA.
-    #
-    # Sem paginação, cada lote batia no teto silencioso de 1.000 linhas do PostgREST (memória
-    # supabase_silent_1000_row_cap): um nome tem em média ~30 anúncios, então um lote de 200
-    # nomes (~6.000 linhas) devolvia só 1.000. Medido no CA4 em 13/09: o passo 1 achava 33
-    # de 276 nomes, a varredura chegava a 89, e o refresh reenviava ao Storage 17–22
-    # miniaturas que já existiam. Paginado: 276 de 276, sem varredura.
-    #
-    # Lista escapada à mão e lote por tamanho de URL: o `in_` do postgrest-py não escapa `"`
-    # nem barra invertida (memória supabase_in_clause_url_limit). A página só termina vazia
-    # ou quando todos os nomes do lote apareceram — não depende do teto ser exatamente 1.000.
-    for batch_names in _batches_by_url_length(unique_names):
-        batches += 1
-        batch_keys = {normalize_ad_name(n) for n in batch_names} & target_keys
-        offset = 0
+    rows: List[Dict[str, Any]] = []
+    while queue:
+        batch_names, can_retry = queue.pop(0)
+        calls += 1
         try:
-            while True:
-                pages += 1
-                response = with_postgrest_retry(
-                    f"get_cached_thumbs_by_ad_names[{len(batch_names)}]",
-                    lambda b=batch_names, o=offset: (
-                        sb.table("ads")
-                        .select(select_fields)
-                        .eq("user_id", user_id)
-                        .not_.is_("thumb_storage_path", "null")
-                        .filter("ad_name", "in", _postgrest_in_list(b))
-                        .order("ad_id")
-                        .range(o, o + page_size - 1)
-                        .execute()
-                    ),
-                )
-                rows = response.data or []
-                for row in rows:
-                    _register_row(row)
-                if not rows or batch_keys <= set(cached_by_key):
-                    break
-                offset += len(rows)
+            response = with_postgrest_retry(
+                f"cached_thumbs_by_ad_names[{len(batch_names)}]",
+                lambda b=batch_names: sb.rpc(
+                    "cached_thumbs_by_ad_names", {"p_user_id": user_id, "p_ad_names": b}
+                ).execute(),
+            )
         except DBConcurrencyTimeout as e:
-            # Fila de banco cheia: esperar 20 s por lote e depois varrer só pioraria a fila.
+            # Fila de banco cheia: esperar 20 s por lote só pioraria a fila.
             logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Fila do banco cheia; interrompendo a busca: {e}")
             db_queue_full = True
+            lost += len(batch_names) + sum(len(b) for b, _ in queue)
             break
         except Exception as e:
-            logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Erro ao buscar lote de nomes: {e}")
+            # Nome sem resposta vira reenvio ao Storage e regravação de ~24 anúncios por nome: o
+            # lote que falhou (tempo estourado com disco frio) tenta de novo UMA vez, em pedaços
+            # de 200 — a 1ª tentativa já aqueceu o cache.
+            if can_retry:
+                queue.extend((batch_names[j : j + 200], False) for j in range(0, len(batch_names), 200))
+            else:
+                lost += len(batch_names)
+            logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Erro no lote de {len(batch_names)} nomes: {e}")
+            continue
+        answered += 1
+        data = getattr(response, "data", None)
+        if isinstance(data, list):
+            rows.extend(r for r in data if isinstance(r, dict))
 
-    found_direct = len(cached_by_key)
-    scanned = 0
-    missing_keys = target_keys - set(cached_by_key.keys())
-    if missing_keys and not db_queue_full:
-        # Passo 2 (fallback): nomes que só batem depois de normalizar (maiúsculas, ou espaço nas
-        # pontas: `ads.ad_name` é gravado sem strip e o chamador manda o nome já cortado). Só anúncios com
-        # miniatura, cursor por ad_id (OFFSET relia tudo o que veio antes a cada página) e teto
-        # de linhas para não virar varredura da conta inteira.
-        last_ad_id: Optional[str] = None
-        max_scan_rows = 20000
-
-        while missing_keys and scanned < max_scan_rows:
-            try:
-                query = (
-                    sb.table("ads")
-                    .select(select_fields)
-                    .eq("user_id", user_id)
-                    .not_.is_("thumb_storage_path", "null")
-                )
-                if last_ad_id is not None:
-                    query = query.gt("ad_id", last_ad_id)
-                response = query.order("ad_id").limit(page_size).execute()
-            except Exception as e:
-                logger.warning(f"[GET_CACHED_THUMBS_BY_AD_NAMES] Erro no fallback paginado: {e}")
-                break
-
-            rows = response.data or []
-            if not rows:
-                break
-
-            for row in rows:
-                _register_row(row)
-            missing_keys = target_keys - set(cached_by_key.keys())
-
-            scanned += len(rows)
-            last_ad_id = str(rows[-1].get("ad_id"))
+    # Chaves que o lower separa e o casefold junta (ß/ss) chegam em linhas diferentes:
+    # menor ad_id vence, como na busca antiga.
+    for row in sorted(rows, key=lambda r: str(r.get("ad_id") or "")):
+        _register_row(row)
 
     logger.info(
-        "[GET_CACHED_THUMBS_BY_AD_NAMES] %d de %d nomes com miniatura | busca direta: %d (%d lotes, %d páginas) "
-        "| varredura: +%d (%d linhas)%s",
-        len(cached_by_key), len(target_keys), found_direct, batches, pages,
-        len(cached_by_key) - found_direct, scanned, " | fila do banco cheia" if db_queue_full else "",
+        "[GET_CACHED_THUMBS_BY_AD_NAMES] %d de %d nomes com miniatura (%d chamadas)%s%s",
+        len(cached_by_key), len(target_keys), calls,
+        f" | {lost} nomes sem resposta" if lost else "", " | fila do banco cheia" if db_queue_full else "",
     )
+    if not answered:
+        # Nenhuma resposta (função ausente por deploy antes da migration, permissão, índice
+        # inválido, fila cheia): falhar o passo das miniaturas. Devolver {} faria o pack inteiro
+        # ser reenviado ao Storage e todos os anúncios regravados — a cada refresh.
+        # A mensagem vira o toast de erro do refresh (pollPackBackgroundTasks).
+        raise RuntimeError("Miniaturas não atualizadas: o banco não respondeu. Atualize o pack de novo em instantes.")
     return cached_by_key
 
 

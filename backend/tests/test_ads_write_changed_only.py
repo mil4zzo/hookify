@@ -95,25 +95,6 @@ class _Query:
         self.filters[f"{col}.gt"] = val
         return self
 
-    def _ads_rows_with_effect(self, rows):
-        """Aplica o que o banco aplicaria: miniatura não nula, cursor por ad_id, ordem."""
-        if "not.thumb_storage_path.is" in self.filters:
-            rows = [r for r in rows if r.get("thumb_storage_path")]
-        if "ad_id.gt" in self.filters:
-            rows = [r for r in rows if r["ad_id"] > self.filters["ad_id.gt"]]
-        if self.filters.get("order") == "ad_id":
-            rows = sorted(rows, key=lambda r: r["ad_id"])
-        if "limit" in self.filters and "range" not in self.filters:
-            return rows[: self.filters["limit"]]
-        return self._page(rows)
-
-    def _page(self, rows):
-        """Como o PostgREST: com range devolve a faixa; sem range, corta em 1000 sem erro."""
-        if "range" in self.filters:
-            a, b = self.filters["range"]
-            return rows[a : b + 1]
-        return rows[:1000]
-
     def execute(self):
         self.sb.calls.append((self.table, self.op, self.payload, dict(self.filters)))
         if self.op == "select" and self.table == "ad_transcriptions":
@@ -125,18 +106,6 @@ class _Query:
                              if supabase_repo._postgrest_in_list([t["ad_name"]])[1:-1] in raw])
             name = self.filters.get("ad_name")
             return _Res([t for t in self.sb.transcriptions if t["ad_name"] == name][:1])
-        if self.op == "select" and self.table == "ads" and "ad_name.in" in self.filters:
-            self.sb.name_queries += 1
-            if self.sb.db_timeout_on_name_query == self.sb.name_queries:
-                raise supabase_repo.DBConcurrencyTimeout("fila cheia")
-            if self.sb.fail_on_name_query == self.sb.name_queries:
-                raise RuntimeError("queda na página")
-            raw = self.filters["ad_name.in"]
-            rows = [dict(r) for r in self.sb.ads_by_name
-                    if supabase_repo._postgrest_in_list([r["ad_name"]])[1:-1] in raw]
-            return _Res(self._ads_rows_with_effect(rows))
-        if self.op == "select" and self.table == "ads" and "order" in self.filters and "ad_id" not in self.filters:
-            return _Res(self._ads_rows_with_effect([dict(r) for r in self.sb.ads_by_name]))
         if self.op == "select" and self.table == "ads":
             if self.sb.fail_thumb_read:
                 raise RuntimeError("queda de rede")
@@ -151,7 +120,25 @@ class _Rpc:
 
     def execute(self):
         self.sb.rpcs.append((self.name, dict(self.params)))
+        if self.name == "cached_thumbs_by_ad_names":
+            return _Res(self._cached_thumbs_by_ad_names())
         return _Res({"rows_updated": 0, "status": "success"})
+
+    def _cached_thumbs_by_ad_names(self):
+        """O que a RPC da 210 devolve: por chave lower(strip) do pedido, o menor ad_id com miniatura."""
+        self.sb.name_queries += 1
+        if self.sb.db_timeout_on_name_query == self.sb.name_queries:
+            raise supabase_repo.DBConcurrencyTimeout("fila cheia")
+        if self.sb.name_queries in self.sb.fail_on_name_query:
+            raise RuntimeError("queda no lote")
+        chaves = {n.strip().lower() for n in self.params["p_ad_names"] if n.strip()}
+        com_miniatura = sorted((r for r in self.sb.ads_by_name if (r.get("thumb_storage_path") or "").strip()),
+                               key=lambda r: r["ad_id"])
+        saida = {}
+        for r in com_miniatura:
+            saida.setdefault(r["ad_name"].strip().lower(), r)
+        # A ordem do jsonb_agg não é garantida: devolver fora da ordem de ad_id.
+        return [dict(r) for k, r in sorted(saida.items(), reverse=True) if k in chaves]
 
 
 class _FakeSB:
@@ -160,7 +147,7 @@ class _FakeSB:
         self.calls, self.rpcs = [], []
         self.ads_by_name = [dict(r, ad_id=r.get("ad_id") or f"{i:08d}") for i, r in enumerate(ads_by_name or [])]
         self.name_queries = 0
-        self.fail_on_name_query = fail_on_name_query
+        self.fail_on_name_query = set(fail_on_name_query or ())  # números das chamadas que falham
         self.db_timeout_on_name_query = db_timeout_on_name_query
         self.transcriptions = transcriptions or []
         self.thumbs = thumbs or {}
@@ -571,96 +558,104 @@ class TestMiniaturaPorNome(_Base):
         return {"ad_name": name, "thumb_storage_path": f"thumbs/{len(name)}.jpg",
                 "thumb_cached_at": "2026-09-10T12:00:00+00:00", "thumb_source_url": "https://src"}
 
-    def test_nome_com_aspas_e_barra_resolvido_na_busca_direta_sem_varredura(self):
-        nomes = ['VIDEO "DEPOIMENTO" (v2), final', "barra" + chr(92) + "invertida"]
+    # Desde a 210 a busca é a RPC `cached_thumbs_by_ad_names` (um nome = uma linha, já a do
+    # menor ad_id com miniatura; exato e variante de caixa numa ida). O SQL é testado no
+    # laboratório (supabase/tests/210_*); aqui, o que o Python faz com ela.
+
+    def _lotes(self, sb):
+        return [p for (n, p) in sb.rpcs if n == "cached_thumbs_by_ad_names"]
+
+    def _selects_em_ads(self, sb):
+        return [c for c in sb.calls if c[0] == "ads" and c[1] == "select"]
+
+    def test_uma_ida_sem_varredura_e_nomes_com_aspas_e_barra_vao_crus(self):
+        nomes = ['VIDEO "DEPOIMENTO" (v2), final', "barra" + chr(92) + "invertida", "  AD A  ", "AD A", ""]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes[:2]] + [self._thumb_row("AD A")])
+        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
+        self.assertEqual(set(achados), {'video "depoimento" (v2), final', "barra\\invertida", "ad a"})
+        self.assertEqual(self._lotes(sb), [{"p_user_id": "u1", "p_ad_names": sorted({n.strip() for n in nomes if n.strip()})}])
+        self.assertEqual(self._selects_em_ads(sb), [])
+
+    def test_variante_de_caixa_resolvida_na_mesma_ida(self):
+        sb = _FakeSB(ads_by_name=[self._thumb_row("ad espaços extras")])
+        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD Espaços Extras"], sb_client=sb)
+        self.assertEqual(achados["ad espaços extras"].storage_path, "thumbs/17.jpg")
+        self.assertEqual(len(self._lotes(sb)), 1)
+        self.assertEqual(self._selects_em_ads(sb), [])
+
+    def test_lotes_de_mil_nomes(self):
+        nomes = [f"AD {i:04d}" for i in range(2500)]
         sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes])
         achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
-        self.assertEqual(len(achados), 2)
-        self.assertEqual(self._varreduras(sb), [])
+        self.assertEqual(len(achados), 2500)
+        self.assertEqual([len(p["p_ad_names"]) for p in self._lotes(sb)], [1000, 1000, 500])
 
-    def _paginas_diretas(self, sb):
-        return [c for c in sb.calls if c[0] == "ads" and "ad_name.in" in c[3]]
-
-    def _varreduras(self, sb):
-        return [c for c in sb.calls if c[0] == "ads" and c[1] == "select" and "ad_name.in" not in c[3] and "order" in c[3]]
-
-    def test_linhas_sem_miniatura_nao_ocupam_a_pagina(self):
-        # Efeito, não formato: 1.000 anúncios do nome sem miniatura antes do único com miniatura.
-        sem = [dict(self._thumb_row("AD A"), thumb_storage_path=None) for _ in range(1000)]
-        sb = _FakeSB(ads_by_name=sem + [self._thumb_row("AD A")])
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD A"], sb_client=sb)
-        self.assertEqual(len(achados), 1)
-        self.assertEqual(len(self._paginas_diretas(sb)), 1)
-        self.assertEqual(self._varreduras(sb), [])
-
-    def test_termina_com_nome_sem_miniatura_e_pagina_cheia(self):
-        # 1.000 linhas exatas de um nome + um nome sem miniatura: página cheia, página vazia, fim.
-        sb = _FakeSB(ads_by_name=[self._thumb_row("AD A") for _ in range(1000)])
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD A", "AD SEM"], sb_client=sb)
-        self.assertEqual(set(achados), {"ad a"})
-        self.assertEqual(len(self._paginas_diretas(sb)), 2)
-
-    def test_erro_na_segunda_pagina_mantem_a_primeira_e_varre_o_resto(self):
-        linhas = [self._thumb_row("AD A") for _ in range(1000)] + [self._thumb_row("AD B")]
-        sb = _FakeSB(ads_by_name=linhas, fail_on_name_query=2)
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD A", "AD B"], sb_client=sb)
-        self.assertEqual(set(achados), {"ad a", "ad b"})
-        self.assertGreaterEqual(len(self._varreduras(sb)), 1)
-
-    def test_fila_do_banco_cheia_interrompe_sem_varrer(self):
-        sb = _FakeSB(ads_by_name=[self._thumb_row("AD A")], db_timeout_on_name_query=1)
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD A"], sb_client=sb)
-        self.assertEqual(achados, {})
-        self.assertEqual(self._varreduras(sb), [])
-
-    def test_varredura_usa_cursor_e_respeita_o_teto(self):
-        outros = [self._thumb_row(f"OUTRO {i}") for i in range(25000)]
-        sb = _FakeSB(ads_by_name=outros)
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD QUE NAO EXISTE"], sb_client=sb)
-        self.assertEqual(achados, {})
-        varreduras = self._varreduras(sb)
-        self.assertEqual(len(varreduras), 20)          # 20.000 linhas de teto, 1.000 por pedido
-        self.assertNotIn("ad_id.gt", varreduras[0][3])
-        self.assertTrue(all("ad_id.gt" in c[3] for c in varreduras[1:]))
-
-    def test_lote_com_mais_de_mil_linhas_pagina_ate_achar_todos(self):
-        # ~30 anúncios por nome: 50 nomes = 1.500 linhas. Sem paginação o PostgREST
-        # devolveria 1.000 e ~17 nomes pareceriam sem miniatura (o bug de 13/09 no CA4).
-        nomes = [f"AD {i:02d}" for i in range(50)]
-        linhas = [self._thumb_row(n) for n in nomes for _ in range(30)]
-        sb = _FakeSB(ads_by_name=linhas)
+    def test_lote_grande_que_falha_tenta_de_novo_em_pedacos_de_200(self):
+        # Nome sem resposta vira reenvio ao Storage + regravação de ~24 anúncios por nome.
+        nomes = [f"AD {i:04d}" for i in range(2500)]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], fail_on_name_query={2})
         achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
-        self.assertEqual(len(achados), 50)
-        self.assertEqual(len(self._paginas_diretas(sb)), 2)
-        # Só anúncios com miniatura e em ordem estável.
-        self.assertTrue(all("not.thumb_storage_path.is" in c[3] and c[3].get("order") for c in self._paginas_diretas(sb)))
+        self.assertEqual(len(achados), 2500)
+        self.assertEqual([len(p["p_ad_names"]) for p in self._lotes(sb)], [1000, 1000, 500] + [200] * 5)
 
-    def test_para_de_paginar_quando_todos_os_nomes_do_lote_foram_achados(self):
-        nomes = [f"AD {i}" for i in range(10)]
-        linhas = [self._thumb_row(n) for _ in range(300) for n in nomes]  # intercalado
-        sb = _FakeSB(ads_by_name=linhas)
+    def _busca_com_log(self, sb, nomes):
+        with self.assertLogs("app.services.supabase_repo", level="INFO") as log:
+            achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
+        return achados, "\n".join(log.output)
+
+    def test_pedaco_que_falha_de_novo_fica_sem_resposta_e_os_outros_seguem(self):
+        nomes = [f"AD {i:04d}" for i in range(1000)]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], fail_on_name_query={1, 2})
+        achados, log = self._busca_com_log(sb, nomes)
+        self.assertEqual(len(achados), 800)
+        self.assertEqual([len(p["p_ad_names"]) for p in self._lotes(sb)], [1000] + [200] * 5)
+        self.assertIn("| 200 nomes sem resposta", log)
+
+    def test_lote_pequeno_tambem_tenta_de_novo_uma_vez(self):
+        nomes = [f"AD {i:04d}" for i in range(1150)]  # sobra de 150 no segundo lote
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], fail_on_name_query={2})
         achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
-        self.assertEqual(len(achados), 10)
-        self.assertEqual(len(self._paginas_diretas(sb)), 1)  # 3.000 linhas, mas 1 página basta
+        self.assertEqual(len(achados), 1150)
+        self.assertEqual([len(p["p_ad_names"]) for p in self._lotes(sb)], [1000, 150, 150])
 
-    def test_varredura_so_para_nome_que_so_bate_sem_diferenciar_maiusculas(self):
-        pedido = "AD Espaços Extras"
-        gravado = "ad espaços extras"
-        sb = _FakeSB(ads_by_name=[self._thumb_row(gravado)])
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", [pedido], sb_client=sb)
-        self.assertEqual(len(achados), 1)
-        varreduras = self._varreduras(sb)
-        self.assertEqual(len(varreduras), 1)
-        self.assertIn("not.thumb_storage_path.is", varreduras[0][3])
-        self.assertNotIn("range", varreduras[0][3])  # cursor por ad_id, não OFFSET
+    def test_sem_nenhuma_resposta_falha_em_vez_de_reenviar_o_pack(self):
+        # Função ausente (deploy antes da migration), permissão negada, índice inválido: tratar
+        # como "nenhum nome tem miniatura" reenviaria o pack inteiro a cada refresh.
+        nomes = [f"AD {i:04d}" for i in range(1000)]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], fail_on_name_query=range(1, 100))
+        with self.assertRaises(RuntimeError):
+            supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
+        self.assertEqual([len(p["p_ad_names"]) for p in self._lotes(sb)], [1000] + [200] * 5)
 
-    def test_nomes_longos_vao_em_varios_lotes_por_tamanho(self):
-        nomes = [f"ADNV{i:03d} - [ONGOING] [EUINVESTIDOR31] [CAPTACAO] | teste / variação {i}" for i in range(300)]
-        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes])
-        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
-        self.assertEqual(len(achados), 300)
-        lotes = [c for c in sb.calls if c[0] == "ads" and "ad_name.in" in c[3]]
-        self.assertGreater(len(lotes), 1)
+    def test_fila_do_banco_cheia_na_primeira_ida_falha(self):
+        nomes = [f"AD {i:04d}" for i in range(2500)]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], db_timeout_on_name_query=1)
+        with self.assertRaises(RuntimeError):
+            supabase_repo.get_cached_thumbs_by_ad_names("u1", nomes, sb_client=sb)
+        self.assertEqual(len(self._lotes(sb)), 1)
+
+    def test_fila_do_banco_cheia_depois_devolve_o_que_ja_veio(self):
+        nomes = [f"AD {i:04d}" for i in range(2500)]
+        sb = _FakeSB(ads_by_name=[self._thumb_row(n) for n in nomes], db_timeout_on_name_query=2)
+        achados, log = self._busca_com_log(sb, nomes)
+        self.assertEqual(len(achados), 1000)
+        self.assertEqual(len(self._lotes(sb)), 2)
+        self.assertIn("| 1500 nomes sem resposta | fila do banco cheia", log)
+
+    def test_menor_ad_id_vence_quando_chaves_do_banco_juntam_no_casefold(self):
+        # ß/ss: o banco (lower) devolve duas linhas, o Python (casefold) as junta numa chave.
+        sb = _FakeSB(ads_by_name=[
+            dict(self._thumb_row("STRASSE"), ad_id="1", thumb_storage_path="thumbs/um.jpg"),
+            dict(self._thumb_row("straße"), ad_id="9", thumb_storage_path="thumbs/nove.jpg"),
+        ])
+        achados = supabase_repo.get_cached_thumbs_by_ad_names("u1", ["STRASSE", "straße"], sb_client=sb)
+        self.assertEqual(achados["strasse"].storage_path, "thumbs/um.jpg")
+
+    def test_resposta_estranha_vira_vazio(self):
+        for data in (None, {}, "x", [None, "x"]):
+            sb = _FakeSB()
+            with mock.patch.object(_Rpc, "_cached_thumbs_by_ad_names", lambda self, d=data: d):
+                self.assertEqual(supabase_repo.get_cached_thumbs_by_ad_names("u1", ["AD A"], sb_client=sb), {})
 
 
 # ------------------------------------------------------------------ conferência no Storage

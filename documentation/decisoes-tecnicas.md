@@ -5031,7 +5031,7 @@ linha nunca ganhar o pack. Simulação com 8.207 anúncios reais: 0 mudados.
 texto livre: o postgrest-py só põe aspas em valores com `,:()` e nunca escapa `"` nem `\`. A lista
 passou a ser montada à mão (`_postgrest_in_list`), com lote por tamanho de URL e queda para `.eq`
 se o lote falhar. `get_cached_thumbs_by_ad_names` ainda usa `in_` com nomes (latente: 0 nomes com
-esses caracteres em produção).
+esses caracteres em produção). *(Superado pela 210, em 06/12: virou RPC com os nomes no corpo JSON.)*
 
 ## Banco de produção pelo session pooler, não pelo host direto (2026-09-15)
 
@@ -5714,3 +5714,13 @@ mais cedo no mesmo dia. Conserto: reinstalar (`pip install -r requirements.txt`,
 **Antes:** a cada refresh e a cada sync de status ao focar, `upsert_parent_entities` lia o silo inteiro do usuário (`present_parent_ids`, 102 mil anúncios de 12 contas no maior silo) para gravar os pais de UMA conta, e depois as linhas atuais de `parent_entities` em lotes de 200 pela URL (43 idas na maior conta). **Agora:** `parent_entities_in_scope` recebe os pais que vieram da Meta e devolve, numa ida, só os que têm anúncio no silo, com a linha atual (null = pai novo). A 151 tinha rejeitado filtrar pelos ids por causa do teto de 1.000 linhas do PostgREST; a resposta agora é UM valor jsonb, então não há o que cortar.
 
 **Índice com o usuário só no INCLUDE não recorta o silo.** O `ads_campaign_user_ad_idx` da 206 era `(campaign_id) INCLUDE (user_id, ad_id)`. Com a mesma conta Meta conectada por vários usuários, a busca de um silo andava pelos anúncios dos vizinhos naquela campanha, e o Index Only Scan checa a visibilidade na tabela ANTES de aplicar o filtro de usuário, então logo depois de um refresh do vizinho virava uma ida à tabela por anúncio alheio (laboratório: 54 mil páginas e 753 ms contra 170 ms do caminho antigo). Trocado por `(user_id, campaign_id) INCLUDE (ad_id)`: 4 páginas do disco, 32 ms. Todo consumidor já filtrava por usuário. Achado da revisão adversarial antes de ir para produção.
+
+## 2026-12-06 — Miniatura por nome numa ida, só pela chave de serviço (210)
+
+**Antes:** todo refresh de pack procurava a miniatura já guardada de cada nome de anúncio trazendo TODOS os anúncios daquele nome (~24 por nome), paginando por OFFSET (cada página refazia as anteriores), e, se algum nome não tivesse miniatura — o normal para criativo novo —, varria até 20 mil anúncios atrás de variante de maiúscula/espaço que não existia (0 em produção). Era a consulta que mais gastava banco desde 16/09: 5.441 s + 1.679 s, 12,5 mil páginas por chamada; só a 1ª página de um pack de 163 nomes lia 24 mil páginas. **Agora:** `cached_thumbs_by_ad_names` devolve uma linha por nome (o menor ad_id com miniatura, como antes), exato e variante numa busca só, por um índice `(user_id, chave do nome, ad_id)` que para no primeiro achado: no laboratório, 4 páginas por nome. O índice sem leitor `ads_thumb_cached_at_idx` saiu para compensar a escrita.
+
+**Função com `lower()`/`btrim()` sob RLS não usa o índice de expressão.** Essas funções não são LEAKPROOF, e o planejador não as põe na condição do índice abaixo da política de RLS: varre o silo por nome. Laboratório, 300 nomes: 41 ms como `service_role`, 45 s e 6,6 milhões de páginas com o JWT do próprio dono. Por isso só `service_role` executa (o default do `postgres` em produção dá EXECUTE a `authenticated`: o REVOKE tem de citá-lo). Achado da revisão adversarial.
+
+**A chave do banco tem de cortar os mesmos brancos que o Python.** O backend normaliza com `strip().casefold()`; um branco que só o Python corta (tab, NBSP, espaço estreito…) faria o nome nunca achar a miniatura e reenviá-la a cada refresh, regravando todos os anúncios dele. O índice corta os 29 caracteres de `str.isspace` (mesmo literal no índice e na função, senão o índice não casa). Sobra só `lower` × `casefold` (ß/ss): custa um reenvio, uma vez.
+
+**Sem nenhuma resposta, o passo das miniaturas falha em vez de "nada tem miniatura".** Devolver vazio quando a função não existe (deploy antes da migration), sem permissão ou com índice inválido reenviaria o pack inteiro ao Storage a cada refresh. Lote que falha tenta de novo uma vez, em pedaços de 200; a migration recusa criar a função se o índice ficou INVALID.
