@@ -2,6 +2,7 @@
 
 import * as Sentry from "@sentry/nextjs"
 import { useEffect } from "react"
+import { reloadOnChunkError } from "@/lib/utils/reloadOnChunkError"
 
 export default function Error({
   error,
@@ -11,6 +12,7 @@ export default function Error({
   reset: () => void
 }) {
   useEffect(() => {
+    if (reloadOnChunkError(error)) return
     Sentry.captureException(error)
   }, [error])
 
