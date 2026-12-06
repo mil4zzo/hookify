@@ -177,13 +177,13 @@ class TestWriteParentStatusesOrdering:
 class TestWriteLocalStatusesOrdering:
     """Escrita de effective_status por AD (nao de pai): segue em `ads`.
 
-    Desde a 203 e UMA chamada (`write_ad_statuses`): a funcao trava as linhas em ordem de
-    ad_id (FOR UPDATE ordenado) e so grava o que difere -- isso e provado no banco
+    Desde a 203 e UMA chamada (`write_ad_statuses_ids`, 205): a funcao trava as linhas em
+    ordem de ad_id (FOR UPDATE ordenado) e so grava o que difere -- isso e provado no banco
     (lab). Aqui fica o lado do backend: a chamada sai deterministica, IN_PROCESS nunca
-    vai, e o retorno da funcao vira o `changed`.
+    vai, e os ids que a funcao devolve viram o `changed` (o sync os manda ao navegador).
     """
 
-    def _run(self, statuses, monkeypatch, devolve=0):
+    def _run(self, statuses, monkeypatch, devolve=()):
         from app.routes import facebook
 
         chamadas = []
@@ -193,7 +193,7 @@ class TestWriteLocalStatusesOrdering:
                 chamadas.append((nome, params))
 
             def execute(self):
-                return type("Res", (), {"data": devolve})()
+                return type("Res", (), {"data": list(devolve)})()
 
         class _SB:
             def rpc(self, nome, params):
@@ -207,7 +207,7 @@ class TestWriteLocalStatusesOrdering:
         chamadas, _ = self._run({"a3": "active", "a1": "PAUSED", "a2": "ACTIVE"}, monkeypatch)
         assert len(chamadas) == 1
         nome, p = chamadas[0]
-        assert nome == "write_ad_statuses"
+        assert nome == "write_ad_statuses_ids"
         assert p["p_user_id"] == "u1"
         assert p["p_ad_ids"] == ["a1", "a2", "a3"]
         assert p["p_statuses"] == ["PAUSED", "ACTIVE", "ACTIVE"]
@@ -221,20 +221,21 @@ class TestWriteLocalStatusesOrdering:
         chamadas, _ = self._run({"a1": "IN_PROCESS", "a2": "PAUSED", "a3": None, "a4": ""}, monkeypatch)
         assert chamadas[0][1]["p_ad_ids"] == ["a2"], "IN_PROCESS nunca pode ser persistido"
         chamadas, changed = self._run({"a1": "IN_PROCESS"}, monkeypatch)
-        assert chamadas == [] and changed == 0
+        assert chamadas == [] and changed == []
 
     def test_retorno_da_funcao_vira_changed(self, monkeypatch):
-        _, changed = self._run({"a1": "ACTIVE"}, monkeypatch, devolve=7)
-        assert changed == 7
+        _, changed = self._run({"a1": "ACTIVE", "a2": "PAUSED"}, monkeypatch, devolve=["a2"])
+        assert changed == ["a2"]
 
     def test_conta_grande_vai_em_lotes_de_5000_em_ordem(self, monkeypatch):
         """101 mil anuncios frios numa chamada so = 17 s, acima do teto do service_role."""
         statuses = {f"a{i:06d}": "ACTIVE" for i in range(12001)}
-        chamadas, changed = self._run(statuses, monkeypatch, devolve=1)
+        chamadas, changed = self._run(statuses, monkeypatch, devolve=["x"])
         assert [len(p["p_ad_ids"]) for _n, p in chamadas] == [5000, 5000, 2001]
         todos = [a for _n, p in chamadas for a in p["p_ad_ids"]]
         assert todos == sorted(statuses), "a ordem global de lock tem de valer entre lotes"
-        assert changed == 3
+        assert changed == ["x", "x", "x"], "os ids de todos os lotes somam"
+
 
 class TestTetoNoPontoUnico:
     """O teto tem de valer POR CONSTRUCAO, nao por lembrar de embrulhar.

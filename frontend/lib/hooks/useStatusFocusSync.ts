@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/endpoints";
-import { markAnalyticsChanged } from "@/lib/api/analyticsPersister";
+import { FETCHED_AT_FIELD, markAnalyticsChanged, readLocalChangeMarks } from "@/lib/api/analyticsPersister";
+import { isManagerRowsQueryKey } from "@/lib/api/hooks";
+import type { RankingsRequest, RankingsResponse } from "@/lib/api/schemas";
 import { useFilters } from "@/lib/hooks/useFilters";
 import { useAppAuthReady } from "@/lib/hooks/useAppAuthReady";
 import { logger } from "@/lib/utils/logger";
@@ -29,6 +31,84 @@ export async function esperarCargaTerminar(
 ): Promise<void> {
   const fim = Date.now() + limiteMs;
   while (emVoo() > 0 && Date.now() < fim) await dormir(500);
+}
+
+type Linha = Record<string, unknown>;
+
+/**
+ * Troca, pela chave da linha, as linhas da resposta em cache pelas que voltaram da
+ * consulta cirúrgica. A posição fica (a ordem é da tela inteira; a das linhas novas é
+ * relativa só a elas); linha que não está no cache (fora da página) é ignorada.
+ */
+export function trocarLinhas<T extends { data?: Linha[] | null }>(atual: T, novas: Linha[], fetchedAt?: number): T {
+  const porChave = new Map(novas.map((r) => [String(r.group_key ?? r.ad_id ?? ""), r]));
+  const data = (atual.data ?? []).map((r) => porChave.get(String(r.group_key ?? r.ad_id ?? "")) ?? r);
+  return { ...atual, data, ...(fetchedAt !== undefined ? { [FETCHED_AT_FIELD]: fetchedAt } : {}) };
+}
+
+type BuscarLinhas = (params: RankingsRequest) => Promise<RankingsResponse>;
+
+/**
+ * (205) Atualização cirúrgica: em vez de jogar fora a resposta inteira do Manager porque
+ * meia dúzia de anúncios mudou de status, pede de volta SÓ as linhas que os contêm (a
+ * mesma consulta, restrita a elas) e as troca no cache. No caso medido (13 packs, 550
+ * linhas de criativo) a tela inteira custava 2,9 s quente e 26,8 s frio no banco.
+ *
+ * - Só a tabela que está NA TELA é atualizada assim. As outras entradas em memória ficam
+ *   marcadas para buscar quando voltarem à tela; as do disco, pelo marco de mudança.
+ * - Aba de anúncio recebe só os anúncios; a de conjunto/campanha, também os pais. Só pai
+ *   mudou (`escopo = "parents"`) = nenhum anúncio = a aba de anúncio nem é consultada.
+ * - A resposta atualizada volta ao disco com a hora deste pedido — senão a próxima
+ *   recarga descartaria a entrada (anterior ao marco) e pagaria a consulta inteira. Só
+ *   quando a base já estava em dia antes deste sync: uma base velha continua velha.
+ * - Qualquer falha cai no caminho de antes: buscar a tabela inteira.
+ */
+export async function atualizarLinhasTocadas(
+  qc: QueryClient,
+  adIds: string[],
+  parentIds: string[],
+  escopo: "all" | "parents",
+  buscar: BuscarLinhas = (params) => api.analytics.getAdPerformance(params),
+): Promise<void> {
+  const antes = readLocalChangeMarks();
+  markAnalyticsChanged(escopo);
+  const pedidoEm = Date.now();
+
+  const tabelas = qc.getQueryCache().findAll({ queryKey: ["analytics", "rankings"], predicate: (q) => isManagerRowsQueryKey(q.queryKey) });
+  for (const q of tabelas) {
+    const porPai = q.queryKey[4] === "adset_id" || q.queryKey[4] === "campaign_id";
+    const tocados = porPai ? [...adIds, ...parentIds] : adIds;
+    if (tocados.length === 0) continue;
+
+    const ativa = q.isActive();
+    const params = (q.meta as { rankingsParams?: RankingsRequest } | undefined)?.rankingsParams;
+    const base = q.state.data as (RankingsResponse & Record<string, unknown>) | undefined;
+    const inteira = () => qc.invalidateQueries(
+      { queryKey: q.queryKey, exact: true, refetchType: ativa ? "active" : "none" },
+      { cancelRefetch: false },
+    );
+    if (!ativa || !params || !base || q.state.isInvalidated) {
+      await inteira();
+      continue;
+    }
+    try {
+      const res = await buscar({ ...params, touched_ids: tocados, offset: 0, limit: 100000 });
+      const marco = porPai ? Math.max(antes.all, antes.parents) : antes.all;
+      const emDia = (Number(base[FETCHED_AT_FIELD]) || 0) >= marco;
+      qc.setQueryData(q.queryKey, (atual: RankingsResponse | undefined) =>
+        atual ? trocarLinhas(atual as { data?: Linha[] }, (res.data ?? []) as Linha[], emDia ? pedidoEm : undefined) : atual);
+    } catch (e) {
+      logger.warn("[useStatusFocusSync] atualização cirúrgica falhou; tabela inteira", e);
+      await inteira();
+    }
+  }
+  // Detalhes (filhos, modal do anúncio): vêm de outra função; seguem o caminho de antes.
+  if (escopo === "all") {
+    await qc.invalidateQueries(
+      { queryKey: ["analytics", "rankings"], refetchType: "active", predicate: (q) => !isManagerRowsQueryKey(q.queryKey) },
+      { cancelRefetch: false },
+    );
+  }
 }
 
 /**
@@ -82,9 +162,16 @@ export function useStatusFocusSync(): void {
         if (changedAds !== 0 || changedParents !== 0) {
           await esperarCargaTerminar(() => qc.isFetching({ queryKey: ["analytics", "rankings"] }));
         }
+        const adIds = res.changed_ad_ids;
+        const parentIds = res.changed_parent_ids;
+        // (205) Sabendo QUAIS mudaram: só as linhas deles (o marco de mudança vai junto).
+        if (changedAds !== null && changedParents !== null && Array.isArray(adIds) && Array.isArray(parentIds)) {
+          if (changedAds > 0 || changedParents > 0) {
+            await atualizarLinhasTocadas(qc, adIds, parentIds, changedAds > 0 ? "all" : "parents");
+          }
         // O marco vem antes: a invalidação só alcança o que está em memória, e um período
         // visitado antes (só no disco) voltaria com o status da hora em que foi buscado.
-        if (changedAds === null || changedAds > 0) {
+        } else if (changedAds === null || changedAds > 0) {
           markAnalyticsChanged("all");
           await qc.invalidateQueries({ queryKey: ["analytics", "rankings"], refetchType: "active" }, { cancelRefetch: false });
         } else if (changedParents === null || changedParents > 0) {

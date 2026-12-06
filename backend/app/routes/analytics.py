@@ -231,6 +231,10 @@ class RankingsRequest(BaseModel):
     # 184: cortes das vigências da economia do lead dos packs da tela. Com eles, cada
     # linha traz `leadscore_by_period` (leads por trecho de data). None = a resposta de antes.
     lead_period_starts: Optional[List[str]] = None
+    # 205: atualização cirúrgica. Anúncios (e, nas abas de conjunto/campanha, conjuntos e
+    # campanhas) cujo status mudou: a resposta traz SÓ as linhas que os contêm, inteiras.
+    # None = a tela toda. O teto é o do sync (_MAX_TOUCHED_IDS em facebook.py).
+    touched_ids: Optional[List[Annotated[str, Field(min_length=1, max_length=64)]]] = Field(default=None, max_length=1000)
 
     @field_validator("date_start", "date_stop")
     @classmethod
@@ -712,6 +716,9 @@ def _get_rankings_v161_raw(
     # 184: só para a função que conhece o parâmetro (a volta atrás para a v170 não quebra).
     if req.lead_period_starts and _config.ANALYTICS_MANAGER_COLUMNS_RPC in _config.LEAD_PERIOD_RPCS:
         params["p_lead_period_starts"] = req.lead_period_starts
+    # 205: idem — sem a função que conhece a lista, a resposta é a tela inteira.
+    if req.touched_ids is not None and _config.ANALYTICS_MANAGER_COLUMNS_RPC in _config.TOUCHED_IDS_RPCS:
+        params["p_touched_ids"] = req.touched_ids
     abort_if_client_gone("rankings:antes_do_slot")
     # Slot explícito pelo mesmo motivo do `_get_rankings_core_v2_rpc`: checar
     # desconexão DEPOIS de ganhar a vez e ANTES de disparar a consulta.

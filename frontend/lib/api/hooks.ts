@@ -592,6 +592,9 @@ export const useAdPerformance = (params: RankingsRequest, enabled: boolean = tru
       return { ...response, [FETCHED_AT_FIELD]: fetchedAt }
     },
     persister: persister?.persisterFn,
+    // (205) O pedido que gerou a resposta: o sync de status pede de novo SÓ as linhas
+    // tocadas com os mesmos parâmetros (useStatusFocusSync.atualizarLinhasTocadas).
+    meta: { rankingsParams: params },
     // `!!userId`: useSupabaseAuth resolve a sessão de forma assíncrona, por instância.
     // Sem este gate a query disparava nas primeiras renderizações com persister
     // indefinido e ia ao banco mesmo com a resposta em disco (visto em produção:

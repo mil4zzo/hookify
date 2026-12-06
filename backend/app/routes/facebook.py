@@ -837,12 +837,12 @@ def _fetch_entity_ad_ids(*, user_jwt: Optional[str], user_id: str, entity_type: 
     return [str(r["ad_id"]) for r in (res.data or []) if r.get("ad_id")]
 
 
-def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Dict[str, Any]) -> int:
+def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Dict[str, Any]) -> List[str]:
     """
     Grava effective_status por ad no cache local (Supabase `ads`) numa chamada só
-    (RPC `write_ad_statuses`, migration 203).
-    Devolve quantas linhas MUDARAM de fato: só toca linhas cujo status difere
-    (ou é NULL). Antes, reescrevia todas as linhas a cada sync on-focus — write
+    (RPC `write_ad_statuses_ids`, migrations 203/205).
+    Devolve QUAIS anúncios mudaram de fato (205: o navegador pede de volta só as linhas
+    deles): só toca linhas cujo status difere (ou é NULL). Antes, reescrevia todas as linhas a cada sync on-focus — write
     amplification pura — e o frontend invalidava o cache dos rankings sem saber se algo
     tinha mudado (fase 2 do cache: o banco só é tocado quando o dado mudou).
     Ads com status None/vazio (leitura fail-open do Meta) não são tocados.
@@ -861,7 +861,7 @@ def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Di
             continue
         novos[str(ad_id)] = status_value
     if not novos:
-        return 0
+        return []
 
     # UMA chamada (203): antes eram ~40 UPDATEs de 200 para 8 mil anúncios. A função só
     # grava o que difere e trava as linhas em ordem de ad_id (anti-deadlock 40P01 com o
@@ -872,17 +872,17 @@ def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Di
     # service_role. 5 mil frio fica perto de 1 s.
     ids = sorted(novos)
     sb = _sb_for(user_jwt)
-    changed = 0
+    changed: List[str] = []
     for i in range(0, len(ids), 5000):
         lote = ids[i : i + 5000]
         res = with_postgrest_retry(
             f"write_local_statuses[{len(lote)}]",
             lambda lote=lote: sb.rpc(
-                "write_ad_statuses",
+                "write_ad_statuses_ids",
                 {"p_user_id": user_id, "p_ad_ids": lote, "p_statuses": [novos[a] for a in lote]},
             ).execute(),
         )
-        changed += int(getattr(res, "data", None) or 0)
+        changed.extend(str(a) for a in (getattr(res, "data", None) or []))
     return changed
 
 
@@ -1674,6 +1674,10 @@ class StatusSyncRequest(BaseModel):
     pack_ids: List[str]
 
 
+# (205) Teto da lista de ids mudados que o sync devolve (e que a tela manda de volta).
+_MAX_TOUCHED_IDS = 1000
+
+
 @router.post("/packs/status-sync")
 def sync_packs_status(
     request: StatusSyncRequest = Body(...),
@@ -1736,6 +1740,10 @@ def sync_packs_status(
     ads_covered = 0
     changed_ads = 0
     changed_parents = 0
+    # (205) QUAIS mudaram: o navegador pede de volta só as linhas deles. None = não se
+    # sabe (escrita de pai falhou) — o navegador recarrega a tela inteira, como antes.
+    changed_ad_ids: List[str] = []
+    changed_parent_ids: Optional[List[str]] = []
     # Caches por CONTA dentro do request: packs da mesma conta compartilham leitura de pais,
     # escrita de pais e (para packs sem filtro) o scan de ads da conta inteira.
     parent_synced_accounts: set = set()
@@ -1791,7 +1799,9 @@ def sync_packs_status(
                     for row in status_rows
                     if row.get("id")
                 }
-                changed_ads += _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
+                mudados = _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
+                changed_ads += len(mudados)
+                changed_ad_ids.extend(mudados)
                 ads_covered += len(statuses)
             elif act_id not in account_ads_statuses:
                 read = api.get_entity_statuses_for_account(act_id, "ads")
@@ -1799,7 +1809,9 @@ def sync_packs_status(
                     raise RuntimeError(read.get("message") or "falha ao ler statuses da conta")
                 statuses = read.get("statuses", {}) or {}
                 account_ads_statuses[act_id] = statuses
-                changed_ads += _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
+                mudados = _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
+                changed_ads += len(mudados)
+                changed_ad_ids.extend(mudados)
                 ads_covered += len(statuses)
             # else: outro pack sem filtro da MESMA conta já cobriu o scan+write neste request
 
@@ -1813,14 +1825,18 @@ def sync_packs_status(
                 # reescrevia as colunas denormalizadas de `ads`; sem leitor desde a
                 # migration 122, virou so custo.
                 try:
+                    pais_mudados: List[str] = []
                     changed_parents += supabase_repo.upsert_parent_entities(
                         user_jwt, user_id, enricher.project_parent_entities(act_id, parent_entities),
-                        sb_client=_sb_for(user_jwt),
+                        sb_client=_sb_for(user_jwt), changed_ids=pais_mudados,
                     ) or 0
+                    if changed_parent_ids is not None:
+                        changed_parent_ids.extend(pais_mudados)
                 except Exception as exc:
                     logger.warning("[STATUS_SYNC] upsert_parent_entities falhou (best-effort): %s", exc)
                     # Sem saber o que mudou, o cliente tem de assumir que mudou.
                     changed_parents += 1
+                    changed_parent_ids = None
                 parent_synced_accounts.add(act_id)
 
             synced.append(pack_id)
@@ -1830,9 +1846,13 @@ def sync_packs_status(
             _liberar_slot_de_status_sync(sb_svc, pack_id)
             failed.append(pack_id)
 
+    # Lista longa (campanha inteira pausada) não compensa: o navegador recarrega a tela.
     return {
         "synced": synced, "skipped": skipped, "failed": failed, "ads_covered": ads_covered,
         "changed_ads": changed_ads, "changed_parents": changed_parents,
+        "changed_ad_ids": changed_ad_ids if len(changed_ad_ids) <= _MAX_TOUCHED_IDS else None,
+        "changed_parent_ids": (changed_parent_ids if changed_parent_ids is not None
+                               and len(changed_parent_ids) <= _MAX_TOUCHED_IDS else None),
     }
 
 

@@ -235,6 +235,10 @@ export const StatusSyncResponseSchema = z.object({
   changed_ads: z.number().optional(),
   // Idem para conjuntos/campanhas (parent_entities: status + orçamento).
   changed_parents: z.number().optional(),
+  // 205: QUAIS mudaram — a tela pede de volta só as linhas deles. null = não se sabe ou
+  // lista longa demais (campanha inteira): a tela recarrega inteira, como antes.
+  changed_ad_ids: z.array(z.string()).nullable().optional(),
+  changed_parent_ids: z.array(z.string()).nullable().optional(),
 })
 
 export const UpdateEntityBudgetResponseSchema = z.object({
@@ -650,6 +654,8 @@ export const RankingsRequestSchema = z.object({
   include_available_conversion_types: z.boolean().optional(),
   // 184 (D33): cortes de vigência da economia do lead; a linha volta com `leadscore_by_period`.
   lead_period_starts: z.array(z.string()).optional(),
+  // 205: só as linhas que contêm estes anúncios (ou conjuntos/campanhas, nas abas deles).
+  touched_ids: z.array(z.string()).optional(),
 })
 
 // Schema centralizado para séries de métricas diárias (sparklines)

@@ -902,6 +902,7 @@ def upsert_parent_entities(
     entities: Dict[str, Dict[str, Dict[str, Any]]],
     *,
     sb_client: Optional["Client"] = None,
+    changed_ids: Optional[List[str]] = None,
 ) -> int:
     """
     Snapshot dos pais (campanhas/adsets, lido dos edges do Meta) na tabela parent_entities,
@@ -924,6 +925,7 @@ def upsert_parent_entities(
      "adsets":    {id: {daily_budget, lifetime_budget, campaign_id, effective_status, end_time, account_id}}}.
     end_time (201) = data final lida do edge; NULL = sem data. O Manager compara com now().
     Devolve quantos pais foram de fato gravados (novos ou com algum campo diferente).
+    `changed_ids` (205), se passado, recebe os ids deles: o sync os devolve ao navegador.
     """
     if not user_id or not entities:
         return 0
@@ -978,6 +980,8 @@ def upsert_parent_entities(
             lambda c=chunk: sb.table("parent_entities").upsert(c, on_conflict="user_id,entity_id").execute(),
         )
     logger.info("upsert_parent_entities: %d de %d entidades mudaram e foram gravadas (user %s)", len(changed), len(rows), user_id)
+    if changed_ids is not None:
+        changed_ids.extend(r["entity_id"] for r in changed)
     return len(changed)
 
 

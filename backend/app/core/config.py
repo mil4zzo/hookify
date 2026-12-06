@@ -149,11 +149,15 @@ ANALYTICS_MANAGER_V161 = os.getenv("ANALYTICS_MANAGER_V161", "true").strip().low
 # final sai como `ENDED` e deixa de contar em `active_count` (+ `ended_count`/`ended_at`).
 # MIGRATION ANTES DO DEPLOY. Volta atrás sem deploy: a v184 (a tela volta a chamar de
 # ativo o conjunto vencido).
+#
+# A 205 é a v201 com `p_touched_ids`: sem a lista, a mesma resposta byte a byte; com ela,
+# só as linhas que contêm aqueles anúncios (o sync de status ao focar). MIGRATION ANTES
+# DO DEPLOY. Volta atrás sem deploy: a v201 (a lista não vai e a tela volta inteira).
 _MANAGER_COLUMNS_RPCS = ("fetch_manager_rankings_v161", "fetch_manager_rankings_v162",
                          "fetch_manager_rankings_v170", "fetch_manager_rankings_v184",
-                         "fetch_manager_rankings_v201")
+                         "fetch_manager_rankings_v201", "fetch_manager_rankings_v205")
 ANALYTICS_MANAGER_COLUMNS_RPC = _rpc_escolhida(
-    "ANALYTICS_MANAGER_COLUMNS_RPC", _MANAGER_COLUMNS_RPCS, "fetch_manager_rankings_v201")
+    "ANALYTICS_MANAGER_COLUMNS_RPC", _MANAGER_COLUMNS_RPCS, "fetch_manager_rankings_v205")
 
 # ATENÇÃO: voltar para a v162 aqui desfaz a regra de imagem SÓ nas linhas. A série do
 # sparkline (171) e a curva (172) têm os seus próprios caminhos de volta — o da série é
@@ -172,8 +176,13 @@ ANALYTICS_ENTITY_RPC = _rpc_escolhida(
 
 # As funções que aceitam `p_lead_period_starts`. Mandar o parâmetro a uma que não o
 # conhece seria 404 do PostgREST: com a volta atrás, os cortes simplesmente não vão.
-LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_manager_rankings_v201", "fetch_entity_performance_v184",
+LEAD_PERIOD_RPCS = frozenset({"fetch_manager_rankings_v184", "fetch_manager_rankings_v201", "fetch_manager_rankings_v205",
+                              "fetch_entity_performance_v184",
                               "fetch_entity_performance_v193", "fetch_entity_performance_v195"})
+
+# (205) As funções que aceitam `p_touched_ids`. Com a volta atrás, a lista não vai e a
+# resposta é a tela inteira — o navegador troca as linhas pela chave do mesmo jeito.
+TOUCHED_IDS_RPCS = frozenset({"fetch_manager_rankings_v205"})
 
 # Qual função desenha a curva de retenção de um grupo. A 172 é a v2 com a mesma regra
 # de imagem. MIGRATION ANTES DO DEPLOY. Volta atrás: a v2.

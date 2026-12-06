@@ -71,7 +71,8 @@ type LocalChangeMarks = Record<AnalyticsChangeScope, number>
 // atual continua protegida.
 let memoryMarks: LocalChangeMarks = { all: 0, parents: 0 }
 
-function readLocalChangeMarks(): LocalChangeMarks {
+/** Os instantes das últimas mudanças locais (status/orçamento/tag), por escopo. */
+export function readLocalChangeMarks(): LocalChangeMarks {
   try {
     const raw = globalThis.localStorage?.getItem(LOCAL_CHANGE_STORAGE_KEY)
     if (raw) {

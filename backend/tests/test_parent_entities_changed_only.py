@@ -125,6 +125,16 @@ class TestUpsertParentEntitiesChangedOnly(unittest.TestCase):
         self.assertEqual(gravados, ["s1"])
         self.assertEqual(sb.db["parent_entities"]["s1"]["effective_status"], "PAUSED")
 
+    def test_ids_dos_que_mudaram_saem_na_lista(self):
+        # 205: o sync devolve ao navegador QUAIS pais mudaram (só as linhas deles voltam).
+        sb = _FakeSB(ADS, _stored())
+        ids: list = []
+        with mock.patch.object(supabase_repo, "with_postgrest_retry", side_effect=lambda _l, fn: fn()):
+            n = supabase_repo.upsert_parent_entities(None, "u1", _entities(s1_status="PAUSED", c1_daily=2500),
+                                                     sb_client=sb, changed_ids=ids)
+        self.assertEqual(n, 2)
+        self.assertEqual(sorted(ids), ["c1", "s1"])
+
     def test_orcamento_mudou_conta_como_mudanca(self):
         sb = _FakeSB(ADS, _stored())
         self.assertEqual(self._run(sb, _entities(c1_daily=2500)), 1)

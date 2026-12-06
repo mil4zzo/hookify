@@ -129,11 +129,41 @@ def test_colunas_repassa_os_bytes(cliente, monkeypatch):
     assert r.headers["content-type"].startswith("application/json")
 
 
+def test_tela_inteira_nao_manda_lista(cliente, monkeypatch):
+    sb = _com_sb(monkeypatch, _Sb(_ok()))
+    cliente.post("/analytics/ad-performance", json=BODY)
+    assert "p_touched_ids" not in sb.rpcs[0][1]
+
+
+def test_lista_de_tocados_chega_a_funcao(cliente, monkeypatch):
+    # 205: o sync ao focar pede só as linhas dos anúncios que mudaram.
+    sb = _com_sb(monkeypatch, _Sb(_ok()))
+    r = cliente.post("/analytics/ad-performance", json={**BODY, "touched_ids": ["a1", "a2"]})
+    assert r.status_code == 200
+    assert sb.rpcs[0][1]["p_touched_ids"] == ["a1", "a2"]
+
+
+def test_lista_nao_vai_para_a_funcao_que_nao_a_conhece(cliente, monkeypatch):
+    # Volta atrás por env para a v201: a lista não vai (seria 404 do PostgREST) e a
+    # resposta é a tela inteira — o navegador troca as linhas pela chave do mesmo jeito.
+    monkeypatch.setattr(A._config, "ANALYTICS_MANAGER_COLUMNS_RPC", "fetch_manager_rankings_v201")
+    sb = _com_sb(monkeypatch, _Sb(_ok()))
+    r = cliente.post("/analytics/ad-performance", json={**BODY, "touched_ids": ["a1"]})
+    assert r.status_code == 200
+    assert "p_touched_ids" not in sb.rpcs[0][1]
+
+
+def test_lista_longa_demais_e_recusada(cliente, monkeypatch):
+    _com_sb(monkeypatch, _Sb(_ok()))
+    r = cliente.post("/analytics/ad-performance", json={**BODY, "touched_ids": [f"a{i}" for i in range(1001)]})
+    assert r.status_code == 422
+
+
 def test_chamada_leva_o_prefixo(cliente, monkeypatch):
     sb = _com_sb(monkeypatch, _Sb(_ok()))
     cliente.post("/analytics/ad-performance", json=BODY)
     nome, params = sb.rpcs[0]
-    assert nome == "fetch_manager_rankings_v201"
+    assert nome == "fetch_manager_rankings_v205"
     assert params["p_thumb_public_prefix"] == public_storage_prefix(DEFAULT_BUCKET)
     assert params["p_limit"] == 100000
 
@@ -202,7 +232,9 @@ def test_valor_fora_da_lista_avisa_no_log(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("valor,esperado", [
-    ("", "fetch_manager_rankings_v201"),
+    ("", "fetch_manager_rankings_v205"),
+    # a volta atrás da 205 (sem a atualização cirúrgica) é escolher a v201 por env
+    ("fetch_manager_rankings_v201", "fetch_manager_rankings_v201"),
     # a volta atrás da 201 (sem o encerrado) é escolher a v184 por env
     ("fetch_manager_rankings_v184", "fetch_manager_rankings_v184"),
     # a volta atrás da 184 (sem leads por vigência) é escolher a v170 por env
@@ -210,7 +242,7 @@ def test_valor_fora_da_lista_avisa_no_log(monkeypatch, caplog):
     ("fetch_manager_rankings_v161", "fetch_manager_rankings_v161"),
     # a volta atrás da 170 (sem a regra de imagem) é escolher a v162 por env
     ("fetch_manager_rankings_v162", "fetch_manager_rankings_v162"),
-    ("drop_tudo", "fetch_manager_rankings_v201"),
+    ("drop_tudo", "fetch_manager_rankings_v205"),
 ])
 def test_nome_da_funcao_so_aceita_a_lista(monkeypatch, valor, esperado):
     import importlib
@@ -286,7 +318,7 @@ def test_filhos_de_campanha_leem_linhas_sem_prefixo(cliente, monkeypatch):
                     params={"date_start": "2026-08-26", "date_stop": "2026-09-15"})
     assert r.status_code == 200
     nome, params = sb.rpcs[0]
-    assert nome == "fetch_manager_rankings_v201"
+    assert nome == "fetch_manager_rankings_v205"
     assert params["p_thumb_public_prefix"] is None
     assert params["p_group_by"] == "adset_id"
     assert [x["group_key"] for x in r.json()["data"]] == ["a1", "a2"]
