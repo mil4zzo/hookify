@@ -5689,3 +5689,14 @@ mais cedo no mesmo dia. Conserto: reinstalar (`pip install -r requirements.txt`,
 
 **Regra:** antes de `git worktree remove`, listar junctions do worktree
 (`cmd /c dir /AL /S <worktree>`) e desfazê-las com `cmd /c rmdir <junction>`, que remove só o link.
+
+## 2026-12-06 — Foco do Manager atualiza só as linhas tocadas (205/206)
+
+**Problema:** voltar à aba disparava a releitura da tabela inteira: 26,8 s frio, 2,9 s quente, 826 mil páginas lidas, só para refletir alguns status trocados.
+
+**Insight:** status não é histórico. O diário só define de quem é cada linha; mudar um status não muda isso. O sync já sabe o que mudou, então basta devolver os ids (`write_ad_statuses_ids`) e pedir à `fetch_manager_rankings_v205` (a v201 com `p_touched_ids`) só as linhas que os contêm; o navegador as troca no cache na mesma posição. Cirúrgica: ~1 s frio / 0,15 s quente por nome, ~0,1 s por conjunto/campanha. Falha cai na releitura inteira.
+
+**Reverte a rejeição de 12-05** (segunda cópia da regra no navegador): a regra segue uma só, no banco. O diferencial (`backend/scripts/diff_manager_v205.py`, 632 cenários) prova v205 sem lista == v201 byte a byte e linha cirúrgica == linha da tela inteira.
+
+**Armadilhas:** `ad_pack_inventory` guarda só anúncio entregável no refresh, então não define pertencimento sozinho (faltavam 353 anúncios, R$ 18,2 mil); membros = `ads` ∪ inventário. O patch só avança `fetched_at` se a base já era atual. Os índices de membros precisam de `INCLUDE (ad_id)` (206): sem isso cada membro é uma ida à tabela (3 s frio). Tipo de retorno de RPC em produção não muda no lugar: função nova e a antiga vira wrapper. A consulta fria da tela inteira era sobretudo CPU sobre ~800 mil páginas em memória (13 por linha diária), não só disco.
+
