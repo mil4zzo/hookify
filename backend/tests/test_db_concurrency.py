@@ -177,55 +177,64 @@ class TestWriteParentStatusesOrdering:
 class TestWriteLocalStatusesOrdering:
     """Escrita de effective_status por AD (nao de pai): segue em `ads`.
 
-    O sync on-focus dispara varios caminhos em paralelo para ate 20 packs. Sem
-    ordem total consistente entre eles, duas transacoes pegam os locks em ordem
-    oposta e se abracam (40P01). A correcao original cobriu so a irma em
-    supabase_repo; esta ficou meses sem ela.
+    Desde a 203 e UMA chamada (`write_ad_statuses`): a funcao trava as linhas em ordem de
+    ad_id (FOR UPDATE ordenado) e so grava o que difere -- isso e provado no banco
+    (lab). Aqui fica o lado do backend: a chamada sai deterministica, IN_PROCESS nunca
+    vai, e o retorno da funcao vira o `changed`.
     """
 
-    def _run(self, statuses, monkeypatch, devolver_fake=False):
+    def _run(self, statuses, monkeypatch, devolve=0):
         from app.routes import facebook
 
-        fake = _FakeClient()
-        monkeypatch.setattr(facebook, "_sb_for", lambda _jwt: fake)
-        facebook._write_local_statuses(user_jwt=None, user_id="u1", statuses=statuses)
-        return fake if devolver_fake else fake.updates
+        chamadas = []
 
-    def test_ids_saem_ordenados(self, monkeypatch):
-        updates = self._run({"a3": "ACTIVE", "a1": "ACTIVE", "a2": "ACTIVE"}, monkeypatch)
-        assert updates, "deveria ter gerado ao menos um UPDATE"
-        for _col, ids in updates:
-            assert ids == sorted(ids), f"ids fora de ordem: {ids}"
+        class _Rpc:
+            def __init__(self, nome, params):
+                chamadas.append((nome, params))
+
+            def execute(self):
+                return type("Res", (), {"data": devolve})()
+
+        class _SB:
+            def rpc(self, nome, params):
+                return _Rpc(nome, params)
+
+        monkeypatch.setattr(facebook, "_sb_for", lambda _jwt: _SB())
+        changed = facebook._write_local_statuses(user_jwt=None, user_id="u1", statuses=statuses)
+        return chamadas, changed
+
+    def test_uma_chamada_so_com_ids_ordenados(self, monkeypatch):
+        chamadas, _ = self._run({"a3": "active", "a1": "PAUSED", "a2": "ACTIVE"}, monkeypatch)
+        assert len(chamadas) == 1
+        nome, p = chamadas[0]
+        assert nome == "write_ad_statuses"
+        assert p["p_user_id"] == "u1"
+        assert p["p_ad_ids"] == ["a1", "a2", "a3"]
+        assert p["p_statuses"] == ["PAUSED", "ACTIVE", "ACTIVE"]
 
     def test_ordem_independe_da_ordem_de_entrada(self, monkeypatch):
-        a = self._run({"a9": "ACTIVE", "a1": "PAUSED", "a5": "ACTIVE", "a3": "PAUSED"}, monkeypatch)
-        b = self._run({"a3": "PAUSED", "a5": "ACTIVE", "a9": "ACTIVE", "a1": "PAUSED"}, monkeypatch)
+        a, _ = self._run({"a9": "ACTIVE", "a1": "PAUSED", "a5": "ACTIVE", "a3": "PAUSED"}, monkeypatch)
+        b, _ = self._run({"a3": "PAUSED", "a5": "ACTIVE", "a9": "ACTIVE", "a1": "PAUSED"}, monkeypatch)
         assert a == b
 
-    def test_in_process_continua_nao_sendo_persistido(self, monkeypatch):
-        """Guarda de regressao: o sort nao pode ter mexido no filtro transitorio."""
-        updates = self._run({"a1": "IN_PROCESS", "a2": "PAUSED"}, monkeypatch)
-        gravados = [i for _col, ids in updates for i in ids]
-        assert gravados == ["a2"], "IN_PROCESS nunca pode ser persistido"
+    def test_in_process_e_vazio_nao_vao_ao_banco(self, monkeypatch):
+        chamadas, _ = self._run({"a1": "IN_PROCESS", "a2": "PAUSED", "a3": None, "a4": ""}, monkeypatch)
+        assert chamadas[0][1]["p_ad_ids"] == ["a2"], "IN_PROCESS nunca pode ser persistido"
+        chamadas, changed = self._run({"a1": "IN_PROCESS"}, monkeypatch)
+        assert chamadas == [] and changed == 0
 
-    def test_so_grava_o_que_difere(self, monkeypatch):
-        """Todo UPDATE tem de carregar o filtro diferencial.
+    def test_retorno_da_funcao_vira_changed(self, monkeypatch):
+        _, changed = self._run({"a1": "ACTIVE"}, monkeypatch, devolve=7)
+        assert changed == 7
 
-        Sem ele o sync on-focus reescreve TODA linha a cada passada, mesmo as
-        que ja estao no valor certo -- e o `changed` volta inflado, o que faz o
-        frontend invalidar cache que nao precisava. O `is.null` importa junto:
-        NULL nunca casa com `neq`, entao linha nunca sincronizada ficaria de
-        fora se o filtro fosse so o `neq`.
-        """
-        fake = self._run({"a1": "ACTIVE", "a2": "PAUSED"}, monkeypatch, devolver_fake=True)
-
-        assert len(fake.filtros) == len(fake.updates), (
-            "todo UPDATE precisa do filtro diferencial, nao apenas alguns"
-        )
-        for filtro in fake.filtros:
-            assert "effective_status.is.null" in filtro
-            assert "effective_status.neq." in filtro
-
+    def test_conta_grande_vai_em_lotes_de_5000_em_ordem(self, monkeypatch):
+        """101 mil anuncios frios numa chamada so = 17 s, acima do teto do service_role."""
+        statuses = {f"a{i:06d}": "ACTIVE" for i in range(12001)}
+        chamadas, changed = self._run(statuses, monkeypatch, devolve=1)
+        assert [len(p["p_ad_ids"]) for _n, p in chamadas] == [5000, 5000, 2001]
+        todos = [a for _n, p in chamadas for a in p["p_ad_ids"]]
+        assert todos == sorted(statuses), "a ordem global de lock tem de valer entre lotes"
+        assert changed == 3
 
 class TestTetoNoPontoUnico:
     """O teto tem de valer POR CONSTRUCAO, nao por lembrar de embrulhar.

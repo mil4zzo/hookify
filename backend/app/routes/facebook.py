@@ -839,9 +839,9 @@ def _fetch_entity_ad_ids(*, user_jwt: Optional[str], user_id: str, entity_type: 
 
 def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Dict[str, Any]) -> int:
     """
-    Grava effective_status por ad no cache local (Supabase `ads`), agrupando por valor
-    (1 UPDATE por status distinto, em chunks de 200 para não estourar a URL do PostgREST).
-    Devolve quantas linhas MUDARAM de fato: o UPDATE só toca linhas cujo status difere
+    Grava effective_status por ad no cache local (Supabase `ads`) numa chamada só
+    (RPC `write_ad_statuses`, migration 203).
+    Devolve quantas linhas MUDARAM de fato: só toca linhas cujo status difere
     (ou é NULL). Antes, reescrevia todas as linhas a cada sync on-focus — write
     amplification pura — e o frontend invalidava o cache dos rankings sem saber se algo
     tinha mudado (fase 2 do cache: o banco só é tocado quando o dado mudou).
@@ -852,48 +852,37 @@ def _write_local_statuses(*, user_jwt: Optional[str], user_id: str, statuses: Di
     que mostrava ativo após pausar. Vale para TODOS os caminhos que passam por aqui
     (toggle individual/bulk, sync de filhos pós-toggle de pai, sync on-focus).
     """
-    from app.core.supabase_client import get_supabase_for_user
-
-    by_status: Dict[str, List[str]] = {}
+    novos: Dict[str, str] = {}
     for ad_id, status in (statuses or {}).items():
         if not status:
             continue
         status_value = str(status).upper()
         if status_value == "IN_PROCESS":
             continue
-        by_status.setdefault(status_value, []).append(str(ad_id))
-    if not by_status:
+        novos[str(ad_id)] = status_value
+    if not novos:
         return 0
 
+    # UMA chamada (203): antes eram ~40 UPDATEs de 200 para 8 mil anúncios. A função só
+    # grava o que difere e trava as linhas em ordem de ad_id (anti-deadlock 40P01 com o
+    # toggle, que grava as mesmas linhas); o sort aqui só deixa a chamada determinística.
+    # with_postgrest_retry: slot de concorrência + retry de deadlock/queda transitória.
+    # Lotes de 5 mil: 8 mil anúncios = 0,1–0,2 s numa chamada, mas a conta inteira de 101
+    # mil fria levou 17 s (medido em produção, 2026-12-05) — acima do teto de 8 s do
+    # service_role. 5 mil frio fica perto de 1 s.
+    ids = sorted(novos)
     sb = _sb_for(user_jwt)
     changed = 0
-    # ORDEM DETERMINISTICA DE LOCK (anti-deadlock 40P01) — mesma correcao que
-    # supabase_repo.write_parent_entity_statuses recebeu. Sao funcoes irmas: gravam status
-    # nas MESMAS linhas de `ads`, e o sync on-focus dispara as duas em paralelo para
-    # ate 20 packs. Percorrendo os ids em ordens diferentes, duas transacoes pegam os
-    # locks em ordem oposta e se abracam. Com ordem total consistente o ciclo de
-    # espera some e o deadlock fica aritmeticamente impossivel.
-    # NAO trocar por iteracao de dict sem sort: a ordem vem do retorno do Meta e varia.
-    for status_value in sorted(by_status):
-        ids = sorted(by_status[status_value])
-        for i in range(0, len(ids), 200):
-            chunk = ids[i : i + 200]
-            # with_postgrest_retry entrega as DUAS protecoes de uma vez: o slot de
-            # concorrencia (db_slot) e o retry de deadlock/queda transitoria. Este
-            # laco chega a 100+ UPDATEs em massa por request de status-sync (ate 20
-            # packs x chunks de 200) e rodava sem nenhuma das duas — foi um dos
-            # caminhos nomeados no crash de 2026-08-24.
-            res = with_postgrest_retry(
-                f"write_local_statuses[{status_value}:{len(chunk)}]",
-                lambda sv=status_value, c=chunk: sb.table("ads")
-                .update({"effective_status": sv})
-                .eq("user_id", user_id)
-                .in_("ad_id", c)
-                # so quem difere (NULL nunca casa em neq — entra pelo is.null)
-                .or_(f"effective_status.is.null,effective_status.neq.{sv}")
-                .execute(),
-            )
-            changed += len(getattr(res, "data", None) or [])
+    for i in range(0, len(ids), 5000):
+        lote = ids[i : i + 5000]
+        res = with_postgrest_retry(
+            f"write_local_statuses[{len(lote)}]",
+            lambda lote=lote: sb.rpc(
+                "write_ad_statuses",
+                {"p_user_id": user_id, "p_ad_ids": lote, "p_statuses": [novos[a] for a in lote]},
+            ).execute(),
+        )
+        changed += int(getattr(res, "data", None) or 0)
     return changed
 
 
