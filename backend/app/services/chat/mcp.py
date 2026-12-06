@@ -20,7 +20,9 @@ import json
 import logging
 import time
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
@@ -94,9 +96,41 @@ def tool_list() -> list[dict]:
         schema = d["input_schema"]
         schema["properties"] = {"packs": _PACKS_PROP, "evento": _EVENTO_PROP, **schema.get("properties", {})}
         schema["required"] = ["packs", *[r for r in schema.get("required", []) if r != "packs"]]
-        out.append({"name": d["name"], "description": d["description"], "inputSchema": schema,
-                    "annotations": {"readOnlyHint": True}})
+        tool = {"name": d["name"], "description": d["description"], "inputSchema": schema,
+                "annotations": {"readOnlyHint": True}}
+        if d["name"] in UI_TOOLS:
+            # Chave aninhada (spec) + a plana, que hosts de antes do GA ainda leem.
+            tool["_meta"] = {"ui": {"resourceUri": UI_TOOLS[d["name"]]}, "ui/resourceUri": UI_TOOLS[d["name"]]}
+        out.append(tool)
     return out
+
+
+# ---------------------------------------------------------------------------
+# MCP Apps (SEP-1865): a tela que o Claude desenha junto com o resultado
+# ---------------------------------------------------------------------------
+# Sem sessão, o servidor não guarda se o cliente anunciou io.modelcontextprotocol/ui; manda
+# o _meta sempre (cliente sem a extensão ignora e lê o texto, que segue completo).
+UI_MIME = "text/html;profile=mcp-app"
+UI_LIST_ADS = "ui://hookify/lista-anuncios.html"
+UI_TOOLS = {"list_ads": UI_LIST_ADS}
+_UI_FILES = {UI_LIST_ADS: Path(__file__).parent / "mcp_ui" / "lista_anuncios.html"}
+
+
+def _ui_meta() -> dict:
+    # Miniaturas vêm do Storage do Supabase: sem declarar a origem, o host bloqueia a imagem.
+    origin = "{0.scheme}://{0.netloc}".format(urlsplit(config.SUPABASE_URL or ""))
+    return {"ui": {"csp": {"resourceDomains": [origin] if origin != "://" else []}, "prefersBorder": False}}
+
+
+def ui_resources() -> list[dict]:
+    return [{"uri": u, "name": "Lista de anúncios do Hookify", "mimeType": UI_MIME, "_meta": _ui_meta()} for u in _UI_FILES]
+
+
+def read_ui_resource(uri: str) -> dict:
+    path = _UI_FILES.get(uri)
+    if path is None:
+        raise McpError(-32602, f"Recurso desconhecido: {uri}")
+    return {"contents": [{"uri": uri, "mimeType": UI_MIME, "text": path.read_text(encoding="utf-8"), "_meta": _ui_meta()}]}
 
 
 TOOL_NAMES = frozenset(t["name"] for t in tool_list())
@@ -201,39 +235,43 @@ def _text(obj: Any) -> str:
     return obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
 
 
-async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool]:
-    """(texto do resultado, ok). Erro de uso volta como texto com ok=False: o modelo lê e corrige."""
+async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool, Optional[dict]]:
+    """(texto do resultado, ok, tela). Erro de uso volta como texto com ok=False: o modelo lê e corrige.
+    `tela` é o widget do chat, para o host que desenha MCP Apps (structuredContent)."""
     args = dict(args) if isinstance(args, dict) else {}
     if name == "listar_packs":
         packs = await asyncio.to_thread(list_packs, sb, user_id)
-        return _text({"packs": packs}), True
+        return _text({"packs": packs}), True, None
     try:
         ids = _pack_ids(args.pop("packs", None))
         today = datetime.now(timezone.utc).date()
         period = _period(args, today) if name == "contexto" else None
     except ValueError as exc:
-        return str(exc), False
+        return str(exc), False, None
     evento = str(args.pop("evento", "") or "").strip() or None
 
     conflicts = await asyncio.to_thread(_conflicts_cached, sb, user_id, ids)
     if conflicts:
         return ("Estes packs compartilham anúncios no mesmo dia (o gasto seria somado duas vezes). "
-                f"Use-os em chamadas separadas. Pares: {conflicts}"), False
+                f"Use-os em chamadas separadas. Pares: {conflicts}"), False, None
     sc = await asyncio.to_thread(scope_mod.open_scope, sb, user_id, ids, evento, config.CHAT_SCOPE_TTL_S)
     try:
         if sc.is_empty or sc.missing_pack_ids:
             return ("Pack inacessível para este usuário: " + ", ".join(sc.missing_pack_ids or ids)
-                    + ". Use os ids de listar_packs."), False
+                     + ". Use os ids de listar_packs."), False, None
         if name == "contexto":
             crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, user_id, sc.action_key is not None,
                                            {p.pack_id: p.name for p in sc.packs}, sc.owners, period)
             events = await asyncio.to_thread(_events, sb, [p.pack_id for p in sc.packs])
             text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit)
-            return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True
+            return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True, None
         outcome = await chat_tools.execute_tool(name, args, sc, sb)
-        if outcome.widget and outcome.widget.get("ver_no_manager") and outcome.ok:
-            outcome.payload["ver_no_manager"] = config.FRONTEND_BASE_URL.rstrip("/") + outcome.widget["ver_no_manager"]
-        return outcome.tool_result_content(), outcome.ok
+        tela = None
+        if outcome.widget and outcome.ok:
+            tela = dict(outcome.widget)
+            if tela.get("ver_no_manager"):
+                tela["ver_no_manager"] = outcome.payload["ver_no_manager"] = config.FRONTEND_BASE_URL.rstrip("/") + tela["ver_no_manager"]
+        return outcome.tool_result_content(), outcome.ok, (tela if name in UI_TOOLS else None)
     finally:
         await asyncio.to_thread(scope_mod.close_scope, sb, sc.token)
 
@@ -254,7 +292,7 @@ async def handle(message: Any, *, sb: Any, user_id: str, token_id: Optional[str]
             asked = str(params.get("protocolVersion") or "")
             return _ok(mid, {
                 "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                "capabilities": {"tools": {"listChanged": False}},
+                "capabilities": {"tools": {"listChanged": False}, "resources": {}},
                 "serverInfo": SERVER_INFO,
                 "instructions": INSTRUCTIONS,
             })
@@ -264,6 +302,12 @@ async def handle(message: Any, *, sb: Any, user_id: str, token_id: Optional[str]
             return _ok(mid, {"tools": tool_list()})
         if method == "tools/call":
             return _ok(mid, await _tools_call(params, sb=sb, user_id=user_id, token_id=token_id))
+        if method == "resources/list":
+            return _ok(mid, {"resources": ui_resources()})
+        if method == "resources/templates/list":
+            return _ok(mid, {"resourceTemplates": []})
+        if method == "resources/read":
+            return _ok(mid, read_ui_resource(str(params.get("uri") or "")))
         raise McpError(-32601, f"Method not found: {method}")
     except McpError as exc:
         return _err(mid, exc.code, str(exc))
@@ -279,16 +323,19 @@ async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional
                 "isError": True}
     t0 = time.perf_counter()
     try:
-        text, ok = await call_tool(sb, user_id, name, params.get("arguments"))
+        text, ok, tela = await call_tool(sb, user_id, name, params.get("arguments"))
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.exception("[mcp] %s falhou", name)
-        text, ok = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False
+        text, ok, tela = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False, None
     packs = (params.get("arguments") or {}).get("packs") if isinstance(params.get("arguments"), dict) else None
     await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000),
                             len(packs) if isinstance(packs, list) else None, None if ok else text[:300])
-    return {"content": [{"type": "text", "text": text}], "isError": not ok}
+    out = {"content": [{"type": "text", "text": text}], "isError": not ok}
+    if tela is not None:
+        out["structuredContent"] = tela
+    return out
 
 
 def _ok(mid: Any, result: dict) -> dict:

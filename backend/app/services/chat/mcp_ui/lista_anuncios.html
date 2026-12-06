@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hookify: lista de anúncios</title>
+<style>
+  /* Cores do host quando ele manda (hostContext.styles.variables); senão, claro/escuro próprio. */
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+         color: var(--color-text-primary, light-dark(#171717, #f5f5f5)); background: transparent; }
+  .card { border: 1px solid var(--color-border-primary, light-dark(#e5e5e5, #333)); border-radius: 10px; overflow: hidden;
+          background: var(--color-background-primary, light-dark(#fff, #1c1c1c)); }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--color-border-primary, light-dark(#eee, #2a2a2a)); }
+  li:last-child { border-bottom: 0; }
+  .pos { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600;
+         background: var(--color-background-secondary, light-dark(#f2f2f2, #2a2a2a)); color: var(--color-text-secondary, light-dark(#666, #aaa)); }
+  .thumb { flex: none; width: 36px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 4px; background: var(--color-background-secondary, light-dark(#f2f2f2, #2a2a2a)); }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { white-space: nowrap; border-radius: 4px; padding: 1px 6px; font-size: 10px; color: var(--color-text-secondary, light-dark(#666, #aaa));
+          background: var(--color-background-secondary, light-dark(#f2f2f2, #2a2a2a)); }
+  .chip b { font-weight: 500; color: var(--color-text-primary, light-dark(#171717, #f5f5f5)); font-variant-numeric: tabular-nums; }
+  .hl { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+  .hl b { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hl span { font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--color-text-secondary, light-dark(#666, #aaa)); }
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px;
+          border-top: 1px solid var(--color-border-primary, light-dark(#eee, #2a2a2a)); font-size: 12px; color: var(--color-text-secondary, light-dark(#666, #aaa)); }
+  button { font: inherit; font-size: 12px; cursor: pointer; border-radius: 6px; padding: 6px 10px;
+           border: 1px solid var(--color-border-primary, light-dark(#ddd, #444)); background: transparent; color: inherit; }
+  .empty { padding: 16px 12px; font-size: 12px; color: var(--color-text-secondary, light-dark(#666, #aaa)); }
+</style>
+</head>
+<body>
+<div id="app" class="empty">Carregando…</div>
+<script>
+// View do MCP Apps (SEP-1865, 2026-01-26) escrita à mão: JSON-RPC por postMessage com o host.
+// Recebe o resultado de list_ads (structuredContent = o mesmo widget que o chat do Hookify desenha).
+(function () {
+  var nextId = 1, pending = {}, locale = "pt-BR", initialized = false;
+
+  function send(msg) { window.parent.postMessage(Object.assign({ jsonrpc: "2.0" }, msg), "*"); }
+  function request(method, params) {
+    var id = nextId++;
+    send({ id: id, method: method, params: params || {} });
+    return new Promise(function (resolve, reject) { pending[id] = { resolve: resolve, reject: reject }; });
+  }
+  function notify(method, params) { send({ method: method, params: params || {} }); }
+
+  function applyContext(ctx) {
+    if (!ctx) return;
+    if (ctx.locale) locale = ctx.locale;
+    if (ctx.theme) document.documentElement.style.colorScheme = ctx.theme;
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars) Object.keys(vars).forEach(function (k) { document.documentElement.style.setProperty(k, vars[k]); });
+  }
+
+  function markInitialized() {
+    if (initialized) return;
+    initialized = true;
+    notify("ui/notifications/initialized");
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var m = ev.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id != null && !m.method && pending[m.id]) {          // resposta a um pedido nosso
+      var p = pending[m.id]; delete pending[m.id];
+      if (m.error) p.reject(m.error); else p.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") render((m.params || {}).structuredContent);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if (m.id != null) send({ id: m.id, result: {} });     // teardown, ping e pedidos que não tratamos
+  });
+
+  function fmt(v, tipo, moeda) {
+    if (v === null || v === undefined) return "—";
+    if (tipo === "percent") return Number(v).toLocaleString(locale, { maximumFractionDigits: 2 }) + "%";
+    if (tipo === "money" && moeda) {
+      try { return Number(v).toLocaleString(locale, { style: "currency", currency: moeda }); } catch (e) { /* moeda inválida: cai no número */ }
+    }
+    return Number(v).toLocaleString(locale, { maximumFractionDigits: 2 });
+  }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;   // texto de terceiros (nome do anúncio): nunca innerHTML
+    return e;
+  }
+
+  function openLink(url) {
+    request("ui/open-link", { url: url }).catch(function () { window.open(url, "_blank", "noopener"); });
+  }
+
+  function render(w) {
+    var app = document.getElementById("app");
+    if (!w || !Array.isArray(w.linhas)) { app.className = "empty"; app.textContent = "Sem dados para desenhar."; return; }
+    app.className = "card"; app.textContent = "";
+    var cols = w.colunas || [];
+    var hl = cols.find(function (c) { return c.campo === w.destaque; }) || cols[0];
+    var chips = cols.filter(function (c) { return c !== hl; });
+    if (!w.linhas.length) { app.appendChild(el("div", "empty", "Nenhum anúncio passou no filtro.")); }
+    var ol = el("ol");
+    w.linhas.forEach(function (row, i) {
+      var li = el("li");
+      li.appendChild(el("span", "pos", String(i + 1)));
+      if (row.thumb) { var img = el("img", "thumb"); img.src = row.thumb; img.alt = ""; img.loading = "lazy"; li.appendChild(img); }
+      var main = el("div", "main");
+      var name = el("span", "name", String(row.nome || "")); name.title = String(row.nome || "");
+      main.appendChild(name);
+      if (chips.length) {
+        var cw = el("div", "chips");
+        chips.forEach(function (c) {
+          var chip = el("span", "chip", c.rotulo + " ");
+          chip.appendChild(el("b", null, fmt(row[c.campo], c.tipo, row.moeda)));
+          cw.appendChild(chip);
+        });
+        main.appendChild(cw);
+      }
+      li.appendChild(main);
+      if (hl) {
+        var h = el("div", "hl");
+        h.appendChild(el("b", null, fmt(row[hl.campo], hl.tipo, row.moeda)));
+        h.appendChild(el("span", null, hl.rotulo));
+        li.appendChild(h);
+      }
+      ol.appendChild(li);
+    });
+    app.appendChild(ol);
+    var total = w.total != null ? w.total : w.linhas.length;
+    var foot = el("div", "foot", w.linhas.length + " de " + Number(total).toLocaleString(locale) + (w.aviso ? " · " + w.aviso : ""));
+    if (w.ver_no_manager) {
+      var b = el("button", null, total > w.linhas.length ? "Ver os " + Number(total).toLocaleString(locale) + " no Manager" : "Ver no Manager");
+      b.type = "button";
+      b.addEventListener("click", function () { openLink(w.ver_no_manager); });
+      foot.appendChild(b);
+    }
+    app.appendChild(foot);
+  }
+
+  // A altura do iframe segue o conteúdo (o host só cresce se a View avisar).
+  new ResizeObserver(function () {
+    var r = document.documentElement.getBoundingClientRect();
+    notify("ui/notifications/size-changed", { width: Math.ceil(r.width), height: Math.ceil(r.height) });
+  }).observe(document.documentElement);
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appCapabilities: { availableDisplayModes: ["inline"] },
+    capabilities: {},
+    clientInfo: { name: "hookify-lista-anuncios", version: "0.1.0" }
+  }).then(function (res) { applyContext(res && res.hostContext); markInitialized(); },
+          function () { markInitialized(); });
+  // Relatos de host que não responde ao ui/initialize (ext-apps#671): avisa assim mesmo.
+  setTimeout(markInitialized, 1500);
+})();
+</script>
+</body>
+</html>

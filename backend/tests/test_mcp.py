@@ -31,7 +31,7 @@ def test_initialize_negocia_versao_e_manda_instrucoes():
 
 def test_notificacao_nao_tem_resposta_e_metodo_desconhecido_da_erro():
     assert _call({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
-    assert _call({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["error"]["code"] == -32601
+    assert _call({"jsonrpc": "2.0", "id": 3, "method": "prompts/list"})["error"]["code"] == -32601
     assert _call({"id": 4, "method": "ping"})["error"]["code"] == -32600
 
 
@@ -59,7 +59,7 @@ def test_chamada_registrada_com_desfecho(monkeypatch):
     monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms, packs, error: logged.append((uid, tid, tool, ok, packs, error)))
 
     async def fake(sb, uid, name, args):
-        return "57014: passou do limite", False
+        return "57014: passou do limite", False, None
     monkeypatch.setattr(mcp, "call_tool", fake)
     r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": {"packs": ["a", "b", "c"]}}})
     assert r["result"] == {"content": [{"type": "text", "text": "57014: passou do limite"}], "isError": True}
@@ -74,7 +74,7 @@ def test_chamada_registrada_com_desfecho(monkeypatch):
     ({"packs": [str(i) for i in range(201)]}, "No máximo"),
 ])
 def test_packs_invalidos_voltam_como_erro_legivel_sem_banco(args, trecho):
-    text, ok = _run(mcp.call_tool(object(), "u1", "list_ads", args))
+    text, ok, _ = _run(mcp.call_tool(object(), "u1", "list_ads", args))
     assert not ok and trecho in text
 
 
@@ -88,6 +88,28 @@ def test_estouro_de_tempo_fica_no_log_com_o_numero_de_packs(monkeypatch, caplog)
     with caplog.at_level("WARNING"):
         _run(tools.execute_tool("run_query", {}, sc, None))
     assert "pack_timeout" in caplog.text and "37 packs" in caplog.text
+
+
+def test_lista_de_anuncios_vem_com_a_tela_do_mcp_apps(monkeypatch):
+    tools = {t["name"]: t for t in mcp.tool_list()}
+    assert tools["list_ads"]["_meta"]["ui"]["resourceUri"] == mcp.UI_LIST_ADS
+    assert "_meta" not in tools["run_query"]
+    monkeypatch.setattr(mcp.config, "SUPABASE_URL", "https://abc.supabase.co")
+    r = _call({"jsonrpc": "2.0", "id": 8, "method": "resources/read", "params": {"uri": mcp.UI_LIST_ADS}})
+    item = r["result"]["contents"][0]
+    assert item["mimeType"] == "text/html;profile=mcp-app" and "ui/notifications/tool-result" in item["text"]
+    assert item["_meta"]["ui"]["csp"]["resourceDomains"] == ["https://abc.supabase.co"]
+    assert _call({"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "ui://x"}})["error"]["code"] == -32602
+
+    monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: 0)
+    monkeypatch.setattr(mcp, "log_call", lambda *a: None)
+    tela = {"type": "lista_anuncios", "linhas": [{"nome": "A"}]}
+
+    async def fake(sb, uid, name, args):
+        return "texto", True, tela
+    monkeypatch.setattr(mcp, "call_tool", fake)
+    r = _call({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "list_ads", "arguments": {}}})
+    assert r["result"]["structuredContent"] == tela and r["result"]["content"][0]["text"] == "texto"
 
 
 def test_periodo_do_contexto():

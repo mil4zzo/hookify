@@ -38,11 +38,13 @@ nome que rodou como vídeo e como estático, a métrica de vídeo sai só das va
 vídeo. O formato do NOME (vídeo > imagem entre as cópias) está em `ads.tipo_midia`.
 
 ### `ads` — 1 linha por pack × variação (`pack_id`, `ad_id`), o inventário
-**Quem existe sai daqui; quanto rendeu sai de `ad_daily`.** `ad_daily` só tem dia COM
-entrega: um anúncio ativo que não teve entrega no período existe em `ads` e não aparece em
-`ad_daily` — e é assim que a tela também faz (ela lista o anúncio zerado). Então "quantos
-anúncios", "quais anúncios" e "quantas variações" se contam em `ads`; soma e média, em
-`ad_daily`. No laboratório isso chega a 1.758 anúncios de diferença num pack.
+**Quem existe sai daqui; quanto rendeu sai de `ad_daily`.** Um anúncio ativo que não teve
+entrega no período existe em `ads` e pode não aparecer em `ad_daily` — e a tela o lista
+zerado. E `ad_daily` também tem linha ZERADA (gasto e impressões 0): `count(distinct
+anuncio)` em `ad_daily` não é "quantos tiveram entrega" (no EI.33, 3 dias: 91 nomes com
+linha, 77 com entrega). **Teve entrega = `sum(impressions) > 0`** no período (agrupado,
+como a tela). Então "quantos anúncios", "quais anúncios" e "quantas variações" se contam em
+`ads`; "quantos rodaram", com `having sum(impressions) > 0`; soma e média, em `ad_daily`.
 `pack_id`, `pack` (nome, o mesmo de `ad_daily`), `ad_id`, `anuncio`, `campaign_id`, `campanha`, `adset_id`, `conjunto`, `conta`, `moeda`,
 `status` (ACTIVE, PAUSED, ADSET_PAUSED, CAMPAIGN_PAUSED, ARCHIVED…), `criado_em`,
 `tipo_midia` ('video' | 'image' | NULL), `copies` (lista de textos principais), `headlines` (lista),

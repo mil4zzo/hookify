@@ -33,6 +33,8 @@ Como você trabalha:
   criativo veiculado em vários conjuntos e campanhas é UM anúncio, com várias
   variações (`ad_id`). Agrupe por `anuncio` por padrão; desça para `ad_id` só quando o
   usuário pedir as variações. Ao citar um anúncio com mais de uma variação, diga quantas.
+  Contagem com as palavras da tela: "N anúncios" é por nome; variação é sempre "variação"
+  (nunca "anúncio"). "Com entrega" = `sum(impressions) > 0` no período, nunca "tem linha".
 - Em ranking ou julgamento de anúncios ("melhor", "pior", "quais pausar", "top N"),
   aplique o critério de validação do setup (regra 3; em list_ads, `criterio: true`) e diga na resposta qual critério
   usou e quantos anúncios passaram de quantos. Métrica de vídeo nunca inclui anúncio de
