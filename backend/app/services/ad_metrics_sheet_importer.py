@@ -367,6 +367,7 @@ def _execute_batch_update(
             "status": "success",
             "total_groups_processed": 0,
             "total_rows_updated": 0,
+            "total_rows_changed": 0,
             "total_ids_sent": 0,
             "ids_not_found_count": 0,
             "ids_out_of_pack_count": 0,
@@ -380,6 +381,7 @@ def _execute_batch_update(
         "status": "success",
         "total_groups_processed": 0,
         "total_rows_updated": 0,
+        "total_rows_changed": 0,
         "total_ids_sent": 0,
         "ids_not_found_count": 0,
         "ids_out_of_pack_count": 0,
@@ -417,6 +419,8 @@ def _execute_batch_update(
 
                 aggregated["total_groups_processed"] += int(rpc_result.get("total_groups_processed") or 0)
                 aggregated["total_rows_updated"] += int(rpc_result.get("total_rows_updated") or 0)
+                # 211: casadas (acima) x de fato regravadas. Antes da 211 a RPC nao manda: = casadas.
+                aggregated["total_rows_changed"] += int(rpc_result.get("total_rows_changed", rpc_result.get("total_rows_updated")) or 0)
                 aggregated["total_ids_sent"] += int(rpc_result.get("total_ids_sent") or 0)
                 aggregated["ids_not_found_count"] += int(rpc_result.get("ids_not_found_count") or 0)
                 aggregated["ids_out_of_pack_count"] += int(rpc_result.get("ids_out_of_pack_count") or 0)
@@ -876,6 +880,7 @@ def run_ad_metrics_sheet_import(
         raise AdMetricsImportError(f"Falha ao executar atualização em lote: {e}")
 
     total_updated = rpc_result.get("total_rows_updated", 0)
+    total_changed = rpc_result.get("total_rows_changed", total_updated)
     total_groups_processed = rpc_result.get("total_groups_processed", 0)
     total_ids_sent = rpc_result.get("total_ids_sent", len(final_data))
     ids_not_found_count = rpc_result.get("ids_not_found_count")
@@ -886,8 +891,8 @@ def run_ad_metrics_sheet_import(
         skipped_no_match = len(final_data) - total_updated
 
     logger.info(
-        "[AD_METRICS_IMPORT] RPC concluido: %d grupos, %d atualizados, %d sem match (not_found=%s, out_of_pack=%s)",
-        total_groups_processed, total_updated, skipped_no_match, ids_not_found_count, ids_out_of_pack_count,
+        "[AD_METRICS_IMPORT] RPC concluido: %d grupos, %d atualizados (%d com valor novo), %d sem match (not_found=%s, out_of_pack=%s)",
+        total_groups_processed, total_updated, total_changed, skipped_no_match, ids_not_found_count, ids_out_of_pack_count,
     )
 
     # Estatísticas finais
@@ -896,6 +901,7 @@ def run_ad_metrics_sheet_import(
         "unique_ad_date_pairs": len(final_data),
         "leads_aggregated": sum(len(agg['leadscore_values']) for agg in aggregated_data.values()),
         "updated_rows": total_updated,
+        "changed_rows": total_changed,
         "skipped_no_match": skipped_no_match,
         "ids_not_found_count": ids_not_found_count,
         "ids_out_of_pack_count": ids_out_of_pack_count,
