@@ -1873,17 +1873,25 @@ def upsert_ad_metrics(
     # simultâneos, lotes menores reduzem contenção e evitam timeout do Supabase (~8s)
     batch_size = 150
     total_batches = (total_rows + batch_size - 1) // batch_size
-    
+
+    def _write(b: List[Dict[str, Any]]) -> Dict[str, Any]:
+        # 212: insere a linha nova e só regrava a que mudou (o refresh reenvia ~8 dias,
+        # quase todos idênticos ao gravado). Mesmas colunas/RLS do upsert direto.
+        return sb.rpc("upsert_ad_metrics_changed", {"p_rows": b}).execute().data or {}
+
     for batch_idx in range(0, total_rows, batch_size):
         batch = rows[batch_idx:batch_idx + batch_size]
         batch_num = (batch_idx // batch_size) + 1
-        
+
         try:
-            with_postgrest_retry(
+            res = with_postgrest_retry(
                 f"upsert_ad_metrics[batch {batch_num}/{total_batches}]",
-                lambda b=batch: sb.table("ad_metrics").upsert(b, on_conflict="user_id,pack_id,ad_id,date").execute(),
+                lambda b=batch: _write(b),
             )
-            logger.info(f"[UPSERT_AD_METRICS] Lote {batch_num}/{total_batches} processado com sucesso ({len(batch)} registros)")
+            logger.info(
+                f"[UPSERT_AD_METRICS] Lote {batch_num}/{total_batches} processado com sucesso ({len(batch)} registros: "
+                f"{res.get('inserted', '?')} novos, {res.get('updated', '?')} mudaram)"
+            )
             # Chamar callback ANTES do delay para feedback imediato
             if on_batch_progress:
                 try:
@@ -1915,7 +1923,7 @@ def upsert_ad_metrics(
                     cleaned.append(rr)
                 with_postgrest_retry(
                     f"upsert_ad_metrics[batch {batch_num}/{total_batches} cleaned]",
-                    lambda c=cleaned: sb.table("ad_metrics").upsert(c, on_conflict="user_id,pack_id,ad_id,date").execute(),
+                    lambda c=cleaned: _write(c),
                 )
                 logger.info(
                     f"[UPSERT_AD_METRICS] Lote {batch_num}/{total_batches} reprocessado "
@@ -1962,9 +1970,11 @@ def upsert_ad_metrics(
                 try:
                     with_postgrest_retry(
                         f"upsert_ad_metric_pack_map[{map_batch_num}/{total_map_batches}]",
+                        # Vínculo é só a chave: o que já existe não tem o que regravar (212).
                         lambda mb=map_batch: sb.table("ad_metric_pack_map").upsert(
                             mb,
                             on_conflict="user_id,pack_id,ad_id,metric_date",
+                            ignore_duplicates=True,
                         ).execute(),
                     )
                     logger.debug(
