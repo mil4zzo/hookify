@@ -23,6 +23,18 @@ Blocos 1, 2, 3, 4 e 7 concluídos e em produção. O que sobrou, em ordem de val
 | **Índices extras em `ads`** | só se uma medição apontar leitura de `ads` como gargalo | adiados em 16/09: com as páginas visíveis, as idas à tabela zeraram |
 | **Bloco 3 — conferir mini-gráficos** ao abrir uma variação (aba de vídeo) | próxima vez que abrir o modal | conferência visual |
 
+### Registradas em 07/12 (sobras da tendência do Manager, migration 213)
+
+Medido no laboratório: 25 linhas por nome, 5 dias, 4 packs. Essas 25 linhas são 6.099 anúncios
+(mediana de 256 por nome) e 12.032 linhas de dado; a função leva ~200 ms quente.
+
+| pendência | quando fazer | detalhe |
+|---|---|---|
+| **Pré-soma por nome e dia** (série + tabela principal do Manager) | se a medição de produção pós-213 mostrar série/rankings por nome ainda pesando no total do banco | o dado é guardado por anúncio e a tela mostra por nome: 25 linhas viram ~500 linhas em vez de 12 mil (~50× menos). Custo: tabela nova mantida a cada refresh, regra de imagem (171) aplicada na gravação, histograma de leads somado por nome. Medir a rankings por nome antes de decidir |
+| **Tipo de mídia (imagem/vídeo) relido a cada chamada** | junto com a pré-soma por nome, ou levando `media_type` para o rollup | 55% das consultas a página da série e ~45 ms dos ~200 ms (lab). A versão barata, que pula anúncio sem play, poupa só ~27% das buscas (~12 ms) e não compensa |
+| **Histograma de leads em uma passada** | ao mexer de novo numa RPC de leitura, medindo primeiro na rankings | hoje são 3 `unnest(lead_scores, lead_qtys)` por linha; 1 só (`sum ... filter`) corta ~25 ms (~13%) da série no lab, com resultado idêntico. O mesmo padrão está nas RPCs da tabela principal, onde o ganho deve ser maior |
+| ~~Índice por nome em `ad_performance_daily`~~ | **não fazer** | as linhas de outros nomes lidas e descartadas são 25% das linhas, mas só 9% das páginas distintas (1.869 → 1.701): o índice não paga o custo de escrita |
+
 ---
 
 ## Estado em 15/09 (já feito, não refazer)
