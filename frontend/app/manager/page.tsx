@@ -295,6 +295,12 @@ function ManagerPageContent() {
 
   // ── Series request ─────────────────────────────────────────────────────────
   const activeSeriesKeys = visibleSeriesKeys[activeManagerTab];
+  const activeSeriesCache = seriesCacheByTab[activeManagerTab];
+  // Só pede o que ainda não está no cache: voltar a rolagem não recalcula linha já vista (213).
+  const seriesKeysToFetch = useMemo(
+    () => activeSeriesKeys.filter((k) => !!k && !activeSeriesCache[k]),
+    [activeSeriesKeys, activeSeriesCache],
+  );
 
   const managerSeriesRequest = useMemo(
     () => ({
@@ -304,26 +310,24 @@ function ManagerPageContent() {
       action_type: actionType || undefined,
       pack_ids: Array.from(selectedPackIds),
       filters: {},
-      group_keys: activeSeriesKeys,
+      group_keys: seriesKeysToFetch,
       window: SERIES_WINDOW,
     }),
-    [dateRange.start, dateRange.end, activeGroupBy, actionType, selectedPackIds, activeSeriesKeys],
+    [dateRange.start, dateRange.end, activeGroupBy, actionType, selectedPackIds, seriesKeysToFetch],
   );
 
   const showTrends = cellMode === "trend";
-  const shouldFetchSeries = showTrends && activeSeriesKeys.length > 0;
+  const shouldFetchSeries = showTrends && seriesKeysToFetch.length > 0;
   const { data: managerSeriesData, isError: managerSeriesError } = useAdPerformanceSeries(managerSeriesRequest, shouldFetchSeries);
 
   useEffect(() => {
     mergeSeriesCache(activeManagerTab, (managerSeriesData as any)?.series_by_group);
   }, [managerSeriesData, mergeSeriesCache, activeManagerTab]);
 
-  const activeSeriesCache = seriesCacheByTab[activeManagerTab];
-
   const pendingSeriesKeys = useMemo(() => {
     if (!showTrends || managerSeriesError) return new Set<string>();
-    return new Set(activeSeriesKeys.filter((k) => !!k && !activeSeriesCache[k]));
-  }, [activeSeriesKeys, activeSeriesCache, showTrends, managerSeriesError]);
+    return new Set(seriesKeysToFetch);
+  }, [seriesKeysToFetch, showTrends, managerSeriesError]);
 
   const seriesPriming = useMemo(
     () => showTrends && !managerSeriesError && activeSeriesKeys.length === 0,
