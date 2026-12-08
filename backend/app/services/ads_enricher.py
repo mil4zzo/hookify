@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import json
 from datetime import timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -593,6 +593,58 @@ class AdsEnricher:
             url = next_url
             payload = {}
         return result
+
+    # Sync on-focus: status do anúncio e os pais DELE numa leitura só (field expansion com
+    # os mesmos campos dos edges). Ler os edges da conta inteira a cada 5 min era 56% das
+    # chamadas à Meta (auditoria 08/12): ~45 páginas por sync na maior conta, para gravar
+    # só os pais dos anúncios importados.
+    _STATUS_WITH_PARENTS_FIELDS = (
+        "id,effective_status,"
+        f"campaign{{{_PARENT_EDGE_FIELDS['campaigns']}}},"
+        f"adset{{{_PARENT_EDGE_FIELDS['adsets']}}}"
+    )
+
+    def fetch_status_with_parents(
+        self, act_id: str, meta_filters: Optional[List[Dict[str, Any]]]
+    ) -> Tuple[Dict[str, Optional[str]], Optional[Dict[str, Dict[str, Dict[str, Any]]]]]:
+        """({ad_id: effective_status}, pais no shape de fetch_parent_entities) dos anúncios
+        que casam com os filtros — sem filtros, a conta inteira (bounded pelo _FILTER_PAGE_CAP).
+
+        Pai de anúncio que o /ads não devolve (arquivado/apagado) não entra: o refresh do
+        pack, que lê os edges inteiros, continua sendo quem o atualiza.
+
+        Se a Meta pedir para reduzir os dados, recua para a leitura leve só de status e
+        devolve pais None: quem chama lê os edges, como antes — o pack não fica preso
+        falhando a cada foco.
+        """
+        try:
+            rows = self._fetch_by_filter_paginated(
+                act_id, self._STATUS_WITH_PARENTS_FIELDS, meta_filters or [], "status-pais",
+                allow_empty_filters=True,
+            )
+        except requests.exceptions.HTTPError as http_err:
+            if not _is_reduce_data_error(http_err):
+                raise
+            logger.warning("[AdsEnricher] status-pais: Meta pediu menos dados em %s; recuando para os edges", act_id)
+            rows = self._fetch_by_filter_paginated(
+                act_id, "id,effective_status", meta_filters or [], "status", allow_empty_filters=True,
+            )
+            return {
+                str(r.get("id")): (str(r.get("effective_status") or "").upper() or None)
+                for r in rows if r.get("id")
+            }, None
+        statuses: Dict[str, Optional[str]] = {}
+        parents: Dict[str, Dict[str, Dict[str, Any]]] = {"campaigns": {}, "adsets": {}}
+        for row in rows:
+            ad_id = str(row.get("id") or "").strip()
+            if ad_id:
+                statuses[ad_id] = str(row.get("effective_status") or "").upper() or None
+            for key, edge in (("campaign", "campaigns"), ("adset", "adsets")):
+                parent = row.get(key) or {}
+                parent_id = str(parent.get("id") or "").strip()
+                if parent_id:
+                    parents[edge][parent_id] = parent
+        return statuses, parents
 
     def fetch_parent_entities(self, act_id: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
         """

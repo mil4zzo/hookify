@@ -88,14 +88,9 @@ class _FakeSB:
     def table(self, name):
         return _Query(self, name)
 
-
-def _metric(ad_id, date, spend, name=None, campaign="c1", adset="s1"):
-    return {"user_id": "u1", "pack_id": PACK, "ad_id": ad_id, "id": f"{date}-{ad_id}",
-            "ad_name": name or f"AD {ad_id}", "campaign_id": campaign, "adset_id": adset, "spend": spend}
-
-
-def _map(ad_id, date):
-    return {"user_id": "u1", "pack_id": PACK, "ad_id": ad_id, "metric_date": date}
+    def rpc(self, name, params):
+        self.calls.append((name, "rpc", params))
+        return mock.Mock(execute=lambda: _Res(self.tables.get(name)))
 
 
 def _inv(ad_id, name=None, campaign="c1", adset="s1", pack=PACK):
@@ -106,35 +101,38 @@ def _inv(ad_id, name=None, campaign="c1", adset="s1", pack=PACK):
 # ------------------------------------------------------------------ contagem do pack
 
 class TestContagemDoPack(unittest.TestCase):
+    """215: a contagem (união com o inventário, distintos, gasto) vive na função SQL —
+    coberta por supabase/tests/215_resumo_do_pack_numa_ida.test.sql. Aqui, só o invólucro."""
+
     def _stats(self, sb):
         return supabase_repo.calculate_pack_stats_essential(None, PACK, user_id="u1", sb_client=sb)
 
-    def test_pack_so_com_ativos_sem_entrega_conta_pelo_inventario(self):
-        sb = _FakeSB(packs=[{"id": PACK, "user_id": "u1"}],
-                     ad_pack_inventory=[_inv("a", campaign="c1", adset="s1"), _inv("b", campaign="c2", adset="s2")])
-        self.assertEqual(self._stats(sb), {"totalSpend": 0.0, "uniqueAds": 2, "uniqueAdNames": 2,
-                                           "uniqueCampaigns": 2, "uniqueAdsets": 2})
-
-    def test_uniao_sem_contar_duas_vezes_e_gasto_so_das_metricas(self):
-        sb = _FakeSB(
-            packs=[{"id": PACK, "user_id": "u1"}],
-            ad_metric_pack_map=[_map("a", "2026-09-01"), _map("a", "2026-09-02")],
-            ad_metrics=[_metric("a", "2026-09-01", 10), _metric("a", "2026-09-02", 5)],
-            # "a" também no inventário (ativo que gastou num trecho); "z" só no inventário, outro pai
-            ad_pack_inventory=[_inv("a"), _inv("z", campaign="c9", adset="s9"),
-                               _inv("x", pack="22222222-2222-4222-8222-00000000f5f5")],
-        )
+    def test_uma_ida_com_silo_e_pack(self):
+        sb = mock.MagicMock()
+        sb.rpc.return_value.execute.return_value = _Res(
+            {"totalSpend": 15, "uniqueAds": 2, "uniqueAdNames": 2, "uniqueCampaigns": 2, "uniqueAdsets": 2})
         self.assertEqual(self._stats(sb), {"totalSpend": 15.0, "uniqueAds": 2, "uniqueAdNames": 2,
                                            "uniqueCampaigns": 2, "uniqueAdsets": 2})
+        self.assertIsInstance(self._stats(sb)["totalSpend"], float)
+        sb.rpc.assert_called_with("pack_stats_essential", {"p_user_id": "u1", "p_pack_id": PACK})
+        sb.table.assert_not_called()
+
+    def test_pack_fora_do_silo_ou_erro_devolve_vazio(self):
+        sb = mock.MagicMock()
+        sb.rpc.return_value.execute.return_value = _Res(None)
+        self.assertEqual(self._stats(sb), {})
+        sb.rpc.return_value.execute.side_effect = RuntimeError("boom")
+        with mock.patch("app.core.supabase_retry.time.sleep", lambda *_: None):
+            self.assertEqual(self._stats(sb), {})
 
 
 # ------------------------------------------------------------------ lista de anúncios do pack
 
 class TestListaDoPack(unittest.TestCase):
     def test_inclui_anuncio_so_de_inventario(self):
+        # 215: a união métricas ∪ inventário vem da função pack_ad_ids (testada no lab).
         sb = _FakeSB(
-            ad_metric_pack_map=[_map("a", "2026-09-01")],
-            ad_pack_inventory=[_inv("a"), _inv("z")],
+            pack_ad_ids=["a", "z"],
             ads=[{"user_id": "u1", "ad_id": "a", "ad_name": "AD a"}, {"user_id": "u1", "ad_id": "z", "ad_name": "AD z"},
                  {"user_id": "u1", "ad_id": "fora", "ad_name": "AD fora"}],
         )

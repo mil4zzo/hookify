@@ -10,7 +10,7 @@ explicitos e o contador de anuncios vem de `stats.uniqueAds` -- e a lista e
 carregada em TODA pagina do app, nao so no Manager.
 
 O caminho `include_ads=true` nao depende do array: `get_ads_for_pack` deriva os
-ids da `ad_metric_pack_map` (fonte de verdade desde a migration 072).
+ids de `ad_metrics` do pack e do inventario (funcao `pack_ad_ids`, migration 215).
 """
 
 import pytest

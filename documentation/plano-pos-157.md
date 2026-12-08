@@ -36,6 +36,15 @@ Medido no laboratório: 25 linhas por nome, 5 dias, 4 packs. Essas 25 linhas sã
 | **Carimbo da planilha só quando o leadscore mudou** | se o Manager recarregar demais depois de syncs que não mudam nada | `_persist_integration_status` avança `last_successful_sync_at` em todo sync com linha casada; a 211 já devolve `total_rows_changed`. Avançar só com mudança poupa a recarga do Manager (e, desde `bb6a0bc`, a das tendências), mas a tela mostra esse campo como "última sincronização": separar os dois antes |
 | ~~Índice por nome em `ad_performance_daily`~~ | **não fazer** | as linhas de outros nomes lidas e descartadas são 25% das linhas, mas só 9% das páginas distintas (1.869 → 1.701): o índice não paga o custo de escrita |
 
+### Auditoria Meta → gravação → leitura (08/12): 215, 216 e o sync on-focus
+
+| item | estado | detalhe |
+|---|---|---|
+| **Sync on-focus lia os pais da conta inteira** (56% das chamadas à Meta em 30 dias) | ✅ backend | pack com filtro: pais vêm na mesma leitura dos anúncios (field expansion com os campos dos edges). Maior conta: 30 chamadas/52 s → 3/12 s, pais idênticos aos dos edges (166 campanhas, 497 conjuntos). Pack sem filtro continua nos edges: expandir em 40 mil anúncios custou mais tempo de Meta (197 s × 130 s). Pai de anúncio arquivado/apagado só atualiza no refresh. **Conferir:** chamadas `status-adsets`/`status-campaigns` em `meta_api_usage` na semana seguinte |
+| **Resumo do cartão do pack pelo mapa** (~106 idas no maior pack, no fim do refresh) | ✅ 215 | `pack_stats_essential` e `pack_ad_ids`: uma ida, direto de `ad_metrics` do pack. 72/72 packs idênticos em produção. O mapa agora só tem `batch_update_ad_metrics_enrichment` e `detect_pack_conflicts` como leitores |
+| **`meta_api_usage` sem limpeza** (213 MB) | ✅ 216 | 60 dias, pg_cron 04:47 UTC |
+| **Ainda fora:** pedido duplicado do frontend, cada RPC do Manager por dentro, chat/MCP | — | não auditados nesta rodada |
+
 ---
 
 ## Estado em 15/09 (já feito, não refazer)

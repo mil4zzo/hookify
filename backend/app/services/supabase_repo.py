@@ -2180,104 +2180,23 @@ def calculate_pack_stats_essential(
         return {}
     
     sb = _get_sb(user_jwt, sb_client)
-    
+
+    # 215: uma ida — ad_metrics do pack (pack na chave desde a 145) + inventário (F5).
     try:
-        pack_res = with_postgrest_retry(
-            f"calc_pack_stats_exists[{pack_id}]",
-            lambda: sb.table("packs").select("id").eq("id", pack_id).eq("user_id", user_id).limit(1).execute(),
+        res = with_postgrest_retry(
+            f"pack_stats_essential[{pack_id}]",
+            lambda: sb.rpc("pack_stats_essential", {"p_user_id": user_id, "p_pack_id": pack_id}).execute(),
         )
-        if not pack_res.data or len(pack_res.data) == 0:
-            logger.warning(f"[CALCULATE_PACK_STATS_ESSENTIAL] Pack {pack_id} não encontrado")
-            return {}
-
-        # Buscar (ad_id, metric_date) do pack via junction table.
-        # Paginar — Supabase corta silenciosamente em 1000 linhas, e packs com
-        # muitos (ad_id, date) ultrapassam isso facilmente, gerando stats parciais.
-        # Pegamos metric_date também para reconstituir o id composto de ad_metrics
-        # ({date}-{ad_id}, ver upsert_ad_metrics) e filtrar SOMENTE as métricas
-        # que pertencem a este pack — sem isso, ads compartilhados entre packs com
-        # date_ranges diferentes super-contam spend.
-        def _map_filters(q):
-            return q.eq("user_id", user_id).eq("pack_id", pack_id)
-
-        map_rows = _fetch_all_paginated(
-            sb,
-            "ad_metric_pack_map",
-            "ad_id, metric_date",
-            _map_filters,
-        )
-
-        # F5: o ad ativo sem entrega não tem linha de métrica — só o intervalo no
-        # inventário. Ele conta nos totais de anúncios, nomes, campanhas e conjuntos.
-        inventory_rows = _fetch_pack_inventory(sb, user_id, pack_id, "ad_id, ad_name, campaign_id, adset_id")
-
-        # Reconstrói ids compostos de ad_metrics. Formato gerado em upsert_ad_metrics:
-        # `{day}-{ad_id}` onde day é YYYY-MM-DD (10 chars) e ad_id ~18 chars.
-        metric_ids: List[str] = []
-        for r in map_rows:
-            ad_id_v = str(r.get("ad_id") or "").strip()
-            date_v = str(r.get("metric_date") or "")[:10]
-            if ad_id_v and date_v:
-                metric_ids.append(f"{date_v}-{ad_id_v}")
-        metric_ids = list(set(metric_ids))
-
-        # IDs compostos têm ~30 chars. `.in_()` na URL do PostgREST tem limite de
-        # ~32KB; lotes de 200 ids = ~6KB. Mesmo padrão de batching usado em
-        # get_ads_for_pack para evitar HTTP 400 "JSON could not be generated".
-        IN_BATCH_SIZE = 200
-        metrics: List[Dict[str, Any]] = []
-        for i in range(0, len(metric_ids), IN_BATCH_SIZE):
-            batch_ids = metric_ids[i:i + IN_BATCH_SIZE]
-
-            def metrics_filters(q, _batch=batch_ids):
-                # 145: `id` nao e unico entre packs — sem o pack, somaria a copia de outro.
-                return q.eq("user_id", user_id).eq("pack_id", pack_id).in_("id", _batch)
-
-            batch_metrics = _fetch_all_paginated(
-                sb,
-                "ad_metrics",
-                "ad_id, ad_name, campaign_id, adset_id, spend",
-                metrics_filters,
-            )
-            metrics.extend(batch_metrics)
     except Exception as e:
-        logger.warning(f"[CALCULATE_PACK_STATS_ESSENTIAL] Erro ao buscar métricas para pack {pack_id}: {e}")
+        logger.warning(f"[CALCULATE_PACK_STATS_ESSENTIAL] Erro ao calcular stats do pack {pack_id}: {e}")
         return {}
 
-    unique_ad_ids = set()
-    unique_ad_names = set()
-    unique_campaign_ids = set()
-    unique_adset_ids = set()
-    total_spend = 0.0
-    
-    for metric in metrics:
-        if metric.get("ad_id"):
-            unique_ad_ids.add(str(metric["ad_id"]))
-        if metric.get("ad_name"):
-            unique_ad_names.add(str(metric["ad_name"]))
-        if metric.get("campaign_id"):
-            unique_campaign_ids.add(str(metric["campaign_id"]))
-        if metric.get("adset_id"):
-            unique_adset_ids.add(str(metric["adset_id"]))
-        total_spend += float(metric.get("spend", 0) or 0)
-
-    for inv in inventory_rows:
-        if inv.get("ad_id"):
-            unique_ad_ids.add(str(inv["ad_id"]))
-        if inv.get("ad_name"):
-            unique_ad_names.add(str(inv["ad_name"]))
-        if inv.get("campaign_id"):
-            unique_campaign_ids.add(str(inv["campaign_id"]))
-        if inv.get("adset_id"):
-            unique_adset_ids.add(str(inv["adset_id"]))
-
-    return {
-        "totalSpend": round(total_spend, 2),
-        "uniqueAds": len(unique_ad_ids),
-        "uniqueAdNames": len(unique_ad_names),
-        "uniqueCampaigns": len(unique_campaign_ids),
-        "uniqueAdsets": len(unique_adset_ids),
-    }
+    stats = res.data
+    if not stats:
+        logger.warning(f"[CALCULATE_PACK_STATS_ESSENTIAL] Pack {pack_id} não encontrado")
+        return {}
+    stats["totalSpend"] = float(stats.get("totalSpend") or 0)
+    return stats
 
 
 
@@ -3812,10 +3731,10 @@ def get_ads_for_pack(
     *,
     sb_client: Optional["Client"] = None,
 ) -> List[Dict[str, Any]]:
-    """Busca ads relacionados a um pack via `ad_metric_pack_map` (fonte de verdade).
+    """Busca ads relacionados a um pack.
 
     Nota: Os ads são filtrados por:
-    - user_id, pack_id (via ad_metric_pack_map — evita misturar ads de outros packs)
+    - user_id, pack_id (ad_metrics do pack ∪ inventário — evita misturar ads de outros packs)
     - filters do pack (aplicados em memória após a query, mantendo comportamento anterior)
     """
     if not user_id or not pack:
@@ -3827,18 +3746,16 @@ def get_ads_for_pack(
     ads = []
 
     try:
-        # Buscar ad_ids do pack via junction table (fonte autoritativa pós-migração 072).
-        # Antes, esta função fazia date-range scan em ad_metrics e devolvia ads de
-        # quaisquer packs cuja métrica caísse no range — bug de cross-pack over-count.
+        # Recorte pelo pack, nunca por período: date-range scan em ad_metrics devolvia ads
+        # de quaisquer packs cuja métrica caísse no range — bug de cross-pack over-count.
         if pack_id:
-            def _map_filters(q):
-                return q.eq("user_id", user_id).eq("pack_id", pack_id)
-
-            map_rows = _fetch_all_paginated(sb, "ad_metric_pack_map", "ad_id", _map_filters)
-            # F5: mais os ads só de inventário (ativos sem entrega não têm linha no mapa).
-            map_rows += _fetch_pack_inventory(sb, user_id, pack_id, "ad_id")
-            ad_ids = list({str(r.get("ad_id") or "").strip() for r in map_rows if r.get("ad_id")})
-            ad_ids = [a for a in ad_ids if a]
+            # 215: ad_ids distintos (ad_metrics do pack ∪ inventário) numa ida, em vez de
+            # uma linha do mapa por anúncio-dia.
+            res = with_postgrest_retry(
+                f"pack_ad_ids[{pack_id}]",
+                lambda: sb.rpc("pack_ad_ids", {"p_user_id": user_id, "p_pack_id": pack_id}).execute(),
+            )
+            ad_ids = [a for a in {str(a or "").strip() for a in (res.data or [])} if a]
 
             if ad_ids:
                 # IDs de ads são longos (~18 chars). Lotes de 200 evitam URLs >32KB

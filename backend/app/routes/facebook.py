@@ -1685,9 +1685,10 @@ def sync_packs_status(
 ):
     """
     Sync leve de status on-focus: relê do Meta o effective_status dos ads (1 chamada por até
-    1000, via /ads filtrado do pack) e dos PAIS (edges campaigns/adsets, 1x por conta) e grava
-    no cache local. Cobre mudanças feitas FORA do Hookify entre refreshes de pack. Best-effort,
-    gateado por TTL de 5 min por pack.
+    1000, via /ads filtrado do pack) e dos PAIS desses ads na mesma leitura (pack sem filtro:
+    edges campaigns/adsets da conta, 1x por conta) e grava no cache local. Cobre mudanças
+    feitas FORA do Hookify entre refreshes de pack. Best-effort, gateado por TTL de 5 min
+    por pack.
     """
     actor_id = user["user_id"]
 
@@ -1747,6 +1748,7 @@ def sync_packs_status(
     # Caches por CONTA dentro do request: packs da mesma conta compartilham leitura de pais,
     # escrita de pais e (para packs sem filtro) o scan de ads da conta inteira.
     parent_synced_accounts: set = set()
+    parents_done: set = set()
     account_ads_statuses: Dict[str, Dict[str, Any]] = {}
     # Teto de trabalho REAL por request. Excedentes voltam como skipped SEM reservar
     # TTL → o próximo focus os pega (rotação, sem starvation).
@@ -1792,38 +1794,62 @@ def sync_packs_status(
         try:
             enricher = get_ads_enricher(api.access_token)
             filters_list = _clean_pack_filters(pack.get("filters"))
+            # Caches do request por SILO + conta: parent_entities é (user_id, entity_id), e dois
+            # silos (dono e convidado) podem ter packs na mesma conta de anúncios.
+            conta = (user_id, act_id)
+            parent_entities: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None
             if filters_list:
-                status_rows = enricher.fetch_status_by_filter(act_id, filters_list)
-                statuses: Dict[str, Any] = {
-                    str(row.get("id")): (str(row.get("effective_status") or "").upper() or None)
-                    for row in status_rows
-                    if row.get("id")
-                }
+                if conta in parent_synced_accounts:
+                    # Os edges da conta já cobriram os pais: basta o status dos anúncios.
+                    status_rows = enricher.fetch_status_by_filter(act_id, filters_list)
+                    statuses: Dict[str, Any] = {
+                        str(row.get("id")): (str(row.get("effective_status") or "").upper() or None)
+                        for row in status_rows
+                        if row.get("id")
+                    }
+                else:
+                    # Pack com filtro: os pais vêm na mesma leitura, só os dos anúncios dele.
+                    # Maior conta, medido em 08/12: 30 chamadas e 52 s → 3 chamadas e 12 s,
+                    # mesmos 2.606 anúncios e pais com valores idênticos aos dos edges.
+                    # Aceito: pai que saiu do filtro (campanha renomeada) só atualiza no refresh
+                    # — como o status dos anúncios dele, que esta leitura também já não via.
+                    statuses, parent_entities = enricher.fetch_status_with_parents(act_id, filters_list)
                 mudados = _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
                 changed_ads += len(mudados)
                 changed_ad_ids.extend(mudados)
                 ads_covered += len(statuses)
-            elif act_id not in account_ads_statuses:
+            elif conta not in account_ads_statuses:
                 read = api.get_entity_statuses_for_account(act_id, "ads")
                 if read.get("status") != "success":
                     raise RuntimeError(read.get("message") or "falha ao ler statuses da conta")
                 statuses = read.get("statuses", {}) or {}
-                account_ads_statuses[act_id] = statuses
+                account_ads_statuses[conta] = statuses
                 mudados = _write_local_statuses(user_jwt=user_jwt, user_id=user_id, statuses=statuses)
                 changed_ads += len(mudados)
                 changed_ad_ids.extend(mudados)
                 ads_covered += len(statuses)
             # else: outro pack sem filtro da MESMA conta já cobriu o scan+write neste request
 
-            # Pais 1x por conta (leitura E escrita — o write repetido era um storm de UPDATEs).
-            # Um único passe nos edges alimenta status E orçamento; budget é best-effort
-            # (mudança feita no Ads Manager aparece aqui em até 5 min).
-            if act_id not in parent_synced_accounts:
+            # Pack sem filtro = a conta inteira: aí os edges da conta são o escopo certo, 1x
+            # por conta (expandir os pais em 40 mil anúncios custou MAIS tempo de Meta: 197 s
+            # contra 130 s). Também é o recuo quando a expansão não veio (parent_entities None).
+            if conta in parent_synced_accounts:
+                parent_entities = None
+            elif parent_entities is None:
                 parent_entities = enricher.fetch_parent_entities(act_id)
-                # `upsert_parent_entities` grava status E orcamento do mesmo snapshot, ja
-                # filtrado ao escopo. Antes havia aqui um write de status por linha de ad que
-                # reescrevia as colunas denormalizadas de `ads`; sem leitor desde a
-                # migration 122, virou so custo.
+                parent_synced_accounts.add(conta)
+            else:
+                # Pais já gravados por outro pack do mesmo silo neste request não vão de novo.
+                parent_entities = {
+                    edge: {i: r for i, r in rows.items() if (user_id, i) not in parents_done}
+                    for edge, rows in parent_entities.items()
+                }
+            if parent_entities and any(parent_entities.values()):
+                for rows in parent_entities.values():
+                    parents_done.update((user_id, i) for i in rows)
+                # Um único passe alimenta status E orçamento; budget é best-effort (mudança
+                # feita no Ads Manager aparece aqui em até 5 min). `upsert_parent_entities`
+                # filtra ao escopo e grava só o que mudou.
                 try:
                     pais_mudados: List[str] = []
                     changed_parents += supabase_repo.upsert_parent_entities(
@@ -1837,7 +1863,6 @@ def sync_packs_status(
                     # Sem saber o que mudou, o cliente tem de assumir que mudou.
                     changed_parents += 1
                     changed_parent_ids = None
-                parent_synced_accounts.add(act_id)
 
             synced.append(pack_id)
         except Exception as exc:
