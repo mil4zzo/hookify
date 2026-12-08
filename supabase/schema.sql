@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict K5bQuUdkFFYXvTduiQ54BN3chPIKMKXeuKIGnmK3Lnp3f4hehymyoxP1CYLgCvk
+\restrict gyfs8Oy9bzTVvlRVuagPu4NtS4KQN9sYe2rK3oeQTZGkg9k5SdushSGT7aqmQSM
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -18081,6 +18081,25 @@ $$;
 ALTER FUNCTION public.folders_check_parent() OWNER TO postgres;
 
 --
+-- Name: folders_preset_follows_judgment(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.folders_preset_follows_judgment() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO ''
+    AS $$
+BEGIN
+  IF NEW.judgment IS NULL THEN
+    NEW.judgment_preset_id := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.folders_preset_follows_judgment() OWNER TO postgres;
+
+--
 -- Name: folders_with_judgment(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -18673,6 +18692,33 @@ COMMENT ON FUNCTION public.pack_acquire_refresh_lock(p_owner uuid, p_pack uuid, 
 
 
 --
+-- Name: pack_ad_ids(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) RETURNS text[]
+    LANGUAGE sql STABLE
+    SET search_path TO ''
+    AS $$
+  select coalesce(array_agg(s.ad_id order by s.ad_id), '{}')
+  from (
+    select m.ad_id from public.ad_metrics m where m.user_id = p_user_id and m.pack_id = p_pack_id
+    union
+    select i.ad_id from public.ad_pack_inventory i where i.user_id = p_user_id and i.pack_id = p_pack_id
+  ) s
+  where s.ad_id <> '';
+$$;
+
+
+ALTER FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION pack_ad_ids(p_user_id uuid, p_pack_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) IS 'ad_ids distintos do pack (ad_metrics do pack ∪ inventário), num valor só. Ver 215.';
+
+
+--
 -- Name: pack_clamp_inventory(uuid, uuid, date, date); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -18832,6 +18878,44 @@ ALTER FUNCTION public.pack_recompute_conversion_types(p_owner uuid, p_pack uuid)
 --
 
 COMMENT ON FUNCTION public.pack_recompute_conversion_types(p_owner uuid, p_pack uuid) IS 'Recalcula packs.conversion_types do que SOBROU no pack (migration 167). O union do refresh e monotonico (so cresce); depois de um corte, um tipo que so existia nos dias removidos seguiria no dropdown do Manager e devolveria tela vazia — campo oferecido tem de ser respondivel.';
+
+
+--
+-- Name: pack_stats_essential(uuid, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO ''
+    AS $$
+  select case when exists (select 1 from public.packs p where p.id = p_pack_id and p.user_id = p_user_id) then (
+    select jsonb_build_object(
+      'totalSpend', round(coalesce(sum(l.spend), 0), 2),
+      'uniqueAds', count(distinct nullif(l.ad_id, '')),
+      'uniqueAdNames', count(distinct nullif(l.ad_name, '')),
+      'uniqueCampaigns', count(distinct nullif(l.campaign_id, '')),
+      'uniqueAdsets', count(distinct nullif(l.adset_id, '')))
+    from (
+      select m.ad_id, m.ad_name, m.campaign_id, m.adset_id, m.spend
+      from public.ad_metrics m
+      where m.user_id = p_user_id and m.pack_id = p_pack_id
+      -- F5: anúncio ativo sem entrega só existe no inventário; conta nos totais, não no gasto.
+      union all
+      select i.ad_id, i.ad_name, i.campaign_id, i.adset_id, null
+      from public.ad_pack_inventory i
+      where i.user_id = p_user_id and i.pack_id = p_pack_id
+    ) l)
+  end;
+$$;
+
+
+ALTER FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION pack_stats_essential(p_user_id uuid, p_pack_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) IS 'Resumo do cartão do pack (totalSpend, uniqueAds, uniqueAdNames, uniqueCampaigns, uniqueAdsets) direto de ad_metrics do pack + inventário. NULL se o pack não é do silo. Ver 215.';
 
 
 --
@@ -19097,6 +19181,34 @@ $$;
 
 
 ALTER FUNCTION public.preserve_ads_meta_created_time() OWNER TO postgres;
+
+--
+-- Name: purge_meta_api_usage(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.purge_meta_api_usage() RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  deleted integer;
+BEGIN
+  DELETE FROM public.meta_api_usage
+   WHERE created_at < now() - interval '60 days';
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN deleted;
+END;
+$$;
+
+
+ALTER FUNCTION public.purge_meta_api_usage() OWNER TO postgres;
+
+--
+-- Name: FUNCTION purge_meta_api_usage(); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.purge_meta_api_usage() IS 'Retenção de 60 dias do meta_api_usage (216). Agendada por pg_cron; chamável à mão.';
+
 
 --
 -- Name: purge_pack_action_log(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -20431,6 +20543,7 @@ CREATE TABLE public.packs (
     attribution_window_days integer,
     attribution_setting text,
     lead_economics jsonb,
+    judgment_preset_id uuid,
     CONSTRAINT packs_diagnostic_cost_metric_check CHECK (((diagnostic_cost_metric IS NULL) OR (diagnostic_cost_metric = ANY (ARRAY['cpr'::text, 'cpmql'::text])))),
     CONSTRAINT packs_lead_economics_check CHECK (((lead_economics IS NULL) OR (jsonb_typeof(lead_economics) = 'object'::text))),
     CONSTRAINT packs_level_check CHECK ((level = ANY (ARRAY['campaign'::text, 'adset'::text, 'ad'::text]))),
@@ -20509,6 +20622,13 @@ COMMENT ON COLUMN public.packs.attribution_setting IS 'Valor cru do attribution_
 --
 
 COMMENT ON COLUMN public.packs.lead_economics IS 'Economia do lead do pack: {"products": [{"id", "name", "ticket", "contribution_margin", "target_margin"}], "bands": [{"min", "product", "conversion"}]}. ticket = faturamento bruto por venda; contribution_margin = fracao que sobra da venda antes do anuncio, em (0,1]; target_margin = margem de lucro desejada sobre o faturamento, em [0,1) e menor que contribution_margin; bands = cortes contiguos (min da primeira null, demais estritamente crescentes; nota >= min), product aponta para products[].id, conversion em [0,1]. NULL = nao configurado (Teto de CPL e Margem indisponiveis, nunca zero). A validacao do conteudo vive na aplicacao (decisao D8, backend/app/services/lead_economics.py); o banco so garante null ou objeto (migration 179).';
+
+
+--
+-- Name: COLUMN packs.judgment_preset_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.packs.judgment_preset_id IS 'Preset de onde vem o critério do pack (217). Os campos que o preset define ficam travados; NULL = critério próprio.';
 
 
 --
@@ -21123,6 +21243,7 @@ CREATE TABLE public.folders (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     judgment jsonb,
+    judgment_preset_id uuid,
     CONSTRAINT folders_judgment_is_object CHECK (((judgment IS NULL) OR (jsonb_typeof(judgment) = 'object'::text))),
     CONSTRAINT folders_name_max_len CHECK ((char_length(name) <= 60)),
     CONSTRAINT folders_name_not_blank CHECK ((btrim(name) <> ''::text)),
@@ -21151,6 +21272,13 @@ COMMENT ON COLUMN public.folders.parent_id IS 'Pasta de cima (NULL = raiz). Cicl
 --
 
 COMMENT ON COLUMN public.folders.judgment IS 'Critério de julgamento que o pack herda ao entrar na pasta (ou numa subpasta sem critério próprio). NULL = não define. Migration 185.';
+
+
+--
+-- Name: COLUMN folders.judgment_preset_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.folders.judgment_preset_id IS 'Preset de onde vem folders.judgment (217). Some sozinho quando a pasta deixa de definir critério.';
 
 
 --
@@ -21198,6 +21326,32 @@ CREATE TABLE public.jobs (
 
 
 ALTER TABLE public.jobs OWNER TO postgres;
+
+--
+-- Name: judgment_presets; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.judgment_presets (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid DEFAULT auth.uid() NOT NULL,
+    name text NOT NULL,
+    judgment jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT judgment_presets_judgment_is_object CHECK ((jsonb_typeof(judgment) = 'object'::text)),
+    CONSTRAINT judgment_presets_name_max_len CHECK ((char_length(name) <= 60)),
+    CONSTRAINT judgment_presets_name_not_blank CHECK ((btrim(name) <> ''::text))
+);
+
+
+ALTER TABLE public.judgment_presets OWNER TO postgres;
+
+--
+-- Name: TABLE judgment_presets; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.judgment_presets IS 'Critério de julgamento com nome, usado por packs e pastas (judgment_preset_id). Editar regrava em quem usa. Migration 217.';
+
 
 --
 -- Name: mcp_calls; Type: TABLE; Schema: public; Owner: postgres
@@ -21851,6 +22005,14 @@ ALTER TABLE ONLY public.jobs
 
 
 --
+-- Name: judgment_presets judgment_presets_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.judgment_presets
+    ADD CONSTRAINT judgment_presets_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: mcp_calls mcp_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -22348,6 +22510,13 @@ CREATE INDEX folder_shares_owner_idx ON public.folder_shares USING btree (owner_
 
 
 --
+-- Name: folders_judgment_preset_id; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX folders_judgment_preset_id ON public.folders USING btree (judgment_preset_id) WHERE (judgment_preset_id IS NOT NULL);
+
+
+--
 -- Name: folders_parent_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -22394,6 +22563,13 @@ CREATE INDEX jobs_processing_lease_idx ON public.jobs USING btree (user_id, stat
 --
 
 CREATE INDEX jobs_user_idx ON public.jobs USING btree (user_id);
+
+
+--
+-- Name: judgment_presets_user_name; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX judgment_presets_user_name ON public.judgment_presets USING btree (user_id, lower(btrim(name)));
 
 
 --
@@ -22495,6 +22671,13 @@ CREATE INDEX pack_shares_source_folder_idx ON public.pack_shares USING btree (so
 
 
 --
+-- Name: packs_judgment_preset_id; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX packs_judgment_preset_id ON public.packs USING btree (judgment_preset_id) WHERE (judgment_preset_id IS NOT NULL);
+
+
+--
 -- Name: packs_refresh_status_date_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -22590,6 +22773,13 @@ CREATE TRIGGER ad_metrics_rollup_sync_upd AFTER UPDATE ON public.ad_metrics REFE
 --
 
 CREATE TRIGGER chat_conversations_set_updated_at BEFORE UPDATE ON public.chat_conversations FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
+-- Name: folders folders_preset_follows_judgment; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER folders_preset_follows_judgment BEFORE INSERT OR UPDATE OF judgment, judgment_preset_id ON public.folders FOR EACH ROW EXECUTE FUNCTION public.folders_preset_follows_judgment();
 
 
 --
@@ -22876,6 +23066,14 @@ ALTER TABLE ONLY public.folder_shares
 
 
 --
+-- Name: folders folders_judgment_preset_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.folders
+    ADD CONSTRAINT folders_judgment_preset_id_fkey FOREIGN KEY (judgment_preset_id) REFERENCES public.judgment_presets(id) ON DELETE SET NULL;
+
+
+--
 -- Name: folders folders_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -22889,6 +23087,14 @@ ALTER TABLE ONLY public.folders
 
 ALTER TABLE ONLY public.google_accounts
     ADD CONSTRAINT google_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: judgment_presets judgment_presets_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.judgment_presets
+    ADD CONSTRAINT judgment_presets_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 
 --
@@ -22977,6 +23183,14 @@ ALTER TABLE ONLY public.pack_shares
 
 ALTER TABLE ONLY public.pack_shares
     ADD CONSTRAINT pack_shares_source_folder_fkey FOREIGN KEY (source_folder_id) REFERENCES public.folders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: packs packs_judgment_preset_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.packs
+    ADD CONSTRAINT packs_judgment_preset_id_fkey FOREIGN KEY (judgment_preset_id) REFERENCES public.judgment_presets(id) ON DELETE SET NULL;
 
 
 --
@@ -23322,6 +23536,19 @@ ALTER TABLE public.jobs ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY jobs_modify_own ON public.jobs USING ((user_id = ( SELECT auth.uid() AS uid))) WITH CHECK ((user_id = ( SELECT auth.uid() AS uid)));
+
+
+--
+-- Name: judgment_presets; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.judgment_presets ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: judgment_presets judgment_presets_own; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY judgment_presets_own ON public.judgment_presets FOR SELECT TO authenticated USING ((user_id = ( SELECT auth.uid() AS uid)));
 
 
 --
@@ -24029,6 +24256,15 @@ GRANT ALL ON FUNCTION public.folders_check_parent() TO service_role;
 
 
 --
+-- Name: FUNCTION folders_preset_follows_judgment(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.folders_preset_follows_judgment() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.folders_preset_follows_judgment() TO authenticated;
+GRANT ALL ON FUNCTION public.folders_preset_follows_judgment() TO service_role;
+
+
+--
 -- Name: FUNCTION folders_with_judgment(p_folder_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -24151,6 +24387,15 @@ GRANT ALL ON FUNCTION public.pack_acquire_refresh_lock(p_owner uuid, p_pack uuid
 
 
 --
+-- Name: FUNCTION pack_ad_ids(p_user_id uuid, p_pack_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.pack_ad_ids(p_user_id uuid, p_pack_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION pack_clamp_inventory(p_owner uuid, p_pack uuid, p_start date, p_stop date); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -24181,6 +24426,15 @@ GRANT ALL ON FUNCTION public.pack_prune_ad_ids(p_owner uuid, p_pack uuid) TO ser
 
 REVOKE ALL ON FUNCTION public.pack_recompute_conversion_types(p_owner uuid, p_pack uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.pack_recompute_conversion_types(p_owner uuid, p_pack uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION pack_stats_essential(p_user_id uuid, p_pack_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.pack_stats_essential(p_user_id uuid, p_pack_id uuid) TO service_role;
 
 
 --
@@ -24243,6 +24497,14 @@ REVOKE ALL ON FUNCTION public.preserve_ads_meta_created_time() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.preserve_ads_meta_created_time() TO anon;
 GRANT ALL ON FUNCTION public.preserve_ads_meta_created_time() TO authenticated;
 GRANT ALL ON FUNCTION public.preserve_ads_meta_created_time() TO service_role;
+
+
+--
+-- Name: FUNCTION purge_meta_api_usage(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.purge_meta_api_usage() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.purge_meta_api_usage() TO service_role;
 
 
 --
@@ -24687,6 +24949,14 @@ GRANT ALL ON TABLE public.jobs TO service_role;
 
 
 --
+-- Name: TABLE judgment_presets; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.judgment_presets TO service_role;
+GRANT SELECT ON TABLE public.judgment_presets TO authenticated;
+
+
+--
 -- Name: TABLE mcp_calls; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -24851,5 +25121,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict K5bQuUdkFFYXvTduiQ54BN3chPIKMKXeuKIGnmK3Lnp3f4hehymyoxP1CYLgCvk
+\unrestrict gyfs8Oy9bzTVvlRVuagPu4NtS4KQN9sYe2rK3oeQTZGkg9k5SdushSGT7aqmQSM
 

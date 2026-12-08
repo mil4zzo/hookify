@@ -326,6 +326,7 @@ Conexões OAuth do Facebook vinculadas a usuários.
 | created_at | timestamp | NOT NULL, DEFAULT |
 | updated_at | timestamp | NOT NULL, DEFAULT |
 | judgment | jsonb |  |
+| judgment_preset_id | uuid |  |
 
 ---
 
@@ -369,6 +370,19 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 | processing_attempts | integer | NOT NULL, DEFAULT |
 
 **Status válidos:** `pending`, `running`, `processing`, `persisting`, `meta_running`, `meta_completed`, `completed`, `failed`, `error`, `cancelled`
+
+---
+
+### judgment_presets
+
+| Coluna | Tipo | Flags |
+|--------|------|-------|
+| id | uuid | NOT NULL, DEFAULT |
+| user_id | uuid | NOT NULL, DEFAULT |
+| name | text | NOT NULL |
+| judgment | jsonb | NOT NULL |
+| created_at | timestamp | NOT NULL, DEFAULT |
+| updated_at | timestamp | NOT NULL, DEFAULT |
 
 ---
 
@@ -508,6 +522,7 @@ Agrupamentos de anúncios definidos pelo usuário para análise comparativa.
 | attribution_window_days | integer |  |
 | attribution_setting | text |  |
 | lead_economics | jsonb |  |
+| judgment_preset_id | uuid |  |
 
 ---
 
