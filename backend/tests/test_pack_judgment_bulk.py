@@ -66,6 +66,8 @@ def ctx(monkeypatch):
     monkeypatch.setattr(folders_judgment, "folder_governor", lambda token, folder_id: state["folder_governor"])
     monkeypatch.setattr(folders_judgment, "folder_governed_pack_ids", lambda token, folder_id: list(state["folder_packs"]))
     monkeypatch.setattr(folders_judgment, "archived_packs", lambda token, folder_id: list(state.get("shared", [])))
+    monkeypatch.setattr(folders_judgment, "unlink_packs", lambda ids: state.setdefault("unlinked", []).extend(ids))
+    monkeypatch.setattr(folders_judgment, "folder_preset", lambda folder_id, actor_id: state.get("folder_preset"))
     monkeypatch.setattr(folders_judgment, "save_folder_judgment", lambda token, folder_id, fields: state.setdefault("folder_saves", []).append((folder_id, fields)))
     monkeypatch.setattr(supabase_repo, "get_packs_target_cpr", read_targets)
     monkeypatch.setattr(supabase_repo, "update_pack_judgment", write)
@@ -287,8 +289,14 @@ def test_patch_com_o_valor_da_pasta_e_campo_livre_passa(ctx, monkeypatch):
     ctx["governors"]["meu"] = _gov("Campanha X", mql_leadscore_min=70, target_cpr={"lead": 10})
     r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"mql_leadscore_min": 70, "target_cpr": {"lead": 10, "compra": 40}})
     assert r.status_code == 200
-    r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"target_cpr": {"compra": 40}})  # tirou o evento travado
+    # evento travado ausente do mapa (a tela nao o mostra fora dos tipos do pack): fica o da pasta
+    ctx["writes"].clear()
+    r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"target_cpr": {"compra": 40}})
+    assert r.status_code == 200 and ctx["writes"][0][1]["target_cpr"] == {"compra": 40, "lead": 10}
+    r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"target_cpr": {"lead": 5}})  # mudou o travado
     assert r.status_code == 409
+    r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"target_cpr": {"lead": None}})  # tirou o travado
+    assert r.status_code in (409, 422)
 
 
 def test_pasta_governada_nao_grava_nada(ctx):
@@ -302,6 +310,22 @@ def test_pasta_vazia_guarda_o_criterio(ctx):
     r = ctx["client"].post(URL, json={"pack_ids": [], "mql_leadscore_min": 60, "folder_id": "f1"})
     assert r.status_code == 200 and r.json() == {"results": [], "folder_saved": True}
     assert ctx["folder_saves"] == [("f1", {"mql_leadscore_min": 60})]
+
+
+def test_pasta_com_preset_nao_configura_nada(ctx):
+    # Nem campo que o preset deixou vazio: o critério inteiro é do preset (217).
+    ctx["folder_preset"] = {"id": "p1", "name": "Padrao", "owned": True, "judgment": {"mql_leadscore_min": 70}}
+    r = ctx["client"].post(URL, json={"pack_ids": [], "target_cpr": {"lead": 5}, "folder_id": "f1"})
+    assert r.status_code == 409 and "Padrao" in r.json()["detail"] and not ctx.get("folder_saves") and ctx["writes"] == []
+
+
+def test_pack_com_preset_nao_configura_nada(ctx, monkeypatch):
+    monkeypatch.setattr(analytics, "assert_pack_role", lambda uid, pid: ROLES["meu"])
+    ctx["governors"]["meu"] = {"folder_name": None, "judgment": {"mql_leadscore_min": 70}, "preset_id": "p1", "preset_name": "Padrao", "full": True}
+    r = ctx["client"].patch("/analytics/packs/meu/judgment", json={"target_cpr": {"compra": 40}})  # campo que o preset deixou vazio
+    assert r.status_code == 409 and "Padrao" in r.json()["detail"] and ctx["writes"] == []
+    r = ctx["client"].post(URL, json={"pack_ids": ["meu"], "target_cpr": {"compra": 40}})
+    assert r.json()["results"] == [{"pack_id": "meu", "status": "skipped", "reason": "preset", "preset_name": "Padrao"}]
 
 
 def test_acao_da_pasta_usa_a_lista_do_servidor(ctx):

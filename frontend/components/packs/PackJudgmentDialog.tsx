@@ -2,16 +2,18 @@
 
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconLoader2, IconInfoCircle, IconAlertTriangle, IconCalculator, IconTrash } from "@tabler/icons-react";
+import { IconLoader2, IconInfoCircle, IconAlertTriangle, IconCalculator, IconTrash, IconChevronDown, IconDeviceFloppy, IconPencil, IconLinkOff } from "@tabler/icons-react";
 
 import { AppDialog } from "@/components/common/AppDialog";
 import { BulkApplyReviewDialog } from "@/components/common/BulkApplyReviewDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { ScrollRegion } from "@/components/common/ScrollRegion";
 import { StatePanel } from "@/components/common/States";
 import { LeadEconomicsEditor } from "@/components/packs/LeadEconomicsEditor";
 import { TargetCprRowsEditor } from "@/components/packs/TargetCprRowsEditor";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api/endpoints";
 import { useClientPacks } from "@/lib/hooks/useClientSession";
@@ -50,13 +52,16 @@ import {
   summarizeBulkJudgment,
   type BulkJudgmentSeed,
   type BulkPackJudgmentPayload,
+  type BulkPackJudgmentResponse,
 } from "@/lib/utils/packJudgmentBulk";
 import { reviewBulkJudgment, type BulkReview } from "@/lib/utils/bulkApplyReview";
 import { logger } from "@/lib/utils/logger";
-import type { JudgmentGovernor } from "@/lib/utils/folderJudgment";
+import type { JudgmentGovernor, JudgmentPreset } from "@/lib/utils/folderJudgment";
+import { presetBodyFromForm, presetGovernor, presetToForm } from "@/lib/utils/judgmentPresets";
+import { cn } from "@/lib/utils/cn";
 import { rowsFromTargets, targetsFromRows, type TargetCprRow } from "@/lib/utils/targetCprRows";
 import { listNames } from "@/lib/utils/bulkSheetSync";
-import { showError, showSuccess, showWarning } from "@/lib/utils/toast";
+import { showError, showInfo, showSuccess, showWarning } from "@/lib/utils/toast";
 import type { AdsPack } from "@/lib/types";
 
 interface PackJudgmentDialogProps {
@@ -145,10 +150,25 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
   // já validado esperando o "Aplicar".
   const [pendingBulk, setPendingBulk] = useState<{ payload: BulkPackJudgmentPayload; review: BulkReview } | null>(null);
 
+  // Dono único (186/187): o que uma pasta define não muda pelo pack. Um pack: os campos
+  // travados aparecem com o valor da pasta e desabilitados. Em massa por seleção: aviso
+  // (o servidor grava nos packs governados só o que a pasta não define).
+  const [governor, setGovernor] = useState<JudgmentGovernor | null>(null);
+  const [bulkGovernedCount, setBulkGovernedCount] = useState(0);
+  const [governorReady, setGovernorReady] = useState(true);
+  // Preset escolhido no menu e ainda não salvo: o formulário já mostra o critério dele, travado.
+  const [pendingPreset, setPendingPreset] = useState<JudgmentPreset | null>(null);
+  // "Editar preset": o formulário passa a ser SÓ o preset, e o Salvar grava nele (e em quem o usa).
+  const [editingPreset, setEditingPreset] = useState(false);
+
+  // Eventos do pack/pasta mais os que quem trava define fora deles: senão a meta travada
+  // nem apareceria (e sumiria do mapa que o Salvar manda).
+  const lockedTargetCpr = (pendingPreset?.judgment ?? governor?.judgment)?.target_cpr;
   const conversionTypes = useMemo(() => {
-    if (isBulk) return bulkSeed?.conversionTypes ?? [];
-    return Array.isArray(pack?.conversion_types) ? pack!.conversion_types : [];
-  }, [isBulk, bulkSeed, pack]);
+    const base = isBulk ? (bulkSeed?.conversionTypes ?? []) : Array.isArray(pack?.conversion_types) ? pack!.conversion_types : [];
+    const extra = Object.keys(lockedTargetCpr ?? {}).filter((event) => !base.includes(event));
+    return extra.length > 0 ? [...base, ...extra] : base;
+  }, [isBulk, bulkSeed, pack, lockedTargetCpr]);
 
   const targets = useMemo(() => targetsFromRows(targetRows, conversionTypes), [targetRows, conversionTypes]);
 
@@ -259,17 +279,28 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- semear só na abertura
   }, [open, folderId, bulkPacks]);
 
-  // Dono único (186/187): o que uma pasta define não muda pelo pack. Um pack: os campos
-  // travados aparecem com o valor da pasta e desabilitados. Em massa por seleção: aviso
-  // (o servidor grava nos packs governados só o que a pasta não define).
-  const [governor, setGovernor] = useState<JudgmentGovernor | null>(null);
-  const [bulkGovernedCount, setBulkGovernedCount] = useState(0);
-  const [governorReady, setGovernorReady] = useState(true);
   useEffect(() => {
     setGovernor(null);
     setBulkGovernedCount(0);
     const ids = !open || folderId ? [] : isBulk ? bulkPacks!.map((p) => p.id) : pack ? [pack.id] : [];
-    setGovernorReady(ids.length === 0);
+    setGovernorReady(ids.length === 0 && !(open && folderId));
+    if (open && folderId) {
+      // Pasta vinculada a um preset (217): os campos DELE (não os da pasta) travam no diálogo.
+      let cancelledFolder = false;
+      api.folders
+        .getJudgment(folderId)
+        .then((res) => {
+          if (cancelledFolder || !res.preset) return;
+          setGovernor(presetGovernor({ id: res.preset.id, name: res.preset.name ?? "", judgment: res.preset.judgment ?? {} }, res.preset.owned));
+        })
+        .catch((e) => logger.warn("Não deu para saber se a pasta usa um preset:", e))
+        .finally(() => {
+          if (!cancelledFolder) setGovernorReady(true);
+        });
+      return () => {
+        cancelledFolder = true;
+      };
+    }
     if (ids.length === 0) return;
     let cancelled = false;
     api.analytics
@@ -286,7 +317,8 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
         if (g && pack) {
           // Campos travados mostram o valor DA PASTA (é o que vale e o que o servidor aceita),
           // inclusive se o pack tiver ficado com outro valor gravado.
-          const types = Array.isArray(pack.conversion_types) ? pack.conversion_types : [];
+          const own = Array.isArray(pack.conversion_types) ? pack.conversion_types : [];
+          const types = [...own, ...Object.keys(g.judgment.target_cpr ?? {}).filter((event) => !own.includes(event))];
           const base = packJudgmentFormValues(pack, types);
           const next = { ...base, targets: { ...base.targets } };
           if (typeof g.judgment.mql_leadscore_min === "number") next.mql = String(g.judgment.mql_leadscore_min);
@@ -305,16 +337,57 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pack?.id: um refresh do pack não pode refazer a leitura e descartar o que está sendo digitado
   }, [open, folderId, isBulk, bulkPacks, pack?.id]);
-  const lockNote = governor
-    ? governor.folder_name
-      ? t("lockedByFolder", { folder: governor.folder_name })
-      : t("lockedByFolderUnknown")
+  // ── Presets (217) ──
+  // Só num pack (que não siga pasta) ou numa pasta; na seleção em massa, não.
+  const [presets, setPresets] = useState<JudgmentPreset[]>([]);
+  // O formulário antes de escolher/editar um preset: "Sem preset" e "Cancelar edição" o devolvem.
+  const formSnapshot = useRef<{ mql: string; rows: TargetCprRow[]; economics: LeadEconomicsEditState; saved: LeadEconomics | null } | null>(null);
+  const [presetName, setPresetName] = useState("");
+  const [namingPreset, setNamingPreset] = useState(false);
+  const [confirmingPresetDelete, setConfirmingPresetDelete] = useState(false);
+  const followsFolder = !!governor && !governor.preset_id;
+  const presetsAvailable = (!isBulk && !!pack && !followsFolder) || !!folderId;
+
+  useEffect(() => {
+    setPendingPreset(null);
+    setEditingPreset(false);
+    setNamingPreset(false);
+    setConfirmingPresetDelete(false);
+    if (!open || (isBulk && !folderId)) return;
+    let cancelled = false;
+    api.judgmentPresets
+      .list()
+      .then((res) => {
+        if (!cancelled) setPresets(res.presets ?? []);
+      })
+      .catch((e) => logger.warn("Não deu para ler os presets de critério:", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isBulk, folderId]);
+
+  const effectiveGovernor = pendingPreset ? presetGovernor(pendingPreset, true) : governor;
+  const linkedPreset = !pendingPreset && governor?.preset_id ? governor : null;
+  const activePresetName = pendingPreset?.name ?? linkedPreset?.preset_name ?? null;
+  const lockGovernor = editingPreset ? null : effectiveGovernor;
+  const lockNote = lockGovernor
+    ? lockGovernor.preset_id
+      ? t("lockedByPreset", { preset: lockGovernor.preset_name ?? "" })
+      : lockGovernor.full
+        ? t("lockedByFolderPreset", { preset: lockGovernor.folder_preset_name ?? "", folder: lockGovernor.folder_name ?? "" })
+        : lockGovernor.folder_name
+        ? t("lockedByFolder", { folder: lockGovernor.folder_name })
+        : t("lockedByFolderUnknown")
     : null;
-  const mqlLocked = !!governor && "mql_leadscore_min" in governor.judgment;
-  const economicsLocked = !!governor && "lead_economics" in governor.judgment;
-  const lockedEvents = useMemo(() => new Set(Object.keys(governor?.judgment.target_cpr ?? {})), [governor]);
+  // Preset (direto ou pela pasta): o critério inteiro é dele, inclusive o que está vazio.
+  const fullLock = !!lockGovernor?.full;
+  const mqlLocked = !!lockGovernor && (fullLock || "mql_leadscore_min" in lockGovernor.judgment);
+  const economicsLocked = !!lockGovernor && (fullLock || "lead_economics" in lockGovernor.judgment);
+  const lockedEvents = useMemo(() => new Set(Object.keys(lockGovernor?.judgment.target_cpr ?? {})), [lockGovernor]);
   // Até saber quem manda, nada é editável (senão o que se digitasse poderia ser recusado).
   const fieldsBusy = isSaving || !governorReady;
+  // Com preset escolhido, o Salvar só vincula: o que se digitasse fora dele se perderia.
+  const formFrozen = fieldsBusy || !!pendingPreset || fullLock;
 
   const parsedMql = parseJudgmentNumber(mqlValue);
   // Em massa com packs que discordam, a seção abre como "não configurada" (com o
@@ -361,6 +434,176 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
     transitionEconomics(undoRemoveLeadEconomicsEdit(economics));
   }, [economics, transitionEconomics]);
 
+  function snapshotForm() {
+    formSnapshot.current = { mql: mqlValue, rows: targetRows, economics, saved: economicsSaved };
+  }
+
+  function restoreForm() {
+    const snap = formSnapshot.current;
+    formSnapshot.current = null;
+    if (!snap) return;
+    setMqlValue(snap.mql);
+    setTargetRows(snap.rows);
+    setEconomics(snap.economics);
+    setEconomicsSaved(snap.saved);
+    setShowEconomicsErrors(false);
+  }
+
+  /** O formulário vira o critério do preset — inteiro: o que ele não tem fica vazio. */
+  function fillFromPreset(judgment: JudgmentPreset["judgment"]) {
+    const { types, form, economics: presetEconomics } = presetToForm(judgment, conversionTypes);
+    setMqlValue(form.mql);
+    setTargetRows(rowsFromTargets(form.targets, types));
+    setEconomicsSaved(presetEconomics);
+    setEconomics(openLeadEconomicsEdit(presetEconomics));
+    setShowEconomicsErrors(false);
+  }
+
+  function choosePreset(preset: JudgmentPreset) {
+    // Trocar de preset escolhido é livre (os campos estão travados); com edição própria, não.
+    if (!pendingPreset && hasUnsavedChanges) {
+      showWarning(t("presetSaveFirst"));
+      return;
+    }
+    if (!pendingPreset) snapshotForm();
+    setPendingPreset(preset);
+    setEditingPreset(false);
+    fillFromPreset(preset.judgment);
+  }
+
+  function clearPendingPreset() {
+    setPendingPreset(null);
+    restoreForm();
+  }
+
+  function startEditPreset(linked: JudgmentGovernor) {
+    snapshotForm();
+    setEditingPreset(true);
+    setPresetName(linked.preset_name ?? "");
+    fillFromPreset(linked.judgment);
+  }
+
+  function cancelEditPreset() {
+    setEditingPreset(false);
+    restoreForm();
+  }
+
+  /** Packs que não receberam (erro): o resto foi gravado, então avisa sem desfazer. */
+  function warnFailedPacks(results: BulkPackJudgmentResponse["results"]) {
+    const failed = results.filter((r) => r.status === "failed").length;
+    if (failed > 0) showWarning(t("presetPacksFailed", { count: failed }));
+  }
+
+  /** O formulário como critério do preset; null (já avisado) se não dá. */
+  function presetBodyOrWarn() {
+    const built = presetBodyFromForm({ mql: mqlValue, targets }, economics.draft);
+    if (built.kind === "error") {
+      if (built.field === "economics") setShowEconomicsErrors(true);
+      setTab(TAB_OF_FIELD[built.field]);
+      showError(built.message);
+      return null;
+    }
+    if (built.kind === "empty") {
+      showWarning(t("presetEmpty"));
+      return null;
+    }
+    return built.body;
+  }
+
+  async function createPreset() {
+    const name = presetName.trim();
+    if (!name) {
+      showWarning(t("presetNameRequired"));
+      return;
+    }
+    const body = presetBodyOrWarn();
+    if (!body) return;
+    setIsSaving(true);
+    try {
+      const { preset } = await api.judgmentPresets.create({ ...body, name });
+      setPresets((prev) => [...prev, preset].sort((a, b) => a.name.localeCompare(b.name)));
+      setNamingPreset(false);
+      setPresetName("");
+      choosePreset(preset);
+      showSuccess(t("presetCreated", { name: preset.name, target: folderId ? "folder" : "pack" }));
+    } catch (err) {
+      showError(err as Error);
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  const presetTarget = folderId ? { folder_id: folderId } : pack ? { pack_id: pack.id } : null;
+
+  async function unlinkPreset() {
+    if (!presetTarget) return;
+    setIsSaving(true);
+    try {
+      await api.judgmentPresets.unlink(presetTarget);
+      setGovernor(null);
+      setEditingPreset(false);
+      showInfo(t("presetUnlinked"));
+    } catch (err) {
+      showError(err as Error);
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function deletePreset() {
+    const id = linkedPreset?.preset_id;
+    if (!id) return;
+    setIsSaving(true);
+    try {
+      await api.judgmentPresets.remove(id);
+      setPresets((prev) => prev.filter((p) => p.id !== id));
+      setGovernor(null);
+      setEditingPreset(false);
+      showSuccess(t("presetDeleted"));
+    } catch (err) {
+      showError(err as Error);
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  function applyPackResults(results: BulkPackJudgmentResponse["results"]) {
+    for (const r of results) {
+      if (r.status === "updated" && r.judgment) updatePack(r.pack_id, bulkJudgmentStorePatch(r.judgment));
+    }
+  }
+
+  /** Salvar com preset em jogo: usar o escolhido, ou gravar a edição do vinculado. */
+  async function savePreset() {
+    setIsSaving(true);
+    try {
+      if (editingPreset && linkedPreset?.preset_id) {
+        const body = presetBodyOrWarn();
+        if (!body) return;
+        const res = await api.judgmentPresets.update(linkedPreset.preset_id, { ...body, name: presetName.trim() || undefined });
+        applyPackResults(res.results);
+        if (folderId) onFolderSaved?.();
+        const packs = res.results.filter((r) => r.status === "updated").length;
+        showSuccess(t("presetUpdated", { packs, folders: res.folders.length }));
+        if (res.failed_folders.length > 0) showWarning(t("presetFoldersFailed", { count: res.failed_folders.length }));
+        warnFailedPacks(res.results);
+      } else if (pendingPreset && presetTarget) {
+        const res = await api.judgmentPresets.apply(pendingPreset.id, presetTarget);
+        applyPackResults(res.results);
+        if (folderId) onFolderSaved?.();
+        showSuccess(t("presetApplied", { name: pendingPreset.name }));
+        warnFailedPacks(res.results);
+      }
+      onOpenChange(false);
+    } catch (err) {
+      showError(err as Error);
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  const editedPresetUsage = presets.find((p) => p.id === linkedPreset?.preset_id)?.usage;
+
   // Se e com o quê a chave `lead_economics` vai no save (D21) — a regra inteira é a
   // função pura, testada em leadEconomicsDraft.test.ts.
   const economicsDecision = useMemo(
@@ -377,7 +620,8 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
 
   // Com alteração a perder, Esc e clique fora não fecham: o cadastro inteiro sumiria
   // sem pergunta. Cancelar e o X perguntam antes de descartar (revisão P1).
-  const hasUnsavedChanges = isLeadEconomicsEditDirty(economics) || isPackJudgmentFormDirty(initialForm, { mql: mqlValue, targets });
+  const hasUnsavedChanges =
+    !!pendingPreset || isLeadEconomicsEditDirty(economics) || isPackJudgmentFormDirty(initialForm, { mql: mqlValue, targets });
 
   const requestClose = useCallback(() => {
     if (hasUnsavedChanges) setConfirmingDiscard(true);
@@ -442,7 +686,11 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
     }
   }
 
-  const handleSave = useCallback(async () => {
+  async function handleSave() {
+    if (editingPreset || pendingPreset) {
+      await savePreset();
+      return;
+    }
     if (isBulk) {
       await handleBulkSave();
       return;
@@ -479,7 +727,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
     } finally {
       setIsSaving(false);
     }
-  }, [isBulk, handleBulkSave, pack, mqlValue, targets, economicsDecision, updatePack, onOpenChange]);
+  }
 
   if (!pack && !isBulk) return null;
 
@@ -528,6 +776,104 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
               {t.rich("intro", { name: pack!.name, b: (c) => <span className="font-medium text-foreground">{c}</span> })}
             </p>
           )}
+          {presetsAvailable ? (
+            <div className="space-y-2 pt-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="picker" size="sm" className="min-w-48 justify-between font-normal" aria-label={t("presetLabel")} disabled={fieldsBusy || editingPreset}>
+                      <span className={cn(!activePresetName && "text-muted-foreground")}>{activePresetName ?? t("presetNone")}</span>
+                      <IconChevronDown className="h-4 w-4 text-muted-foreground" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    {presets.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-muted-foreground">{t("presetListEmpty")}</p>
+                    ) : (
+                      <ScrollRegion className="max-h-72">
+                        {presets.map((preset) => (
+                          <DropdownMenuItem key={preset.id} onClick={() => choosePreset(preset)}>
+                            {preset.name}
+                          </DropdownMenuItem>
+                        ))}
+                      </ScrollRegion>
+                    )}
+                    <DropdownMenuSeparator />
+                    {pendingPreset ? <DropdownMenuItem onClick={clearPendingPreset}>{t("presetNone")}</DropdownMenuItem> : null}
+                    <DropdownMenuItem
+                      icon={<IconDeviceFloppy />}
+                      onClick={() => {
+                        setNamingPreset(true);
+                        setPresetName("");
+                      }}
+                    >
+                      {t("presetSaveAs")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                {linkedPreset && !editingPreset ? (
+                  <>
+                    {linkedPreset.preset_owned ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={fieldsBusy}
+                        onClick={() => startEditPreset(linkedPreset)}
+                      >
+                        <IconPencil />
+                        {t("presetEdit")}
+                      </Button>
+                    ) : null}
+                    <Button variant="ghost" size="sm" disabled={fieldsBusy} onClick={unlinkPreset}>
+                      <IconLinkOff />
+                      {t("presetUnlink")}
+                    </Button>
+                  </>
+                ) : null}
+                {editingPreset ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={isSaving}
+                    onClick={cancelEditPreset}
+                  >
+                    {t("presetCancelEdit")}
+                  </Button>
+                ) : null}
+              </div>
+              {namingPreset ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Input
+                    size="sm"
+                    className="max-w-xs"
+                    value={presetName}
+                    maxLength={60}
+                    placeholder={t("presetNamePlaceholder")}
+                    onChange={(e) => setPresetName(e.target.value)}
+                    disabled={isSaving}
+                    autoFocus
+                  />
+                  <Button size="sm" onClick={createPreset} disabled={isSaving}>
+                    {t("presetCreate")}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setNamingPreset(false)} disabled={isSaving}>
+                    {tc("cancel")}
+                  </Button>
+                </div>
+              ) : null}
+              {editingPreset && linkedPreset ? (
+                <div className="space-y-2">
+                  <Input size="sm" className="max-w-xs" value={presetName} maxLength={60} aria-label={t("presetNamePlaceholder")} onChange={(e) => setPresetName(e.target.value)} disabled={isSaving} />
+                  <p className="flex items-start gap-2 text-xs text-warning">
+                    <IconAlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    {t("presetEditing", { packs: editedPresetUsage?.packs ?? 0, folders: editedPresetUsage?.folders ?? 0 })}
+                  </p>
+                </div>
+              ) : pendingPreset ? (
+                <p className="text-xs text-muted-foreground">{t("presetPending", { name: pendingPreset.name, target: folderId ? "folder" : "pack" })}</p>
+              ) : null}
+            </div>
+          ) : null}
         </header>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as JudgmentTab)}>
@@ -554,7 +900,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                   value={mqlValue}
                   onChange={(e) => handleMqlChange(e.target.value)}
                   placeholder={isBulk && bulkSeed?.divergent.mql ? t("divergent") : t("notDefined")}
-                  disabled={fieldsBusy || mqlLocked}
+                  disabled={formFrozen || mqlLocked}
                 />
                 {mqlLocked && lockNote ? <p className="text-xs text-muted-foreground">{lockNote}</p> : null}
                 {isBulk && bulkSeed?.divergent.mql && mqlEffect === "keep" ? (
@@ -600,6 +946,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
             <p className="text-xs text-muted-foreground">
               {t("cprIntro", { bulk: isBulk ? "yes" : "no" })}
             </p>
+            {fullLock && lockNote ? <p className="text-xs text-muted-foreground">{lockNote}</p> : null}
 
             {conversionTypes.length === 0 ? (
               <p className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -612,7 +959,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                   rows={targetRows}
                   onChange={setTargetRows}
                   conversionTypes={conversionTypes}
-                  disabled={fieldsBusy}
+                  disabled={formFrozen}
                   lockedEvents={lockedEvents}
                   lockedNote={lockNote}
                   eventNote={isBulk ? (event) => (bulkSeed?.divergent.targetKeys.includes(event) ? t("divergent") : undefined) : undefined}
@@ -651,7 +998,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                   className="text-destructive hover:text-destructive"
                   aria-label={t("removeAria")}
                   onClick={removeEconomics}
-                  disabled={isSaving}
+                  disabled={formFrozen}
                 >
                   <IconTrash />
                   {t("remove")}
@@ -680,7 +1027,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                 mqlLeadscoreMin={parsedMql}
                 currency={currency}
                 currencyFromAccount={currencyFromAccount}
-                disabled={fieldsBusy || economicsLocked}
+                disabled={formFrozen || economicsLocked}
                 showAllErrors={showEconomicsErrors}
                 firstFieldRef={focusRefs.editor}
               />
@@ -700,7 +1047,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                     : t("removedUnsaved")
                 }
                 action={
-                  <Button ref={focusRefs.removed} variant="outline" size="sm" onClick={undoRemoveEconomics} disabled={isSaving}>
+                  <Button ref={focusRefs.removed} variant="outline" size="sm" onClick={undoRemoveEconomics} disabled={formFrozen}>
                     {t("undo")}
                   </Button>
                 }
@@ -715,11 +1062,11 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                 message={t("invalidMessage", { bulk: isBulk ? "yes" : "no" })}
                 action={
                   <div className="flex flex-wrap justify-center gap-3">
-                    <Button ref={focusRefs.invalid} variant="outline" size="sm" onClick={removeEconomics} disabled={isSaving}>
+                    <Button ref={focusRefs.invalid} variant="outline" size="sm" onClick={removeEconomics} disabled={formFrozen}>
                       <IconTrash />
                       {t("removeRegistry")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={startEconomics} disabled={isSaving}>
+                    <Button variant="outline" size="sm" onClick={startEconomics} disabled={formFrozen}>
                       {t("configureAgain")}
                     </Button>
                   </div>
@@ -737,10 +1084,10 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                 message={t("divergentMessage")}
                 action={
                   <div className="flex flex-wrap justify-center gap-3">
-                    <Button ref={focusRefs.empty} variant="outline" size="sm" onClick={startEconomics} disabled={isSaving}>
+                    <Button ref={focusRefs.empty} variant="outline" size="sm" onClick={startEconomics} disabled={formFrozen}>
                       {t("configureAll")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={removeEconomics} disabled={isSaving}>
+                    <Button variant="outline" size="sm" onClick={removeEconomics} disabled={formFrozen}>
                       <IconTrash />
                       {t("removeAll")}
                     </Button>
@@ -755,7 +1102,7 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
                 title={t("unconfiguredTitle")}
                 message={t("unconfiguredMessage")}
                 action={
-                  <Button ref={focusRefs.empty} variant="outline" size="sm" onClick={startEconomics} disabled={isSaving}>
+                  <Button ref={focusRefs.empty} variant="outline" size="sm" onClick={startEconomics} disabled={formFrozen}>
                     {t("configure")}
                   </Button>
                 }
@@ -766,15 +1113,25 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
         </Tabs>
 
         <footer className="flex justify-end gap-3 border-t border-border pt-4">
+          {editingPreset ? (
+            <Button variant="ghost" className="mr-auto text-destructive hover:text-destructive" onClick={() => setConfirmingPresetDelete(true)} disabled={isSaving}>
+              <IconTrash />
+              {t("presetDelete")}
+            </Button>
+          ) : null}
           <Button variant="outline" onClick={requestClose} disabled={isSaving}>
             {tc("cancel")}
           </Button>
-          <Button onClick={handleSave} disabled={isSaving}>
+          <Button onClick={handleSave} disabled={isSaving || (fullLock && !pendingPreset)}>
             {isSaving ? (
               <>
                 <IconLoader2 className="mr-2 h-4 w-4 animate-spin" />
                 {t("saving")}
               </>
+            ) : editingPreset ? (
+              t("presetSaveEdit")
+            ) : pendingPreset ? (
+              t("presetUse")
             ) : isBulk ? (
               t("applyAll", { count: packCount })
             ) : (
@@ -792,6 +1149,22 @@ export function PackJudgmentDialog({ pack, open, onOpenChange, accountCurrency, 
           const payload = pendingBulk?.payload;
           setPendingBulk(null);
           if (payload) void sendBulk(payload);
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmingPresetDelete}
+        onClose={() => setConfirmingPresetDelete(false)}
+        title={t("presetDeleteTitle")}
+        message={t("presetDeleteMessage", { name: linkedPreset?.preset_name ?? "" })}
+        cancelText={tc("cancel")}
+        confirmText={t("presetDelete")}
+        variant="destructive"
+        size="sm"
+        nested
+        onConfirm={() => {
+          setConfirmingPresetDelete(false);
+          void deletePreset();
         }}
       />
 

@@ -2315,9 +2315,11 @@ def update_pack_judgment(
         # Depois da validacao barata: corpo invalido nao paga a ida ao banco.
         # Dono unico (186/187): o que a pasta define nao muda pelo pack. Mandar o MESMO
         # valor passa (a tela manda o formulario inteiro); mudar um campo travado e 409.
-        governor = folders_judgment.pack_governors(user["token"], [pack_id]).get(pack_id)
-        if governor and folders_judgment.locked_field_changed(fields, governor["judgment"]):
-            raise HTTPException(status_code=409, detail=folders_judgment.governed_message(governor["folder_name"]))
+        governor = folders_judgment.pack_governors(user, [pack_id]).get(pack_id)
+        if governor and (governor.get("full") or folders_judgment.locked_field_changed(fields, governor["judgment"])):
+            raise HTTPException(status_code=409, detail=folders_judgment.governor_message(governor))
+        if governor:
+            fields = folders_judgment.with_locked_events(fields, governor["judgment"])
 
         supabase_repo.update_pack_judgment(pack_id, fields, user["user_id"])
 
@@ -2345,13 +2347,13 @@ class JudgmentGovernorsRequest(BaseModel):
 
 @router.post("/packs/judgment-governors")
 def get_judgment_governors(request: JudgmentGovernorsRequest = Body(...), user=Depends(get_current_user)):
-    """Quais destes packs tem o criterio definido por uma pasta (dono unico, migration 186).
+    """Quais destes packs tem o criterio definido por uma pasta (dono unico, migration 186) ou por um preset (217).
 
     {governors: {pack_id: {folder_name, judgment}}} so com os packs governados (judgment =
     o que a pasta define, ou seja, os campos travados no pack). Serve a telas
     que mostram o valor do criterio travado (ex.: o corte de MQL no modal da planilha)."""
     pack_ids = list(dict.fromkeys(str(p).strip() for p in request.pack_ids if str(p or "").strip()))
-    return {"governors": folders_judgment.pack_governors(user["token"], pack_ids)}
+    return {"governors": folders_judgment.pack_governors(user, pack_ids)}
 
 
 @router.post("/packs/bulk-judgment")
@@ -2395,25 +2397,26 @@ def update_pack_judgment_bulk(
         #    navegador nao e confiavel (migration 187). Pack compartilhado que quem recebeu
         #    arquivou ali fica de fora: o criterio dele e da pasta do dono;
         #  - nenhum ancestral pode ja definir (dono unico, 186).
-        governed = folders_judgment.folder_governed_pack_ids(user["token"], str(folder_id))
-        governor = folders_judgment.folder_governor(user["token"], str(folder_id))
-        if governor:
-            raise HTTPException(status_code=409, detail=folders_judgment.governed_message(governor.get("folder_name")))
         #  - pack compartilhado dentro da pasta (ou subpastas) impede a pasta de definir criterio:
         #    recusar AGORA, antes de gravar nos packs, e nao so no save da pasta, la no fim.
-        shared = folders_judgment.archived_packs(user["token"], str(folder_id))
-        if shared:
-            raise HTTPException(status_code=409, detail=folders_judgment.shared_packs_message([p["name"] for p in shared]))
+        governed = folders_judgment.folder_judgment_targets(user["token"], str(folder_id))
+        #  - pasta vinculada a preset (217): o critério inteiro é do preset; nada muda aqui.
+        linked = folders_judgment.folder_preset(str(folder_id), actor_id)
+        if linked:
+            raise HTTPException(status_code=409, detail=folders_judgment.governor_message({"preset_id": linked["id"], "preset_name": linked["name"]}))
         governed_set = set(governed)
         results = [
             {"pack_id": pid, "status": "skipped", "reason": "not_in_folder"}
             for pid in pack_ids if pid not in governed_set
         ]
         if governed:
-            results = apply_judgment_to_packs(actor_id, governed, fields) + results
+            applied = apply_judgment_to_packs(actor_id, governed, fields)
+            # A pasta passa a mandar nestes packs: vinculo com preset neles nao vale mais (217).
+            folders_judgment.unlink_packs([r["pack_id"] for r in applied if r.get("status") == "updated"])
+            results = applied + results
     else:
         # Selecao de packs: nos governados por pasta, so os campos que a pasta NAO define.
-        governors = folders_judgment.pack_governors(user["token"], pack_ids)
+        governors = folders_judgment.pack_governors(user, pack_ids)
         free = [pid for pid in pack_ids if pid not in governors]
         if free:
             results = apply_judgment_to_packs(actor_id, free, fields)
@@ -2422,9 +2425,14 @@ def update_pack_judgment_bulk(
         for pid in pack_ids:
             if pid not in governors:
                 continue
-            rest = folders_judgment.strip_locked_fields(fields, governors[pid]["judgment"])
+            # Preset (direto ou pela pasta) manda no critério inteiro: nada sobra para o pack.
+            rest = {} if governors[pid].get("full") else folders_judgment.strip_locked_fields(fields, governors[pid]["judgment"])
             if not rest:
-                results.append({"pack_id": pid, "status": "skipped", "reason": "folder", "folder_name": governors[pid]["folder_name"]})
+                g = governors[pid]
+                if g.get("preset_id"):
+                    results.append({"pack_id": pid, "status": "skipped", "reason": "preset", "preset_name": g.get("preset_name")})
+                else:
+                    results.append({"pack_id": pid, "status": "skipped", "reason": "folder", "folder_name": g["folder_name"]})
                 continue
             key = json.dumps(rest, sort_keys=True, default=str)
             groups.setdefault(key, (rest, []))[1].append(pid)
@@ -2449,8 +2457,11 @@ def update_pack_judgment_bulk(
     return {"results": results, "folder_saved": folder_saved}
 
 
-def apply_judgment_to_packs(actor_id: str, pack_ids: List[str], fields: Dict[str, Any]) -> List[Dict[str, Any]]:
+def apply_judgment_to_packs(actor_id: str, pack_ids: List[str], fields: Dict[str, Any], *, replace_targets: bool = False) -> List[Dict[str, Any]]:
     """Grava `fields` (ja validados) nos packs em que o ator e dono ou editor.
+
+    `replace_targets` (preset, 217): o mapa de CPR alvo SUBSTITUI o do pack, em vez de
+    ser patch por evento — evento que o preset nao tem sai do pack.
 
     Compartilhado pela acao em massa e pela heranca de pasta (`folders_judgment`).
     Viewer / sem acesso voltam como `skipped`; falha de gravacao como `failed`.
@@ -2467,7 +2478,7 @@ def apply_judgment_to_packs(actor_id: str, pack_ids: List[str], fields: Dict[str
 
     # Patch por evento precisa do mapa atual de cada pack. So quando ha patch
     # (dict nao vazio); `target_cpr: null` limpa sem ler nada.
-    target_patch = fields.get("target_cpr") if isinstance(fields.get("target_cpr"), dict) else None
+    target_patch = fields.get("target_cpr") if isinstance(fields.get("target_cpr"), dict) and not replace_targets else None
     current_targets: Dict[str, Any] = {}
     if target_patch and writable:
         try:

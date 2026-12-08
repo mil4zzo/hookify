@@ -9,13 +9,30 @@ import { normalizeLeadEconomics } from "./leadEconomics";
 
 /** O que a pasta define para um pack (migrations 186/187): só esses campos ficam travados nele. */
 export interface JudgmentGovernor {
-  /** null = pasta de outra pessoa, que você não enxerga. */
+  /** null = pasta de outra pessoa, que você não enxerga (ou quem trava é um preset). */
   folder_name: string | null;
   judgment: {
     mql_leadscore_min?: number;
     target_cpr?: Record<string, number>;
     lead_economics?: unknown;
   };
+  /** Preenchidos quando quem trava é um PRESET (217), não uma pasta. Só o dono edita o preset. */
+  preset_id?: string;
+  preset_name?: string | null;
+  preset_owned?: boolean;
+  /** Critério INTEIRO travado (preset direto, ou pasta que usa preset): nem campo vazio se configura. */
+  full?: boolean;
+  /** Pasta que usa preset: o nome do preset (a trava vem dele, não da pasta). */
+  folder_preset_name?: string | null;
+}
+
+/** Preset de critério (217): critério com nome, usado por packs e pastas que ficam vinculados. */
+export interface JudgmentPreset {
+  id: string;
+  name: string;
+  judgment: JudgmentGovernor["judgment"];
+  updated_at?: string;
+  usage?: { packs: number; folders: number };
 }
 
 const MAX_DEPTH = 50;

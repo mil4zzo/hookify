@@ -374,7 +374,8 @@ def place_folder(folder_id: str, payload: PlaceRequest = Body(...), user=Depends
 def get_folder_judgment(folder_id: str, user=Depends(get_current_user)):
     """O criterio guardado NA pasta (sem subir pelos pais): a tela de edicao da pasta parte dele."""
     _valid_uuids([folder_id], "folder_id")
-    return {"judgment": folders_judgment.own_folder_judgment(user["token"], folder_id)}
+    judgment = folders_judgment.own_folder_judgment(user["token"], folder_id)  # 403/404 antes de ler o vinculo
+    return {"judgment": judgment, "preset": folders_judgment.folder_preset(folder_id, str(user["user_id"])) if judgment else None}
 
 
 @router.get("/{folder_id}/judgment-blockers")

@@ -194,7 +194,7 @@ export interface BulkPackJudgmentResult {
   pack_id: string;
   status: "updated" | "skipped" | "failed";
   /** `viewer`: você só lê este pack; `no_access`: pack que não é (mais) seu. */
-  reason?: "viewer" | "no_access" | "folder" | "not_in_folder";
+  reason?: "viewer" | "no_access" | "folder" | "not_in_folder" | "preset";
   /** `folder` em pack atualizado: só os campos que a pasta não define foram gravados. */
   partial?: "folder";
   /** `folder`: a pasta que define o critério deste pack (null = pasta que você não enxerga). */
@@ -242,6 +242,7 @@ export function summarizeBulkJudgment(
   const skipped: string[] = [];
   const failed: Array<{ name: string; error: string }> = [];
   let byFolder = 0;
+  let byPreset = 0;
   let notInFolder = 0;
   let partial = 0;
   for (const r of results) {
@@ -249,6 +250,7 @@ export function summarizeBulkJudgment(
       updated.push(nameOf(r));
       if (r.partial === "folder") partial++;
     } else if (r.status === "skipped" && r.reason === "folder") byFolder++;
+    else if (r.status === "skipped" && r.reason === "preset") byPreset++;
     else if (r.status === "skipped" && r.reason === "not_in_folder") notInFolder++;
     else if (r.status === "skipped") skipped.push(nameOf(r));
     else failed.push({ name: nameOf(r), error: r.error || msg("saveError") });
@@ -256,6 +258,7 @@ export function summarizeBulkJudgment(
   const parts = [msg("updated", { count: updated.length })];
   if (partial) parts.push(msg("partialByFolder", { count: partial }));
   if (byFolder) parts.push(msg("lockedByFolder", { count: byFolder }));
+  if (byPreset) parts.push(msg("lockedByPreset", { count: byPreset }));
   if (notInFolder) parts.push(msg("notInFolder", { count: notInFolder }));
   if (skipped.length) parts.push(msg("noPermission", { count: skipped.length }));
   if (failed.length) parts.push(msg("failed", { count: failed.length }));

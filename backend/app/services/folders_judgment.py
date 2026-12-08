@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from postgrest.exceptions import APIError
 
-from app.core.supabase_client import get_supabase_for_user
+from app.core.supabase_client import get_supabase_for_user, get_supabase_service
 from app.core.supabase_retry import with_postgrest_retry
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,13 @@ def merge_folder_judgment(stored: Optional[Dict[str, Any]], fields: Dict[str, An
         else:
             out[key] = value
     return out or None
+
+
+def full_fields(doc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Preset (217): o documento vira os TRÊS campos — o que ele não tem é limpo (vazio no
+    preset = vazio em quem o usa). Gravar com `replace_targets=True`."""
+    doc = doc or {}
+    return {"mql_leadscore_min": doc.get("mql_leadscore_min"), "target_cpr": doc.get("target_cpr") or None, "lead_economics": doc.get("lead_economics")}
 
 
 def _rpc(sb, name: str, params: Dict[str, Any]):
@@ -129,24 +136,147 @@ def place_conflicts(token: str, folder_id: str, parent_id: Optional[str]) -> Lis
     return [{"id": str(r["pack_id"]), "name": r.get("pack_name")} for r in rows]
 
 
-def pack_governors(token: str, pack_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """{pack_id: {"folder_name": str | None, "judgment": {...}}} só para os packs governados.
+def pack_governors(user: Dict[str, Any], pack_ids: List[str], *, strict: bool = False) -> Dict[str, Dict[str, Any]]:
+    """{pack_id: {"folder_name", "judgment", ...}} só para os packs com campos travados.
 
-    O nome é None quando a pasta é de outra pessoa e o ator não a enxerga. Falha de leitura
-    NÃO bloqueia (devolve {} e registra): a tela já trava os campos, e barrar toda edição
-    por uma RPC fora do ar seria pior que deixar passar.
+    Quem trava: a pasta (186/187) ou, no pack fora de pasta com critério, o preset a que
+    ele está vinculado (217) — aí vêm também `preset_id`, `preset_name` e `preset_owned`
+    (só o dono do preset o edita). A pasta vence: pack governado por pasta não segue preset.
+    `full`: o critério INTEIRO está travado (preset direto, ou pasta que usa preset) — a
+    pasta sem preset trava só os campos que define.
+
+    O nome da pasta é None quando ela é de outra pessoa e o ator não a enxerga. Falha de
+    leitura NÃO bloqueia (devolve o que conseguiu e registra): a tela já trava os campos, e
+    barrar toda edição por uma RPC fora do ar seria pior que deixar passar. `strict` (quem
+    ESCREVE em nome de um preset) levanta: tratar pack de pasta como livre o sobrescreveria.
     """
     if not pack_ids:
         return {}
+    out: Dict[str, Dict[str, Any]] = {}
     try:
-        rows = _rpc(get_supabase_for_user(token), "pack_judgment_governors", {"p_pack_ids": pack_ids}) or []
-        return {
+        rows = _rpc(get_supabase_for_user(user["token"]), "pack_judgment_governors", {"p_pack_ids": pack_ids}) or []
+        out = {
             str(r["pack_id"]): {"folder_name": r.get("folder_name"), "judgment": r.get("judgment") or {}}
             for r in rows if r.get("folder_id")
         }
+        folder_of = {str(r["pack_id"]): str(r["folder_id"]) for r in rows if r.get("folder_id")}
+        with_preset = {fid: folder_preset(fid, str(user["user_id"])) for fid in set(folder_of.values())}
+        for pid, fid in folder_of.items():
+            if with_preset[fid]:
+                out[pid].update(full=True, folder_preset_name=with_preset[fid].get("name"))
     except Exception:
+        if strict:
+            raise
         logger.exception("[FOLDERS_JUDGMENT] Nao deu para ler quem governa o criterio dos packs")
+    rest = [pid for pid in pack_ids if pid not in out]
+    if rest:
+        try:
+            out.update(preset_governors(str(user["user_id"]), rest))
+        except Exception:
+            if strict:
+                raise
+            logger.exception("[FOLDERS_JUDGMENT] Nao deu para ler os presets vinculados aos packs")
+    return out
+
+
+def preset_governors(actor_id: str, pack_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Packs (com acesso do ator) vinculados a um preset: o documento do preset trava os campos dele."""
+    from app.services.pack_access import resolve_pack_roles
+
+    visible = list(resolve_pack_roles(actor_id, pack_ids).keys())
+    if not visible:
         return {}
+    sb = get_supabase_service()
+    links = (
+        sb.table("packs").select("id,judgment_preset_id").in_("id", visible)
+        .not_.is_("judgment_preset_id", "null").execute().data or []
+    )
+    preset_ids = list({str(r["judgment_preset_id"]) for r in links})
+    if not preset_ids:
+        return {}
+    presets = {
+        str(p["id"]): p
+        for p in (sb.table("judgment_presets").select("id,user_id,name,judgment").in_("id", preset_ids).execute().data or [])
+    }
+    # O vínculo só vale se o dono do preset escreve no pack: a coluna é gravável pela RLS de
+    # packs, e um vínculo forjado para o id de preset alheio leria o critério de outra conta.
+    writers: Dict[str, set] = {}
+    for owner in {str(p["user_id"]) for p in presets.values()}:
+        owned_links = [str(r["id"]) for r in links if str(presets.get(str(r["judgment_preset_id"]), {}).get("user_id")) == owner]
+        roles = resolve_pack_roles(owner, owned_links)
+        writers[owner] = {pid for pid, a in roles.items() if a.role in ("dono", "editor")}
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in links:
+        p = presets.get(str(r["judgment_preset_id"]))
+        if not p or str(r["id"]) not in writers.get(str(p["user_id"]), set()):
+            continue
+        out[str(r["id"])] = {
+            "folder_name": None,
+            "judgment": p.get("judgment") or {},
+            "preset_id": str(p["id"]),
+            "preset_name": p.get("name"),
+            "preset_owned": str(p.get("user_id")) == str(actor_id),
+            "full": True,
+        }
+    return out
+
+
+def governor_message(governor: Dict[str, Any]) -> str:
+    """409 de campo travado, dizendo QUEM trava: o preset ou a pasta."""
+    if governor.get("preset_id"):
+        return f"Este critério vem do preset “{governor.get('preset_name') or ''}”. Para mudar, edite o preset ou desvincule o pack."
+    if governor.get("full"):
+        return f"Este critério vem do preset “{governor.get('folder_preset_name') or ''}”, usado pela pasta “{governor.get('folder_name') or ''}”. Para mudar, edite o preset ou desvincule a pasta."
+    return governed_message(governor.get("folder_name"))
+
+
+def folder_preset(folder_id: str, actor_id: str) -> Optional[Dict[str, Any]]:
+    """{id, name, owned, judgment} do preset da pasta, ou None (217). `judgment` é o do
+    PRESET (o que trava), não o da pasta, que pode ter campos próprios além dele.
+    Leitura de service role: quem chama já conferiu o papel na pasta."""
+    sb = get_supabase_service()
+    rows = sb.table("folders").select("judgment_preset_id").eq("id", folder_id).limit(1).execute().data or []
+    preset_id = rows[0].get("judgment_preset_id") if rows else None
+    if not preset_id:
+        return None
+    presets = sb.table("judgment_presets").select("id,name,user_id,judgment").eq("id", preset_id).limit(1).execute().data or []
+    if not presets:
+        return None
+    p = presets[0]
+    # Vínculo forjado (coluna gravável pela RLS de folders) não vale: o dono do preset
+    # precisa editar a pasta.
+    role = sb.rpc("folder_access_role", {"p_folder_id": folder_id, "p_actor": str(p["user_id"])}).execute().data
+    if role not in ("dono", "editor"):
+        return None
+    return {"id": str(p["id"]), "name": p.get("name"), "owned": str(p.get("user_id")) == str(actor_id), "judgment": p.get("judgment") or {}}
+
+
+def chunks(ids: List[str], size: int = 200):
+    """Lotes para `in_` (URL tem teto; ver supabase_in_clause_url_limit)."""
+    for i in range(0, len(ids), size):
+        yield ids[i:i + size]
+
+
+def unlink_packs(pack_ids: List[str]) -> None:
+    """Solta o vínculo com preset (os valores ficam). Chamado depois de checar o papel."""
+    for batch in chunks(list(pack_ids)):
+        get_supabase_service().table("packs").update({"judgment_preset_id": None}).in_("id", batch).execute()
+
+
+def folder_judgment_targets(token: str, folder_id: str) -> List[str]:
+    """Packs que uma ação de critério DA PASTA grava, com tudo conferido antes de gravar:
+    papel na pasta (403/404), nenhum ancestral já define (dono único, 186) e nenhum pack
+    compartilhado dentro (187). A lista é calculada pelo servidor, nunca vem do navegador."""
+    from fastapi import HTTPException
+
+    governed = folder_governed_pack_ids(token, folder_id)
+    governor = folder_governor(token, folder_id)
+    if governor:
+        raise HTTPException(status_code=409, detail=governed_message(governor.get("folder_name")))
+    shared = archived_packs(token, folder_id)
+    if shared:
+        raise HTTPException(status_code=409, detail=shared_packs_message([p["name"] for p in shared]))
+    return governed
 
 
 def _same_number(a: Any, b: Any) -> bool:
@@ -172,9 +302,21 @@ def locked_field_changed(fields: Dict[str, Any], judgment: Dict[str, Any]) -> bo
     locked_events = judgment.get("target_cpr") or {}
     if locked_events and "target_cpr" in fields:
         sent = fields["target_cpr"] or {}
-        if any(not _same_number(sent.get(ev), val) for ev, val in locked_events.items()):
+        # Evento travado AUSENTE não é mudança: a tela só manda os eventos do pack, e o
+        # preset/pasta pode definir um que o pack não tem. Quem grava repõe o travado
+        # (`with_locked_events`); recusar aqui travaria todo save desse pack.
+        if any(ev in sent and not _same_number(sent[ev], val) for ev, val in locked_events.items()):
             return True
     return False
+
+
+def with_locked_events(fields: Dict[str, Any], judgment: Dict[str, Any]) -> Dict[str, Any]:
+    """PATCH de UM pack (mapa inteiro de CPR alvo): repõe os eventos travados que o mapa
+    enviado não trouxe — senão gravar o mapa os apagaria do pack."""
+    locked_events = judgment.get("target_cpr") or {}
+    if not locked_events or "target_cpr" not in fields:
+        return fields
+    return {**fields, "target_cpr": {**(fields["target_cpr"] or {}), **locked_events}}
 
 
 def strip_locked_fields(fields: Dict[str, Any], judgment: Dict[str, Any]) -> Dict[str, Any]:
@@ -271,7 +413,14 @@ def inherit_folder_judgment(
         fields = {k: v for k, v in judgment.items() if k in _FIELDS}
         if not fields:
             return None
-        return analytics.apply_judgment_to_packs(str(user["user_id"]), pack_ids, fields)
+        # Pasta que usa preset: o pack que entra fica com o critério INTEIRO dela (217).
+        full = any(g.get("full") for g in pack_governors(user, pack_ids, strict=True).values())
+        if full:
+            fields = full_fields(judgment)
+        results = analytics.apply_judgment_to_packs(str(user["user_id"]), pack_ids, fields, replace_targets=full)
+        # A pasta passa a mandar: vínculo com preset no pack que entrou não vale mais (217).
+        unlink_packs([r["pack_id"] for r in results if r.get("status") == "updated"])
+        return results
     except Exception:
         if raise_errors:
             raise

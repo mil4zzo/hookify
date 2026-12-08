@@ -944,8 +944,8 @@ def save_ad_sheet_integrations_bulk(
     # Dono unico do criterio (migration 186): pack sob pasta que define criterio nao tem corte
     # proprio. A planilha do pack e configurada do mesmo jeito; so o corte de MQL nao e gravado.
     mql_governed = {
-        pid: g for pid, g in (folders_judgment.pack_governors(user["token"], pack_ids) if set_mql else {}).items()
-        if "mql_leadscore_min" in g["judgment"]  # trava so o que a pasta define (187)
+        pid: g for pid, g in (folders_judgment.pack_governors(user, pack_ids) if set_mql else {}).items()
+        if g.get("full") or "mql_leadscore_min" in g["judgment"]  # pasta: so o que ela define (187); preset: tudo (217)
     }
     mql_written: List[str] = []
     for pack_id in pack_ids:
@@ -997,7 +997,8 @@ def save_ad_sheet_integrations_bulk(
                 "pack_id": pack_id,
                 "status": "updated" if existing else "created",
                 "integration_id": str(integration_id),
-                **({"mql_skipped": "folder", "folder_name": mql_governed[pack_id]["folder_name"]} if mql_blocked else {}),
+                **(({"mql_skipped": "preset", "preset_name": mql_governed[pack_id].get("preset_name")} if mql_governed[pack_id].get("preset_id")
+                    else {"mql_skipped": "folder", "folder_name": mql_governed[pack_id]["folder_name"]}) if mql_blocked else {}),
             })
         except HTTPException as e:
             results.append({"pack_id": pack_id, "status": "failed", "error": str(e.detail)})

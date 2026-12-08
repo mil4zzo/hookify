@@ -66,13 +66,26 @@ def test_pack_que_entra_herda(monkeypatch):
     sb = _SB({"mql_leadscore_min": 60, "target_cpr": {"conversion:lead": 12}, "outro": 1})
     monkeypatch.setattr(fj, "get_supabase_for_user", lambda token: sb)
     seen = {}
-    monkeypatch.setattr(analytics, "apply_judgment_to_packs", lambda actor, ids, fields: seen.update(actor=actor, ids=ids, fields=fields) or [{"pack_id": "p1", "status": "updated"}])
+    monkeypatch.setattr(analytics, "apply_judgment_to_packs", lambda actor, ids, fields, **kw: seen.update(actor=actor, ids=ids, fields=fields, **kw) or [{"pack_id": "p1", "status": "updated"}])
+    unlinked = []
+    monkeypatch.setattr(fj, "unlink_packs", unlinked.extend)
+    governors = {}
+    monkeypatch.setattr(fj, "pack_governors", lambda user, ids, strict=False: governors)
 
     out = fj.inherit_folder_judgment(_user(), "f1", ["p1"])
+    # A pasta passa a mandar: o pack que entrou deixa de seguir preset (217).
+    assert unlinked == ["p1"]
 
     assert out == [{"pack_id": "p1", "status": "updated"}]
-    assert seen == {"actor": "u1", "ids": ["p1"], "fields": {"mql_leadscore_min": 60, "target_cpr": {"conversion:lead": 12}}}
+    assert seen == {"actor": "u1", "ids": ["p1"], "fields": {"mql_leadscore_min": 60, "target_cpr": {"conversion:lead": 12}}, "replace_targets": False}
     assert sb.calls == [("resolve_folder_judgment", {"p_folder_id": "f1", "p_own_only": False})]
+
+    # Pasta que usa preset: o pack fica com o critério INTEIRO dela (o que ela não tem é limpo).
+    governors = {"p1": {"folder_name": "F", "judgment": {}, "full": True}}
+    monkeypatch.setattr(fj, "pack_governors", lambda user, ids, strict=False: governors)
+    fj.inherit_folder_judgment(_user(), "f1", ["p1"])
+    assert seen["fields"] == {"mql_leadscore_min": 60, "target_cpr": {"conversion:lead": 12}, "lead_economics": None}
+    assert seen["replace_targets"] is True
 
 
 def test_pasta_sem_criterio_nao_toca_em_nada(monkeypatch):

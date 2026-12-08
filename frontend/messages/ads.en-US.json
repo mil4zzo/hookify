@@ -254,6 +254,7 @@
       "mqlMin": "Minimum leadscore for MQL",
       "mqlPlaceholder": "e.g. 80",
       "mqlLockedByFolder": "Set by folder “{folder}”. To change it, edit that folder's criteria.",
+      "mqlLockedByPreset": "Set by preset “{preset}”. To change it, edit the preset or unlink.",
       "mqlLockedByFolders": "Set by these packs' folders. To change it, edit the folder's criteria.",
       "mqlPartiallyLocked": "{count, plural, =1 {# pack follows} other {# packs follow}} the folder's cutoff and will not receive this value; the spreadsheet is configured as usual.",
       "mqlNotDefined": "Not defined",

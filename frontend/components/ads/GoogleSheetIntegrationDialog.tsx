@@ -105,7 +105,7 @@ export function GoogleSheetIntegrationDialog({ isOpen, onClose, packId: singlePa
 
   // Dono único do critério: pack sob pasta que define critério não tem corte próprio.
   // {pack_id: nome da pasta}; o campo do corte aparece travado, com o valor da pasta.
-  const [mqlGovernors, setMqlGovernors] = useState<Record<string, string | null>>({});
+  const [mqlGovernors, setMqlGovernors] = useState<Record<string, { name: string | null; preset: boolean }>>({});
   // Até a resposta chegar o campo fica travado e a semente espera (senão o que se
   // digitasse seria apagado pela semente refeita).
   const [mqlGovernorsReady, setMqlGovernorsReady] = useState(false);
@@ -124,9 +124,9 @@ export function GoogleSheetIntegrationDialog({ isOpen, onClose, packId: singlePa
       .then((res) => {
         if (cancelled) return;
         // Trava só onde a pasta define o CORTE (opção A: só os campos que ela define).
-        const onlyMql: Record<string, string | null> = {};
+        const onlyMql: Record<string, { name: string | null; preset: boolean }> = {};
         for (const [id, g] of Object.entries(res.governors ?? {})) {
-          if (g.judgment && "mql_leadscore_min" in g.judgment) onlyMql[id] = g.folder_name;
+          if (g.full || (g.judgment && "mql_leadscore_min" in g.judgment)) onlyMql[id] = g.preset_id ? { name: g.preset_name ?? null, preset: true } : g.full ? { name: g.folder_preset_name ?? null, preset: true } : { name: g.folder_name, preset: false };
         }
         setMqlGovernors(onlyMql);
       })
@@ -140,12 +140,15 @@ export function GoogleSheetIntegrationDialog({ isOpen, onClose, packId: singlePa
   }, [isOpen, scopePackIds]);
   const mqlGovernedIds = scopePackIds.filter((id) => id in mqlGovernors);
   const mqlAllGoverned = scopePackIds.length > 0 && mqlGovernedIds.length === scopePackIds.length;
-  const mqlFolderNames = Array.from(new Set(mqlGovernedIds.map((id) => mqlGovernors[id]).filter((n): n is string => !!n)));
+  const mqlGovernorLabels = Array.from(new Set(mqlGovernedIds.map((id) => JSON.stringify(mqlGovernors[id]))));
+  const mqlOnlyGovernor = mqlGovernorLabels.length === 1 ? mqlGovernors[mqlGovernedIds[0]] : null;
   const mqlLockNote = mqlGovernedIds.length === 0
     ? null
     : mqlAllGoverned
-      ? mqlFolderNames.length === 1
-        ? translate("ads.selectColumns.mqlLockedByFolder", { folder: mqlFolderNames[0] })
+      ? mqlOnlyGovernor?.name
+        ? mqlOnlyGovernor.preset
+          ? translate("ads.selectColumns.mqlLockedByPreset", { preset: mqlOnlyGovernor.name })
+          : translate("ads.selectColumns.mqlLockedByFolder", { folder: mqlOnlyGovernor.name })
         : translate("ads.selectColumns.mqlLockedByFolders")
       : translate("ads.selectColumns.mqlPartiallyLocked", { count: mqlGovernedIds.length });
 

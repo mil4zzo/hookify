@@ -65,7 +65,8 @@ import { env } from '@/lib/config/env'
 import type { CreateSharePayload, CreateShareResponse, ShareSummary } from '@/lib/share/types'
 import type { LeadEconomics } from '@/lib/utils/leadEconomics'
 import type { BulkPackJudgmentPayload, BulkPackJudgmentResponse, BulkPackJudgmentResult } from '@/lib/utils/packJudgmentBulk'
-import type { JudgmentGovernor } from '@/lib/utils/folderJudgment'
+import type { JudgmentGovernor, JudgmentPreset } from '@/lib/utils/folderJudgment'
+import type { PresetBody } from '@/lib/utils/judgmentPresets'
 
 // Tipos simples para o fluxo de onboarding inicial
 export interface OnboardingStatusResponse {
@@ -679,6 +680,23 @@ export const api = {
    * editor age nelas pelas mesmas rotas. O banco transforma quem tem a pasta em acesso
    * por pack; por isso os gestos de pasta devolvem `access_changes`.
    */
+  /**
+   * Presets de critério (217). Usar num pack ou pasta copia o critério e VINCULA: os campos
+   * que o preset define ficam travados, e editar o preset regrava em todos que o usam.
+   */
+  judgmentPresets: {
+    list: (): Promise<{ presets: JudgmentPreset[] }> => apiClient.get('/judgment-presets'),
+    create: (body: PresetBody & { name: string }): Promise<{ preset: JudgmentPreset }> =>
+      apiClient.post('/judgment-presets', body),
+    /** Troca o critério inteiro (e o nome) e regrava em quem usa. */
+    update: (presetId: string, body: PresetBody & { name?: string }): Promise<{ preset: JudgmentPreset; folders: string[]; failed_folders: string[]; results: BulkPackJudgmentResult[] }> =>
+      apiClient.patch(`/judgment-presets/${presetId}`, body),
+    remove: (presetId: string): Promise<{ success: boolean }> => apiClient.delete(`/judgment-presets/${presetId}`),
+    apply: (presetId: string, target: { pack_id: string } | { folder_id: string }): Promise<{ results: BulkPackJudgmentResult[] }> =>
+      apiClient.post(`/judgment-presets/${presetId}/apply`, target),
+    unlink: (target: { pack_id: string } | { folder_id: string }): Promise<{ success: boolean }> =>
+      apiClient.post('/judgment-presets/unlink', target),
+  },
   folders: {
     /** Pastas + vinculo {pack_id: folder_id} + quem tem cada pasta, na mesma resposta: a tela desenha uma vez so. */
     list: (options?: { signal?: AbortSignal }): Promise<{ success: boolean; folders: PackFolder[]; members: PackFolderMembers; folder_shares?: FolderShareEntry[]; direct_shares?: DirectShareEntry[] }> =>
@@ -695,7 +713,7 @@ export const api = {
       apiClient.post(`/folders/${folderId}/place`, { parent_id: parentId, sibling_ids: siblingIds }),
     /** `folderId` nulo tira os packs da pasta (voltam para soltos). */
     /** O critério guardado NA pasta (sem subir pelos pais): a edição da pasta parte dele. */
-    getJudgment: (folderId: string): Promise<{ judgment: JudgmentGovernor['judgment'] | null }> =>
+    getJudgment: (folderId: string): Promise<{ judgment: JudgmentGovernor['judgment'] | null; preset?: { id: string; name: string | null; owned: boolean; judgment: JudgmentGovernor['judgment'] } | null }> =>
       apiClient.get(`/folders/${folderId}/judgment`),
     /** Packs compartilhados dentro da pasta (e subpastas): com eles ela não pode definir critério (187). `name` nulo = pack que você não enxerga. */
     getJudgmentBlockers: (folderId: string): Promise<{ packs: Array<{ id: string; name: string | null }>; message: string | null }> =>
