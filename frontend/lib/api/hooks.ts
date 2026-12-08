@@ -569,7 +569,7 @@ export const useRankings = (params: RankingsRequest, enabled: boolean = true) =>
  * consulta pesada DUAS vezes. Fora do PacksLoader o contexto vale isLoading=true
  * de proposito -- toda tela que usa este hook vive dentro do AppLayout.
  */
-function usePacksFreshness(packIds: RankingsRequest['pack_ids']) {
+export function usePacksFreshness(packIds: RankingsRequest['pack_ids']) {
   const packs = useSessionStore((s) => s.packs)
   const { isLoading: packsLoading } = usePacksLoading()
   return { freshness: computePacksFreshnessStamp(packs, packIds), packsLoading }

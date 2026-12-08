@@ -8,7 +8,7 @@ import { MANAGER_CELL_MODE_STORAGE_KEY, readManagerCellMode, type ManagerCellMod
 import { PackConflictGuard } from "@/components/common/PackConflictGuard";
 import { ManagerTableSkeleton } from "@/components/manager/ManagerTableSkeleton";
 import { RankingsItem, RankingsRequest } from "@/lib/api/schemas";
-import { useAdPerformance, useAdPerformanceSeries, useLeadPeriodCuts } from "@/lib/api/hooks";
+import { useAdPerformance, useAdPerformanceSeries, useLeadPeriodCuts, usePacksFreshness } from "@/lib/api/hooks";
 import { useAppAuthReady } from "@/lib/hooks/useAppAuthReady";
 import { PageContainer } from "@/components/common/PageContainer";
 import { AnalyticsWorkspace } from "@/components/common/layout";
@@ -240,10 +240,14 @@ function ManagerPageContent() {
     };
   }, []);
 
-  // Clear series cache when filters change
+  // Carimbo de frescor dos packs da seleção: muda no refresh e no sync de Leadscore.
+  const { freshness: seriesFreshness } = usePacksFreshness(Array.from(selectedPackIds));
+
+  // Clear series cache when filters change — e quando o DADO muda (213): só se pede a
+  // série das linhas fora do cache, então sem isto a linha já vista ficaria velha.
   useEffect(() => {
     setSeriesCacheByTab({ individual: {}, "por-anuncio": {}, "por-conjunto": {}, "por-campanha": {} });
-  }, [dateRange.start, dateRange.end, actionType, selectedPackIdsKey]);
+  }, [dateRange.start, dateRange.end, actionType, selectedPackIdsKey, seriesFreshness]);
 
   // Clear series cache when pack data is refreshed (ads changed, old series are stale)
   useEffect(() => {

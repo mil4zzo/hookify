@@ -1275,7 +1275,10 @@ def get_cached_thumbs_by_ad_names(
     # Só com a chave de serviço: sob RLS o banco não usa o índice e varre o silo por nome (210).
     # shortcut: o banco corta os mesmos brancos do strip(), mas usa lower e não casefold; nome
     # que só bate pelo casefold (ß/ss) reenvia a miniatura UMA vez, ao mesmo caminho do Storage.
-    # Em 06/12: nenhuma colisão de caixa em 3.577 nomes; olhar se aparecer.
+    # O inverso (lower junta e casefold separa, ex.: 'İ' no glibc) devolve a linha de OUTRO nome,
+    # que _register_row descarta: esse nome reenvia a miniatura a CADA refresh. Em 06/12: nenhuma
+    # colisão de caixa em 3.577 nomes. Se aparecer, a RPC passa a devolver o nome pedido e a
+    # chave sai dele, não do ad_name achado.
     queue = [(unique_names[i : i + 1000], True) for i in range(0, len(unique_names), 1000)]
     calls = answered = lost = 0
     db_queue_full = False
