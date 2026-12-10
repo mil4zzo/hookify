@@ -37,7 +37,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from app.core import config
-from app.services.chat import brakes, criteria as criteria_mod, scope as scope_mod, tools, widgets
+from app.services.chat import brakes, criteria as criteria_mod, judgment_tool, scope as scope_mod, tools, widgets
 from app.services.chat.llm_client import (
     LLMClient,
     LLMError,
@@ -350,8 +350,10 @@ async def _run(job: MessageJob, state: RunState, *, llm: LLMClient, store: ChatS
     crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, job.user_id, sc.action_key is not None,
                                    {p.pack_id: p.name for p in sc.packs}, sc.owners,
                                    (job.focus_start, job.focus_stop))
+    # O critério dos packs também é lido a cada mensagem: o usuário pode ter mudado o cadastro.
+    judgment = await asyncio.to_thread(judgment_tool.setup_line_for, sb, sc)
     system = build_system(sc, job.focus_start, job.focus_stop, today or datetime.now(timezone.utc).date(),
-                          job.action_type_label, criteria=crit)
+                          job.action_type_label, criteria=crit, judgment=judgment)
     tool_defs = tools.tool_definitions()
     rows = await asyncio.to_thread(store.load_history, job.conversation_id)
     messages = history_messages(rows_before_current(rows, job.message_id, job.user_text), config.CHAT_HISTORY_MAX_CHARS)

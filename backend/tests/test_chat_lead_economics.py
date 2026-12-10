@@ -197,7 +197,8 @@ class TestLeadEconomicsTool(unittest.TestCase):
 
     def test_agrupar_por_pack_e_tendencia(self):
         out = _run(self.scope, self.sb, agrupar_por="pack")
-        self.assertEqual([c["p_pack_ids"] for c in self.sb.calls], [["p1"], ["p2"], ["p1", "p2"]])
+        # "Misto" soma dias dos dois packs: a consulta de todos não se separa, e vai pack a pack.
+        self.assertEqual([c["p_pack_ids"] for c in self.sb.calls], [["p1", "p2"], ["p1"], ["p2"]])
         self.assertEqual([r["nome"] for r in out["linhas"]], ["Pack 1"])
         self.assertEqual(out["indisponiveis"], {"sem_lead_com_nota": 1})
         trend = asyncio.run(tool.run(self.scope, self.sb, {"periodos": [
@@ -205,6 +206,35 @@ class TestLeadEconomicsTool(unittest.TestCase):
         self.assertEqual(len(trend["periodos"]), 2)
         self.assertNotIn("linhas", trend["periodos"][0])
         self.assertIsNotNone(trend["periodos"][0]["media_todas"])
+
+    def test_por_pack_com_periodos_e_uma_consulta_por_periodo_com_a_serie_de_cada_pack(self):
+        rows = {"p1": [r for r in ROWS["p1"] if r["ad_name"] != "Misto"],
+                "p2": [_row("Outro", ["p2"], 200.0, {"80": 10})]}
+        sb = FakeSb({"p1": CFG_A, "p2": CFG_B}, rows)
+        out = asyncio.run(tool.run(self.scope, sb, {"agrupar_por": "pack", "periodos": [
+            {"inicio": "2026-11-01", "fim": "2026-11-15"}, {"inicio": "2026-11-16", "fim": "2026-11-30"}]}))
+        self.assertEqual([c["p_pack_ids"] for c in sb.calls], [["p1", "p2"]] * 2)
+        # Mesmo resultado que consultar pack a pack (o caminho com campanha em dois packs).
+        alone = [_run(_scope((pid, name)), FakeSb({"p1": CFG_A, "p2": CFG_B}, rows), agrupar_por="pack")["linhas"][0]
+                 for pid, name in (("p1", "Pack 1"), ("p2", "Pack 2"))]
+        for period in out["periodos"]:
+            self.assertEqual(sorted(period["linhas"], key=lambda r: r["nome"]), alone)
+
+    def test_varios_periodos_trazem_a_serie_por_anuncio_igual_a_cada_periodo_sozinho(self):
+        periods = [{"inicio": "2026-11-01", "fim": "2026-11-15"}, {"inicio": "2026-11-16", "fim": "2026-11-30"}]
+        out = asyncio.run(tool.run(self.scope, self.sb, {"periodos": periods, "limite": 2}))
+        alone = {r["nome"]: r for r in _run(self.scope, FakeSb({"p1": CFG_A, "p2": CFG_B}, ROWS))["linhas"]}
+        top = sorted(alone.values(), key=lambda r: -(r["gasto"] or 0))[:2]
+        self.assertEqual([r["nome"] for r in out["serie"]], [r["nome"] for r in top])
+        for row in out["serie"]:
+            for f in tool._SERIES_FIELDS:
+                self.assertEqual(row[f], [alone[row["nome"]][f]] * 2, f)
+        self.assertEqual(out["serie_total"], len(alone))
+        self.assertIn("pular=2", out["aviso_serie"])
+        rest = asyncio.run(tool.run(self.scope, self.sb, {"periodos": periods, "limite": 200, "pular": 2}))
+        ranked = [r["nome"] for r in sorted(alone.values(), key=lambda r: -(r["gasto"] or 0))]
+        self.assertEqual([r["nome"] for r in rest["serie"]], ranked[2:])
+        self.assertNotIn("aviso_serie", rest)
 
     def test_entradas_invalidas_viram_mensagem(self):
         bad = [

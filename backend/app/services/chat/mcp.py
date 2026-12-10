@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
 from app.services.chat import criteria as criteria_mod
+from app.services.chat import judgment_tool
 from app.services.chat import prompt as prompt_mod
 from app.services.chat import scope as scope_mod
 from app.services.chat import tools as chat_tools
@@ -263,7 +264,8 @@ async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, b
             crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, user_id, sc.action_key is not None,
                                            {p.pack_id: p.name for p in sc.packs}, sc.owners, period)
             events = await asyncio.to_thread(_events, sb, [p.pack_id for p in sc.packs])
-            text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit)
+            judgment = await asyncio.to_thread(judgment_tool.setup_line_for, sb, sc)
+            text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit, judgment=judgment)
             return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True, None
         outcome = await chat_tools.execute_tool(name, args, sc, sb)
         tela = None

@@ -162,10 +162,19 @@ Formato de cada entrada: **rótulo da tela** — o que significa. `Fórmula` (SQ
 melhor, ↔ neutro. Marcas: `vídeo` só se aplica a vídeo; `evento` depende do evento da
 conversa; `planilha` depende de leadscore importado.
 
-**Economia do lead — só pela ferramenta `get_lead_economics`:** CPL Max, CPL Real, Margem
-(e a meta de margem) e Leads com nota dependem do cadastro de produtos e faixas de nota de
-cada pack e NÃO estão nas views. A ferramenta devolve os mesmos números das colunas do
-Manager. Nunca as calcule nem aproxime com SQL ou com outra métrica.
+**Economia do lead — só pelas ferramentas `get_lead_economics` e `daily_series`:** CPL Max,
+CPL Real, Margem (e a meta de margem) e Leads com nota dependem do cadastro de produtos e
+faixas de nota de cada pack e NÃO estão nas views. As ferramentas devolvem os mesmos números
+das colunas do Manager. Nunca as calcule nem aproxime com SQL ou com outra métrica.
+- **Como a conta funciona** (o cadastro em si: `get_judgment_criteria`): cada lead com nota
+  cai numa faixa de nota; cada faixa diz a chance (conversão) de esse lead comprar um produto,
+  que tem ticket, margem de contribuição e meta de margem. O lead vale a média das faixas
+  pesada pela mistura de notas; o CPL Max é quanto se pode pagar por ele mantendo a meta.
+- **O CPL Max muda por dois motivos**: (1) a mistura de notas dos leads mudou (lead pior,
+  teto menor) ou (2) o CADASTRO mudou — a partir de uma data (VIGÊNCIA) o pack pode usar
+  outra tabela de conversão, outro produto ou outra meta, e o CPL Max salta nessa data sem o
+  anúncio ter mudado. O setup da conversa lista as datas de vigência. Ao comparar no tempo,
+  compare dentro da mesma vigência, ou diga que a mudança coincide com uma.
 - **CPL Max**: quanto se pode pagar por lead sem sair da meta de margem, dada a mistura de
   notas dos leads. **CPL Real**: gasto ÷ leads com nota (não é o CPL da coluna `cpl`, que
   divide por todos os leads). **Margem**: lucro sobre o faturamento esperado; a meta vem do

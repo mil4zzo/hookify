@@ -37,7 +37,7 @@ TOOL_NAME = "get_lead_economics"
 WRAPPED_MANAGER_RPC = "fetch_manager_rankings_v205"
 
 MAX_PERIODS = 8
-MAX_CALLS = 12          # periodos x consultas (agrupar por pack: uma por pack + a da media)
+MAX_CALLS = 12          # consultas por chamada (uma por periodo; pack a pack só com campanha em dois packs)
 MAX_ROWS = 20000        # linhas por consulta; acima disso a resposta avisa que cortou
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 200
@@ -75,7 +75,10 @@ TOOL_DEFINITION: dict = {
         "CPL, margem, 'abaixo da meta', 'prejuizo'. A conta e feita aqui: nunca a refaca nem a aproxime "
         "com outra metrica. Filtre por condicoes (ex.: margem > 10) e ordene aqui mesmo: a resposta traz "
         "quantas linhas passaram e a media delas (ponderada pelos leads com nota, como a linha de media "
-        "da tela). Com `periodos` (ate 8), devolve a media de cada periodo, sem as linhas (tendencia)."
+        "da tela). Com `periodos` (ate 8, ex.: semanas), devolve a media de cada periodo e a `serie`: cada "
+        "anuncio/conjunto/campanha com gasto, leads_com_nota, cpl_max, cpl_real e margem_pct em listas, uma "
+        "posicao por periodo (null = sem conta naquele periodo), ordenada pelo gasto somado; agrupando por "
+        "pack, cada pack em cada periodo. Dia a dia por anuncio, com outras metricas ao lado: daily_series."
     ),
     "input_schema": {
         "type": "object",
@@ -115,6 +118,7 @@ TOOL_DEFINITION: dict = {
             "ordenar_por": {"type": "string", "enum": list(_METRICS), "description": "Padrao: gasto."},
             "ordem": {"type": "string", "enum": ["desc", "asc"]},
             "limite": {"type": "integer", "description": f"Linhas devolvidas (padrao {DEFAULT_LIMIT}, max {MAX_LIMIT}). Contagens e medias usam TODAS."},
+            "pular": {"type": "integer", "description": "So com `periodos`: pula as N primeiras linhas da `serie` (paginacao; o aviso_serie diz o proximo valor)."},
             "faixas": {"type": "boolean", "description": f"Detalhe por faixa de nota em cada linha (quantos leads em cada faixa e quanto cada faixa vale): peca para explicar POR QUE a margem e essa. Padrao false; com true, ate {MAX_LIMIT_WITH_BANDS} linhas."},
         },
     },
@@ -352,6 +356,19 @@ def _passes(m: dict, spend: Optional[float], conds: list[tuple[str, str, float]]
     return True
 
 
+def _split_by_pack(pack_targets: list[tuple[str, list[str]]], rows: list[dict]) -> Optional[list[tuple[str, list[str], list[dict]]]]:
+    """A consulta de todos os packs separada por pack, ou None se alguma linha soma dia de dois.
+
+    `pack_ids` da linha são os packs (da seleção) dos anúncio-dia que ela soma: com um só, todos
+    os dias dela são só desse pack, e ela é a mesma linha que a consulta só desse pack traria."""
+    if any(len(r.get("pack_ids") or []) != 1 for r in rows):
+        return None
+    by_id: dict[str, list[dict]] = {}
+    for r in rows:
+        by_id.setdefault(str(r["pack_ids"][0]), []).append(r)
+    return [(name, ids, by_id.get(ids[0], [])) for name, ids in pack_targets]
+
+
 class _Item:
     """Uma linha com conta: o resultado exato, a linha crua (para a média; None num pack) e a saída."""
 
@@ -402,6 +419,38 @@ def _pack_items(per_pack: list[tuple[str, list[str], list[dict]]], by_pack: dict
         out = {"nome": name, "gasto": _r(spend), **_metrics(summary["aggregate"])}
         items.append(_Item(None, summary["aggregate"], spend, out))
     return items, reasons, unavailable
+
+
+_SERIES_FIELDS = ("gasto", "leads_com_nota", "cpl_max", "cpl_real", "margem_pct")
+
+
+def _series(rows_by_period: list[list[dict]], by_pack: dict, group: str, conds: list, situations: set[str],
+            limit: int, skip: int) -> dict:
+    """Vários períodos: cada linha (anúncio, conjunto, campanha) com uma lista por campo, uma
+    posição por período (null = sem conta ou fora do filtro naquele período). Em colunas para
+    caber: 5 semanas x 5 campos são ~250 bytes por anúncio. Ordem: gasto somado dos períodos."""
+    n = len(rows_by_period)
+    by_key: dict[str, list[Optional[_Item]]] = {}
+    for i, rows in enumerate(rows_by_period):
+        items, _, _ = _evaluate(rows, by_pack, group)
+        for it in items:
+            if _passes(it.metrics, it.spend, conds, situations):
+                by_key.setdefault(str(it.raw.get("group_key")), [None] * n)[i] = it
+    ordered = sorted(by_key.values(), key=lambda cells: -sum(c.spend or 0 for c in cells if c))
+    out = []
+    for cells in ordered[skip:skip + limit]:
+        first = next(c for c in cells if c)
+        row = {k: v for k, v in first.out.items() if k in ("nome", "campanha")}
+        for f in _SERIES_FIELDS:
+            row[f] = [c.out.get(f) if c else None for c in cells]
+        out.append(row)
+    lines, cut = cap_rows(out, limit, config.CHAT_SANDBOX_MAX_BYTES)
+    res: dict[str, Any] = {"serie": lines, "serie_total": len(by_key), "serie_de": skip + 1 if lines else 0}
+    if skip + len(lines) < len(by_key):
+        # Paginar, e não filtrar: condição vale período a período e apagaria as semanas fracas.
+        res["aviso_serie"] = (f"Mostrei {len(lines)} de {len(by_key)} (posicoes {skip + 1} a {skip + len(lines)} pelo "
+                              f"gasto somado). Para as proximas, repita com pular={skip + len(lines)}.")
+    return res
 
 
 def _with_bands(it: _Item) -> dict:
@@ -486,15 +535,21 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> dict:
     if with_bands:
         limit = min(limit, MAX_LIMIT_WITH_BANDS)
     filters = {k: _text_filter(inp, k) for k in ("campanha_contem", "conjunto_contem", "anuncio_contem")}
+    try:
+        skip = max(0, int(inp.get("pular") or 0))
+    except (TypeError, ValueError, OverflowError):
+        raise _InputError("`pular` precisa ser um inteiro.") from None
 
     all_ids = [p.pack_id for p in scope.packs]
     pack_targets = [(p.name, [p.pack_id]) for p in scope.packs] if group == "pack" else [("", all_ids)]
     # Por pack, a média de todos é a tela com TODOS os packs juntos: uma consulta a mais
     # (concatenar os packs contaria duas vezes a campanha que está em dois).
     combined_call = group == "pack" and len(pack_targets) > 1
-    calls = len(periods) * (len(pack_targets) + combined_call)
+    # Por pack, a consulta de todos já se separa por pack (ver `_split_by_pack`): uma por período.
+    # Pack a pack só quando uma campanha está em dois packs, e aí o teto vale para essas.
+    calls = len(periods)
     if calls > MAX_CALLS:
-        raise _InputError(f"Consultas demais ({calls}: {len(periods)} periodos x {len(pack_targets) + combined_call} por periodo); o teto e {MAX_CALLS}.")
+        raise _InputError(f"Consultas demais ({calls} periodos); o teto e {MAX_CALLS}.")
 
     by_pack = await asyncio.to_thread(_load_by_pack, sb, scope)
     if not any(by_pack.values()):
@@ -504,33 +559,41 @@ async def run(scope: ChatScope, sb: Any, inp: dict) -> dict:
     cuts = _period_cuts(by_pack)
 
     results = []
+    rows_by_period: list[list[dict]] = []
     for start, stop in periods:
         def fetch(ids: list[str]):
             return asyncio.to_thread(_fetch_rows, sb, scope, start=start, stop=stop, group_by=_GROUPS[group],
                                      pack_ids=ids, filters=filters, cuts=cuts)
-        fetched: list[tuple[str, list[str], list[dict]]] = []
-        truncated = False
-        for name, ids in pack_targets:
-            rows, more = await fetch(ids)
-            truncated = truncated or more
-            fetched.append((name, ids, rows))
+        all_rows, truncated = await fetch(all_ids)
+        fetched = [(name, ids, all_rows) for name, ids in pack_targets]
         if combined_call:
-            all_rows, more = await fetch(all_ids)
-            truncated = truncated or more
-        else:
-            all_rows = [r for _, _, rows in fetched for r in rows]
-        order = (order_by, descending, limit, with_bands) if len(periods) == 1 else None
+            fetched = _split_by_pack(pack_targets, all_rows)
+            if fetched is None:
+                calls += len(pack_targets)
+                if calls > MAX_CALLS:
+                    raise _InputError(f"Ha campanha em mais de um pack: por pack, cada periodo vira {len(pack_targets) + 1} "
+                                      f"consultas e o teto e {MAX_CALLS}. Peca menos periodos ou menos packs.")
+                fetched = []
+                for name, ids in pack_targets:
+                    rows, more = await fetch(ids)
+                    truncated = truncated or more
+                    fetched.append((name, ids, rows))
+        # Por pack as linhas são poucas (uma por pack): vêm também com vários períodos (série por pack).
+        order = (order_by, descending, limit, with_bands) if len(periods) == 1 or group == "pack" else None
         block = {"inicio": start.isoformat(), "fim": stop.isoformat(),
                  **await asyncio.to_thread(_block, group, fetched, all_rows, by_pack, conds, situations, order)}
         if truncated:
             block["aviso"] = f"Mais de {MAX_ROWS} linhas: a conta cobre so as {MAX_ROWS} de maior gasto. Filtre por nome."
         results.append(block)
+        rows_by_period.append(all_rows)
 
     payload: dict[str, Any] = {"agrupamento": group}
     if len(results) == 1:
         payload.update(results[0])
     else:
         payload["periodos"] = results
+        if group != "pack":
+            payload.update(await asyncio.to_thread(_series, rows_by_period, by_pack, group, conds, situations, limit, skip))
     if any(f for f in filters.values()):
         payload["filtro_de_nome"] = {k: v for k, v in filters.items() if v}
     if len(periods) == 1 and group != "pack":
@@ -573,7 +636,7 @@ def _link(scope: ChatScope, period: tuple[date, date], group: str, inp: dict, si
 async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any:
     t0 = time.perf_counter()
     summary = {k: inp.get(k) for k in ("agrupar_por", "inicio", "fim", "periodos", "condicoes", "situacao",
-                                         "ordenar_por", "limite", "campanha_contem", "conjunto_contem", "anuncio_contem")
+                                         "ordenar_por", "limite", "pular", "campanha_contem", "conjunto_contem", "anuncio_contem")
                if inp.get(k) is not None}
     purpose = "calculando CPL Max e margem" + (f" por {inp.get('agrupar_por')}" if inp.get("agrupar_por") else "")
 
@@ -592,7 +655,7 @@ async def execute(scope: ChatScope, sb: Any, inp: dict, outcome_cls: Any) -> Any
             raise
         msg = "A consulta passou do tempo limite do banco. Encurte o periodo ou filtre por nome (campanha_contem, conjunto_contem, anuncio_contem)."
         return outcome_cls(TOOL_NAME, False, {"error": msg}, _ms(), purpose, error="57014", input_summary=summary)
-    rows = len(payload.get("linhas") or []) if "linhas" in payload else len(payload.get("periodos") or [])
+    rows = len(payload.get("linhas") or []) if "linhas" in payload else len(payload.get("serie") or payload.get("periodos") or [])
     # O link vai no rodapé da tabela que a tela desenha; o modelo não precisa dele.
     link = payload.pop("ver_no_manager", None)
     widget = None
