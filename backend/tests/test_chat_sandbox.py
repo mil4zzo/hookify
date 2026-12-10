@@ -133,6 +133,61 @@ class TestRunQueryWithoutDatabase(unittest.TestCase):
         self.assertIn("NAO rodou", res.error)
         self.assertNotIn("limite", res.error)
 
+    def test_cancel_sem_confirmacao_nao_prende_a_conexao(self) -> None:
+        """10/12: timeout do cliente; o ROLLBACK espera para sempre o pooler confirmar o
+        cancelamento. A consulta tem de voltar e a conexao tem de sair do pool derrubada,
+        senao toda consulta seguinte do processo e BUSY."""
+        from unittest import mock
+
+        from app.core import config
+
+        log: list[str] = []
+
+        class _Tx:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                await asyncio.Event().wait()  # o ROLLBACK que nunca volta
+
+        class _Conn:
+            def transaction(self, readonly=False):
+                return _Tx()
+
+            async def execute(self, *a, **k):
+                return None
+
+            async def fetchval(self, sql, *a, timeout=None):
+                if timeout is not None:
+                    raise asyncio.TimeoutError()
+
+            def terminate(self):
+                log.append("terminate")
+
+        class _Acquire:
+            async def __aenter__(self):
+                return _Conn()
+
+            async def __aexit__(self, *a):
+                log.append("release")
+
+        class _Pool:
+            def acquire(self, timeout=None):
+                return _Acquire()
+
+        async def _pool():
+            return _Pool()
+
+        async def _go():
+            return await asyncio.wait_for(sandbox.run_query("select 1", "t"), 5)
+
+        with mock.patch.object(sandbox, "get_pool", _pool), mock.patch.object(
+            sandbox, "_ROLLBACK_GRACE_S", 0.05
+        ), mock.patch.object(config, "CHAT_SANDBOX_CLIENT_TIMEOUT_S", 0):
+            res = asyncio.run(_go())
+        self.assertEqual(res.sqlstate, "57014")
+        self.assertEqual(log, ["terminate", "release"])
+
 
 LAB = os.environ.get("CHAT_DATABASE_URL", "")
 
