@@ -38,7 +38,7 @@ def test_notificacao_nao_tem_resposta_e_metodo_desconhecido_da_erro():
 def test_toda_ferramenta_do_chat_pede_packs():
     tools = {t["name"]: t for t in mcp.tool_list()}
     assert tools["listar_packs"]["inputSchema"]["properties"] == {}
-    for name in ("run_query", "list_ads", "show_video", "chart_series", "get_lead_economics", "contexto"):
+    for name in ("run_query", "list_ads", "show_video", "chart_series", "get_lead_economics", "explain_change", "contexto"):
         schema = tools[name]["inputSchema"]
         assert schema["required"][0] == "packs" and "evento" in schema["properties"], name
 

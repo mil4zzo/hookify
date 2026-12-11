@@ -116,12 +116,12 @@ def _int(inp: dict, key: str, default: int) -> int:
         raise _InputError(f"`{key}` precisa ser um inteiro.") from None
 
 
-async def _query(sql: str, token: str, params: list) -> Any:
-    res = await sandbox.run_query(sql, token, params)
+async def _query(sql: str, token: str, params: list, **caps: int) -> Any:
+    res = await sandbox.run_query(sql, token, params, **caps)
     if res.sqlstate == "57014":
         # Disco frio: a 1ª leitura do período paga o disco (EI.31, 7 packs: 7,5 s de 10; a mesma
         # consulta quente, 0,4 s) e deixa as páginas na memória. Uma segunda tentativa só.
-        res = await sandbox.run_query(sql, token, params)
+        res = await sandbox.run_query(sql, token, params, **caps)
     if not res.ok:
         raise RuntimeError(f"{res.sqlstate}: {res.error}")
     return res

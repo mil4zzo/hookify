@@ -19,6 +19,9 @@ import {
   type AdTwoDaySnapshot,
   type AdDaySnapshot,
 } from "../diagnostics";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { buildDiagnosticsFixtureText, DIAGNOSTICS_FIXTURE_PATH } from "../../../scripts/generate-diagnostics-fixture";
 
 const EPS = 1e-6;
 
@@ -733,4 +736,12 @@ test("partitionImpactBySign: 85% cutoff moves long tail into remainder, remainde
   const visibleSum = worsened.items.reduce((s, it) => s + it.total, 0);
   const fullSum = items.reduce((s, it) => s + it.total, 0);
   assert.ok(Math.abs(visibleSum + worsened.remainderCurrency - fullSum) < EPS);
+});
+
+// Paridade com o espelho Python (backend/tests/test_chat_explain_change.py lê a MESMA fixture).
+test("fixture do diagnóstico = o que o contrato calcula hoje", () => {
+  const fixture = join(__dirname, "fixtures", "diagnostics_cases.json");
+  assert.equal(resolve(DIAGNOSTICS_FIXTURE_PATH), resolve(fixture));
+  const gravada = readFileSync(fixture, "utf8").split("\r\n").join("\n");
+  assert.ok(gravada === buildDiagnosticsFixtureText(), "fixture desatualizada: rode `npx tsx scripts/generate-diagnostics-fixture.ts` em frontend/");
 });

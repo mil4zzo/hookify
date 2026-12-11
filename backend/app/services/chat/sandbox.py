@@ -173,9 +173,14 @@ _BUSY_MSG = (
 )
 
 
-async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None, *,
+async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None,
+                    max_rows: Optional[int] = None, max_bytes: Optional[int] = None, *,
                     timeout_s: Optional[int] = None) -> QueryResult:
     """Executa o SQL no sandbox. Nunca levanta: erro volta em QueryResult.
+
+    `max_rows`/`max_bytes`: tetos de saida maiores so para ferramenta que consome as linhas
+    ela mesma (explain_change precisa de TODAS as linhas para a conta fechar); o que vai ao
+    modelo continua cortado pelos tetos do config.
 
     `params` sao bind params ($1, $2...) — so o codigo das ferramentas usa: nome de
     anuncio e texto de terceiros e nunca e colado no SQL. O SQL do modelo vem sem.
@@ -193,7 +198,7 @@ async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None
         return QueryResult([], None, _ms(), error=error, sqlstate=sqlstate)
 
     try:
-        wrapper = build_wrapper(sql)
+        wrapper = build_wrapper(sql, max_rows or config.CHAT_SANDBOX_MAX_ROWS)
     except ValueError as exc:
         return _fail(str(exc), "EMPTY")
 
@@ -267,5 +272,5 @@ async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None
 
     rows_any = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or [])
     rows = [r for r in rows_any if isinstance(r, dict)]
-    kept, reason = cap_rows(rows, config.CHAT_SANDBOX_MAX_ROWS, config.CHAT_SANDBOX_MAX_BYTES)
+    kept, reason = cap_rows(rows, max_rows or config.CHAT_SANDBOX_MAX_ROWS, max_bytes or config.CHAT_SANDBOX_MAX_BYTES)
     return QueryResult(kept, reason, _ms())

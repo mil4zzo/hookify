@@ -381,7 +381,7 @@ class TestHistory(unittest.TestCase):
         self.assertNotIn(PACK, sys_text)
         self.assertEqual([t["name"] for t in llm.calls[0]["tools"]], ["run_query", "get_creatives", "get_transcripts", "get_lead_economics", "list_ads",
                                                                      "show_ads", "show_video", "chart_series", "daily_series",
-                                                                     "get_judgment_criteria"])
+                                                                     "get_judgment_criteria", "explain_change"])
 
 
 class TestTitle(unittest.TestCase):

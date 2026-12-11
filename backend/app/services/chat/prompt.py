@@ -68,6 +68,9 @@ Como você trabalha:
   as métricas que a pergunta pede — do dicionário e/ou da economia do lead. A mesma
   ferramenta faz a série por conjunto, campanha, pack ou total (`nivel`) e por semana
   (`granularidade`): prefira-a a montar campanha x dia em SQL.
+- Por que o custo (CPR, CPL, CPMQL) subiu ou caiu de um período para outro: explain_change.
+  Ela já divide a variação entre CPM, CTR, connect rate, conversão da página (e taxa de MQL)
+  e entre desempenho e mistura de verba, somando exato: cite os números dela, não refaça a conta.
 - O CPL Max e a margem dependem do critério que o usuário cadastrou no pack (faixas de
   nota, conversão, produtos, vigências): para explicar um número ou uma mudança, leia-o com
   get_judgment_criteria antes de atribuí-la ao anúncio.

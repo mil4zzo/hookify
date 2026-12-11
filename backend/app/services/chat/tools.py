@@ -11,6 +11,7 @@ API) e execucao (o que o backend faz quando o modelo pede).
 | chart_series(metricas)            | grafico por dia (linha / painel), vira widget   | 3 metricas, 120 dias      |
 | daily_series(metricas, ...)       | anuncio x dia, so as metricas pedidas           | 25 anuncios, 84 dias      |
 | get_judgment_criteria()           | corte de MQL, meta de CPR, cadastro da economia | -                         |
+| explain_change(periodo_a, _b)     | por que o CPR/CPMQL mudou: fatores e mistura    | 35 dias por periodo       |
 
 **Anuncio e o NOME** — a chave da aba Criativos do Manager
 (`coalesce(nullif(ad_name, ''), ad_id)`, a coluna `anuncio` das views). Cada `ad_id`
@@ -44,8 +45,8 @@ from typing import Any, Optional
 
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
-from app.services.chat import (chart_tool, daily_series_tool, judgment_tool, lead_economics_tool, list_ads_tool, sandbox,
-                               show_ads_tool, show_video_tool)
+from app.services.chat import (chart_tool, daily_series_tool, explain_change_tool, judgment_tool, lead_economics_tool,
+                               list_ads_tool, sandbox, show_ads_tool, show_video_tool)
 from app.services.chat.scope import ChatScope
 
 logger = logging.getLogger(__name__)
@@ -112,11 +113,12 @@ TOOL_DEFINITIONS: list[dict] = [
     chart_tool.TOOL_DEFINITION,
     daily_series_tool.TOOL_DEFINITION,
     judgment_tool.TOOL_DEFINITION,
+    explain_change_tool.TOOL_DEFINITION,
 ]
 _WIDGET_TOOLS = {lead_economics_tool.TOOL_NAME: lead_economics_tool, list_ads_tool.TOOL_NAME: list_ads_tool,
                  show_ads_tool.TOOL_NAME: show_ads_tool, show_video_tool.TOOL_NAME: show_video_tool,
                  chart_tool.TOOL_NAME: chart_tool, daily_series_tool.TOOL_NAME: daily_series_tool,
-                 judgment_tool.TOOL_NAME: judgment_tool}
+                 judgment_tool.TOOL_NAME: judgment_tool, explain_change_tool.TOOL_NAME: explain_change_tool}
 
 TOOL_NAMES: tuple[str, ...] = tuple(t["name"] for t in TOOL_DEFINITIONS)
 
