@@ -173,12 +173,17 @@ _BUSY_MSG = (
 )
 
 
-async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None) -> QueryResult:
+async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None, *,
+                    timeout_s: Optional[int] = None) -> QueryResult:
     """Executa o SQL no sandbox. Nunca levanta: erro volta em QueryResult.
 
     `params` sao bind params ($1, $2...) — so o codigo das ferramentas usa: nome de
     anuncio e texto de terceiros e nunca e colado no SQL. O SQL do modelo vem sem.
+    `timeout_s` (so o codigo das ferramentas): teto MENOR que o padrao para consulta
+    opcional (o perfil do `contexto`); o cliente espera a mesma folga de sempre alem dele.
     """
+    stmt_s = min(int(timeout_s), config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S) if timeout_s else config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S
+    client_s = config.CHAT_SANDBOX_CLIENT_TIMEOUT_S - (config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S - stmt_s)
     t0 = time.perf_counter()
 
     def _ms() -> int:
@@ -223,21 +228,21 @@ async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None
         # espera o servidor confirmar o cancelamento sem prazo nenhum, e o pooler em
         # modo transacao (6543) pode nunca confirmar: a unica conexao do processo ficou
         # presa e toda consulta seguinte voltou BUSY por 20+ min (10/12, EI.32).
-        async with asyncio.timeout(config.CHAT_SANDBOX_CLIENT_TIMEOUT_S + _ROLLBACK_GRACE_S):
+        async with asyncio.timeout(client_s + _ROLLBACK_GRACE_S):
             async with conn.transaction(readonly=True):
                 # statement PROPRIO, anterior ao do modelo: e o teto de CUSTO no
                 # servidor. O ALTER ROLE de 10 s e a rede de seguranca por baixo.
                 await conn.execute(
-                    f"SET LOCAL statement_timeout = '{int(config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S)}s'"
+                    f"SET LOCAL statement_timeout = '{stmt_s}s'"
                 )
                 await conn.fetchval("select set_config('app.chat_scope_token', $1, true)", str(token))
                 # Um unico backstop no cliente (cancela no servidor se o pooler engolir
                 # o timeout); o asyncpg ja levanta TimeoutError por si.
-                raw = await conn.fetchval(wrapper, *(params or ()), timeout=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S)
+                raw = await conn.fetchval(wrapper, *(params or ()), timeout=client_s)
         answered = True
     except asyncpg.QueryCanceledError:
         answered = True
-        return _fail(_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_STATEMENT_TIMEOUT_S), "57014")
+        return _fail(_TIMEOUT_MSG.format(s=stmt_s), "57014")
     except asyncpg.PostgresError as exc:
         answered = True
         # A mensagem do Postgres e o que o modelo precisa para corrigir a consulta
@@ -249,7 +254,7 @@ async def run_query(sql: str, token: str, params: Optional[Sequence[Any]] = None
                 parts.append(v)
         return _fail(" — ".join(parts), getattr(exc, "sqlstate", None) or "XX000")
     except (asyncio.TimeoutError, TimeoutError):
-        return _fail(_TIMEOUT_MSG.format(s=config.CHAT_SANDBOX_CLIENT_TIMEOUT_S), "57014")
+        return _fail(_TIMEOUT_MSG.format(s=client_s), "57014")
     except Exception as exc:  # noqa: BLE001 — o loop do agente nunca pode cair por causa do sandbox
         logger.exception("[chat] falha inesperada no sandbox")
         return _fail(f"Falha no sandbox: {type(exc).__name__}", "XX000")

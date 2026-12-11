@@ -346,6 +346,9 @@ CHAT_SANDBOX_MAX_BYTES = _env_int("CHAT_SANDBOX_MAX_BYTES", 40_000, 5_000, 400_0
 # Timeout no servidor (tambem gravado no ALTER ROLE) e no cliente (cancela a query).
 CHAT_SANDBOX_STATEMENT_TIMEOUT_S = _env_int("CHAT_SANDBOX_STATEMENT_TIMEOUT_S", 10, 2, 60)
 CHAT_SANDBOX_CLIENT_TIMEOUT_S = _env_int("CHAT_SANDBOX_CLIENT_TIMEOUT_S", 12, 3, 90)
+# Perfil dos dados no `contexto` (opcional): teto proprio, menor que o do run_query, para o
+# contexto nunca esperar 10 s por um resumo. Estourou = o contexto sai sem o perfil.
+CHAT_PROFILE_TIMEOUT_S = _env_int("CHAT_PROFILE_TIMEOUT_S", 6, 2, 10)
 # 1 conexao por worker (dec. 28): banco Micro de 60 conexoes ja caiu por esgotamento.
 CHAT_SANDBOX_POOL_SIZE = _env_int("CHAT_SANDBOX_POOL_SIZE", 1, 1, 4)
 # Escopo de uma mensagem em chat.query_scopes (apagado no fim; sweep pega orfaos).

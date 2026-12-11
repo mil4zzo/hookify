@@ -131,10 +131,12 @@ def _mcp_rules_text() -> str:
 
 
 def mcp_context(scope: ChatScope, focus_start: date, focus_stop: date, today: date,
-                criteria: Optional[CompiledCriteria] = None, judgment: Optional[str] = None) -> str:
+                criteria: Optional[CompiledCriteria] = None, judgment: Optional[str] = None,
+                profile: Optional[str] = None) -> str:
     """Tudo que o chat põe no system prompt, como texto da ferramenta `contexto` do MCP."""
-    return "\n\n".join([_mcp_rules_text(), load_dictionary(),
-                        setup_block(scope, focus_start, focus_stop, today, None, criteria, judgment)])
+    blocks = [_mcp_rules_text(), load_dictionary(),
+              setup_block(scope, focus_start, focus_stop, today, None, criteria, judgment)]
+    return "\n\n".join(blocks + [profile] if profile else blocks)
 
 
 @lru_cache(maxsize=1)
