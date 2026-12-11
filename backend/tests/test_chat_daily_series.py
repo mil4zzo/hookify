@@ -69,8 +69,8 @@ def _fake_run_query(calls):
             a, b, contains, limit, offset = params
             tot = {ad: sum(v[0] for d, v in days.items() if a.isoformat() <= d <= b.isoformat()) for ad, days in DAILY.items()}
             names = sorted((n for n, s in tot.items() if s and (not contains or contains.lower() in n.lower())), key=lambda n: -tot[n])
-            return QueryResult([{"anuncio": n, "_total": len(names)} for n in names[offset:offset + limit]], None, 1)
-        a, b, names = params
+            return QueryResult([{"k": n, "_total": len(names)} for n in names[offset:offset + limit]], None, 1)
+        a, b, names = params[:3]
         rows = [{"i": names.index(ad) + 1, "dia": d, "_gasto": v[0], "spend": v[0], "cpm": v[0] * 1000 / v[1]}
                 for ad, days in DAILY.items() if ad in names for d, v in days.items() if a.isoformat() <= d <= b.isoformat()]
         return QueryResult(rows, None, 1)
@@ -112,6 +112,23 @@ class TestDailySeries(unittest.TestCase):
         self.assertNotEqual(out["serie"][0]["cpl_max"][2], out["serie"][0]["cpl_max"][3])  # 14/11 x 15/11
         self.assertEqual(out["vigencias"], ["2026-11-15"])
         self.assertIn("get_judgment_criteria", out["aviso_vigencias"])
+
+    def test_semana_um_rotulo_por_bloco_de_7_dias(self):
+        out = self._run(metricas=["spend"], granularidade="semana")
+        self.assertEqual(out["semanas"], ["2026-11-12", "2026-11-19"])     # 9 dias: 7 + 2
+        self.assertIn("2 dia(s)", out["aviso_semana"])
+        value_sql = [q for q, _ in self.sql if "array_position" in q]
+        # a semana inteira numa linha por chave: rótulo = início do bloco, sem agrupar por dia
+        self.assertTrue(value_sql and all("$1::date as dia" in q and q.rstrip().endswith("group by 1") for q in value_sql))
+
+    def test_nivel_e_granularidade_validados(self):
+        for inp, trecho in [({"nivel": "pais"}, "`nivel`"), ({"granularidade": "mes"}, "`granularidade`"),
+                            ({"nivel": "campanha", "metricas": ["spend", "cpl_max"]}, "so por anuncio e por dia"),
+                            ({"granularidade": "semana", "metricas": ["margem"]}, "so por anuncio e por dia"),
+                            ({"nivel": "campanha", "anuncios": ["Grande"]}, "`anuncios` so vale")]:
+            with self.assertRaises(tool._InputError) as ctx:
+                self._run(**{"metricas": ["spend"], **inp})
+            self.assertIn(trecho, str(ctx.exception))
 
     def test_so_o_que_foi_pedido(self):
         out = self._run(metricas=["cpm"])

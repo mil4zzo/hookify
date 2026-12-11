@@ -263,6 +263,10 @@ async def _run_query(scope: ChatScope, sql: str, purpose: str) -> ToolOutcome:
         return ToolOutcome("run_query", False, {"error": "Nenhum pack acessivel nesta conversa.", "sqlstate": "NOSCOPE"},
                            0, purpose, error="sem escopo", input_summary={"sql": sql[:2000], "purpose": purpose})
     res = await sandbox.run_query(sql, scope.token)
+    if res.sqlstate == "57014":
+        # Disco frio: em producao (10/12, EI.32, 12 packs) a mesma soma levou 10 s frio e 0,2 s
+        # logo depois. A 1a tentativa aquece as paginas; uma segunda so (como em daily_series).
+        res = await sandbox.run_query(sql, scope.token)
     payload = res.as_tool_payload()
     return ToolOutcome(
         "run_query", res.ok, payload, int((time.perf_counter() - t0) * 1000), purpose,

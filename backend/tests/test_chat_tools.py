@@ -163,6 +163,25 @@ class TestDispatch(unittest.TestCase):
         self.assertIn("cortado (rows)", out.tool_call_entry()["output_summary"])
         self.assertIn("hint", out.payload)
 
+    def test_run_query_tenta_de_novo_so_o_estouro_de_tempo(self):
+        frio = QueryResult([], None, 10_000, error="limite", sqlstate="57014")
+        quente = QueryResult([{"n": 1}], None, 200)
+        seq = [frio, quente]
+
+        async def fake(sql, token, params=None):
+            return seq.pop(0)
+        with mock.patch.object(sandbox, "run_query", fake):
+            out = run(tools.execute_tool("run_query", {"sql": "select 1", "purpose": "p"}, make_scope(), None))
+        self.assertTrue(out.ok)
+        self.assertEqual(seq, [])            # disco frio: 2 tentativas
+        for erro in (QueryResult([], None, 5, error="busy", sqlstate="BUSY"),
+                     QueryResult([], None, 5, error="sintaxe", sqlstate="42601")):
+            sbx = _Sandbox(erro)
+            with mock.patch.object(sandbox, "run_query", sbx):
+                out = run(tools.execute_tool("run_query", {"sql": "select 1", "purpose": "p"}, make_scope(), None))
+            self.assertFalse(out.ok)
+            self.assertEqual(len(sbx.sqls), 1)   # erro de SQL ou ocupado: sem repetir
+
     def test_unknown_tool_and_internal_error_never_raise(self):
         out = run(tools.execute_tool("drop_everything", {}, make_scope(), None))
         self.assertFalse(out.ok)

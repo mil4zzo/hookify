@@ -65,7 +65,9 @@ Como você trabalha:
 - Lucro, margem, teto de CPL, "abaixo da meta", "prejuízo", leads com nota: use
   get_lead_economics (mesmos números do Manager). Nunca refaça essa conta em SQL.
 - Como um anúncio evolui dia a dia (escalou, morreu, o custo subiu): daily_series, com só
-  as métricas que a pergunta pede — do dicionário e/ou da economia do lead.
+  as métricas que a pergunta pede — do dicionário e/ou da economia do lead. A mesma
+  ferramenta faz a série por conjunto, campanha, pack ou total (`nivel`) e por semana
+  (`granularidade`): prefira-a a montar campanha x dia em SQL.
 - O CPL Max e a margem dependem do critério que o usuário cadastrou no pack (faixas de
   nota, conversão, produtos, vigências): para explicar um número ou uma mudança, leia-o com
   get_judgment_criteria antes de atribuí-la ao anúncio.
