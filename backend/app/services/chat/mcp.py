@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from app.core import config
 from app.core.supabase_retry import with_postgrest_retry
 from app.services.chat import criteria as criteria_mod
+from app.services.chat import images as images_mod
 from app.services.chat import judgment_tool
 from app.services.chat import prompt as prompt_mod
 from app.services.chat import scope as scope_mod
@@ -96,7 +97,8 @@ class McpError(Exception):
 
 def tool_list() -> list[dict]:
     out = [LIST_PACKS, CONTEXT]
-    for d in chat_tools.tool_definitions():
+    # get_images e so do MCP: o chat interno (llm_client) nao recebe imagem.
+    for d in [*chat_tools.tool_definitions(), json.loads(json.dumps(images_mod.TOOL_DEFINITION))]:
         schema = d["input_schema"]
         schema["properties"] = {"packs": _PACKS_PROP, "evento": _EVENTO_PROP, **schema.get("properties", {})}
         schema["required"] = ["packs", *[r for r in schema.get("required", []) if r != "packs"]]
@@ -242,8 +244,9 @@ def _text(obj: Any) -> str:
     return obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
 
 
-async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool, Optional[dict], bool]:
-    """(texto do resultado, ok, tela, falha nossa). Erro de uso volta como texto com ok=False: o
+async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[Any, bool, Optional[dict], bool]:
+    """(texto do resultado, ok, tela, falha nossa). O texto e uma lista de blocos MCP (texto +
+    imagem) quando a ferramenta devolve imagem (get_images); erro e sempre texto. Erro de uso volta como texto com ok=False: o
     modelo lê e corrige. `tela` é o widget do chat, para o host que desenha MCP Apps
     (structuredContent). "Falha nossa" (sandbox ocupado, erro interno) não conta na cota."""
     args = dict(args) if isinstance(args, dict) else {}
@@ -274,6 +277,9 @@ async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, b
             judgment = await asyncio.to_thread(judgment_tool.setup_line_for, sb, sc)
             text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit, judgment=judgment)
             return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True, None, False
+        if name == images_mod.TOOL_NAME:
+            content, ok = await images_mod.run(sc, sb, args)
+            return content, ok, None, False
         outcome = await chat_tools.execute_tool(name, args, sc, sb)
         tela = None
         if outcome.widget and outcome.ok:
@@ -348,7 +354,7 @@ async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional
     await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000),
                             len(packs) if isinstance(packs, list) else None, None if ok else text[:300],
                             _text(asked)[:INPUT_LOG_CHARS] if asked else None, not infra)
-    out = {"content": [{"type": "text", "text": text}], "isError": not ok}
+    out = {"content": text if isinstance(text, list) else [{"type": "text", "text": text}], "isError": not ok}
     if tela is not None:
         out["structuredContent"] = tela
     return out
