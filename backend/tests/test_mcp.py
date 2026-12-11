@@ -56,16 +56,51 @@ def test_cota_diaria_bloqueia_sem_chamar_a_ferramenta(monkeypatch):
 def test_chamada_registrada_com_desfecho(monkeypatch):
     logged = []
     monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: 0)
-    monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms, packs, error: logged.append((uid, tid, tool, ok, packs, error)))
+    monkeypatch.setattr(mcp, "log_call", lambda sb, uid, tid, tool, ok, ms, packs, error, inp, quota:
+                        logged.append((uid, tid, tool, ok, packs, error, inp, quota)))
 
     async def fake(sb, uid, name, args):
-        return "57014: passou do limite", False, None
+        return "57014: passou do limite", False, None, False
     monkeypatch.setattr(mcp, "call_tool", fake)
-    r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": {"packs": ["a", "b", "c"]}}})
+    args = {"packs": ["a", "b", "c"], "sql": "select 1", "purpose": "teste"}
+    r = _call({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_query", "arguments": args}})
     assert r["result"] == {"content": [{"type": "text", "text": "57014: passou do limite"}], "isError": True}
-    assert logged == [("u1", "t1", "run_query", False, 3, "57014: passou do limite")]
+    # o pedido fica registrado sem os packs (já contados); estouro de tempo conta na cota
+    assert logged == [("u1", "t1", "run_query", False, 3, "57014: passou do limite",
+                       '{"sql": "select 1", "purpose": "teste"}', True)]
     r = _call({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "inexistente"}})
     assert r["error"]["code"] == -32602
+
+    async def ocupado(sb, uid, name, args):
+        return '{"error": "ocupado"}', False, None, True
+    monkeypatch.setattr(mcp, "call_tool", ocupado)
+    _call({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "list_ads", "arguments": {"packs": ["a"]}}})
+    assert logged[-1][3:] == (False, 1, '{"error": "ocupado"}', None, False)   # falha nossa: fora da cota
+
+
+@pytest.mark.parametrize("erro, nossa", [("BUSY: ocupado", True), ("UNAVAILABLE: fora", True),
+                                         ("internal: KeyError", True), ("57014: limite", False),
+                                         ("`colunas` invalida", False)])
+def test_falha_nossa_nao_conta_na_cota(monkeypatch, erro, nossa):
+    from app.services.chat import tools
+    sc = type("Sc", (), {"is_empty": False, "missing_pack_ids": [], "token": "tk"})()
+    monkeypatch.setattr(mcp, "_conflicts_cached", lambda sb, uid, ids: [])
+    monkeypatch.setattr(mcp.scope_mod, "open_scope", lambda *a: sc)
+    monkeypatch.setattr(mcp.scope_mod, "close_scope", lambda *a: None)
+
+    async def fake(name, args, scope, sb):
+        return tools.ToolOutcome(name, False, {"error": erro}, 5, "x", error=erro)
+    monkeypatch.setattr(mcp.chat_tools, "execute_tool", fake)
+    _text, ok, _tela, infra = _run(mcp.call_tool(object(), "u1", "run_query", {"packs": ["a"]}))
+    assert not ok and infra is nossa
+
+
+def test_banco_fora_vira_erro_jsonrpc_e_nao_500(monkeypatch):
+    def lento(sb, uid):
+        raise TimeoutError("ReadTimeout")
+    monkeypatch.setattr(mcp, "calls_today", lento)
+    r = _call({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "list_ads", "arguments": {}}})
+    assert r["id"] == 11 and r["error"]["code"] == -32603 and "Tente de novo" in r["error"]["message"]
 
 
 @pytest.mark.parametrize("args, trecho", [
@@ -74,7 +109,7 @@ def test_chamada_registrada_com_desfecho(monkeypatch):
     ({"packs": [str(i) for i in range(201)]}, "No máximo"),
 ])
 def test_packs_invalidos_voltam_como_erro_legivel_sem_banco(args, trecho):
-    text, ok, _ = _run(mcp.call_tool(object(), "u1", "list_ads", args))
+    text, ok, _, _ = _run(mcp.call_tool(object(), "u1", "list_ads", args))
     assert not ok and trecho in text
 
 
@@ -106,7 +141,7 @@ def test_lista_de_anuncios_vem_com_a_tela_do_mcp_apps(monkeypatch):
     tela = {"type": "lista_anuncios", "linhas": [{"nome": "A"}]}
 
     async def fake(sb, uid, name, args):
-        return "texto", True, tela
+        return "texto", True, tela, False
     monkeypatch.setattr(mcp, "call_tool", fake)
     r = _call({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "list_ads", "arguments": {}}})
     assert r["result"]["structuredContent"] == tela and r["result"]["content"][0]["text"] == "texto"
@@ -189,3 +224,71 @@ def test_porta_mcp_exige_token_valido(monkeypatch):
     note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     assert c.post("/mcp", json=note, headers={"Authorization": "Bearer hkf_bom"}).status_code == 202
     assert c.get("/mcp").status_code == 405
+
+
+def test_porta_mcp_com_supabase_lento_devolve_erro_legivel(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.core import config
+    from app.main import app
+    from app.routes import mcp as route
+
+    def lento(sb, authorization):
+        raise TimeoutError("ReadTimeout")
+    monkeypatch.setattr(route, "get_supabase_service", lambda: object())
+    monkeypatch.setattr(route, "_resolve_token", lento)
+    monkeypatch.setattr(config, "CHAT_ENABLED", True)
+    r = TestClient(app).post("/mcp", json={"jsonrpc": "2.0", "id": 42, "method": "tools/list"},
+                             headers={"Authorization": "Bearer hkf_bom"})
+    assert r.status_code == 503 and r.headers["retry-after"] == "5"
+    assert r.json()["id"] == 42 and r.json()["error"]["code"] == -32603
+
+
+def test_ultimo_uso_que_falha_nao_derruba_a_chamada():
+    from app.routes import mcp as route
+    rows = [{"id": "t1", "user_id": "u1", "token_hash": route.hash_token("hkf_bom"), "last_used_at": None, "revoked_at": None}]
+
+    class Q(_Q):
+        def execute(self):
+            if self.upd:
+                raise TimeoutError("ReadTimeout")
+            return super().execute()
+    sb = type("Sb", (), {"table": lambda self, n: Q(rows, [])})()
+    assert route._resolve_token(sb, "Bearer hkf_bom")["id"] == "t1"
+
+
+def test_cota_conta_so_o_que_counts_quota_marca():
+    filtros = {}
+
+    class Q:
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, col, val):
+            filtros[col] = val
+            return self
+
+        def gte(self, col, val):
+            filtros[col] = val
+            return self
+
+        def limit(self, *a):
+            return self
+
+        def execute(self):
+            return type("R", (), {"count": 7})()
+    sb = type("Sb", (), {"table": lambda self, n: Q()})()
+    assert mcp.calls_today(sb, "u1") == 7
+    assert filtros["user_id"] == "u1" and filtros["counts_quota"] is True and "created_at" in filtros
+
+
+def test_excecao_na_ferramenta_responde_e_nao_conta_na_cota(monkeypatch):
+    logged = []
+    monkeypatch.setattr(mcp, "calls_today", lambda sb, uid: 0)
+    monkeypatch.setattr(mcp, "log_call", lambda *a: logged.append(a))
+
+    async def quebra(sb, uid, name, args):
+        raise KeyError("x")
+    monkeypatch.setattr(mcp, "call_tool", quebra)
+    r = _call({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "list_ads", "arguments": {}}})
+    assert r["result"]["isError"] and "Falha interna" in r["result"]["content"][0]["text"]
+    assert logged[-1][-1] is False

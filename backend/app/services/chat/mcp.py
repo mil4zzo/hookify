@@ -38,6 +38,9 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SERVER_INFO = {"name": "hookify", "title": "Hookify", "version": "1.0.0"}
 DAILY_CALL_QUOTA = 300
 CONFLICT_CACHE_S = 600
+INPUT_LOG_CHARS = 4000          # mcp_calls.input (218)
+# Falha nossa, não do pedido: não conta na cota (218). Prefixo do ToolOutcome.error.
+_INFRA_ERRORS = ("BUSY", "UNAVAILABLE", "internal:")
 
 INSTRUCTIONS = (
     "Hookify: dados de Meta Ads (gasto, CPR, CPMQL, hook, CTR, retenção, copy, transcrições) dos "
@@ -149,17 +152,20 @@ def calls_today(sb: Any, user_id: str) -> int:
     res = with_postgrest_retry(
         "mcp:calls_today",
         lambda: sb.table("mcp_calls").select("id", count="exact")
-        .eq("user_id", user_id).gte("created_at", _today_start_utc()).limit(1).execute(),
+        .eq("user_id", user_id).eq("counts_quota", True).gte("created_at", _today_start_utc()).limit(1).execute(),
     )
     return int(res.count or 0)
 
 
 def log_call(sb: Any, user_id: str, token_id: Optional[str], tool: str, ok: bool, ms: int,
-             packs: Optional[int] = None, error: Optional[str] = None) -> None:
+             packs: Optional[int] = None, error: Optional[str] = None,
+             input: Optional[str] = None, counts_quota: bool = True) -> None:
     # packs + error (207): sem teto de packs, é aqui que se conta estouro de tempo (57014) por nº de packs.
+    # input (218): o que foi pedido (SQL, colunas, período), para achar a pergunta lenta e a ferramenta que falta.
     try:
         sb.table("mcp_calls").insert({"user_id": user_id, "token_id": token_id, "tool": tool[:80],
-                                      "ok": ok, "duration_ms": ms, "packs": packs, "error": error}).execute()
+                                      "ok": ok, "duration_ms": ms, "packs": packs, "error": error,
+                                      "input": input, "counts_quota": counts_quota}).execute()
     except Exception as exc:  # noqa: BLE001 — registro não derruba a resposta
         logger.warning("[mcp] falha ao registrar chamada: %s", type(exc).__name__)
 
@@ -236,44 +242,46 @@ def _text(obj: Any) -> str:
     return obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
 
 
-async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool, Optional[dict]]:
-    """(texto do resultado, ok, tela). Erro de uso volta como texto com ok=False: o modelo lê e corrige.
-    `tela` é o widget do chat, para o host que desenha MCP Apps (structuredContent)."""
+async def call_tool(sb: Any, user_id: str, name: str, args: Any) -> tuple[str, bool, Optional[dict], bool]:
+    """(texto do resultado, ok, tela, falha nossa). Erro de uso volta como texto com ok=False: o
+    modelo lê e corrige. `tela` é o widget do chat, para o host que desenha MCP Apps
+    (structuredContent). "Falha nossa" (sandbox ocupado, erro interno) não conta na cota."""
     args = dict(args) if isinstance(args, dict) else {}
     if name == "listar_packs":
         packs = await asyncio.to_thread(list_packs, sb, user_id)
-        return _text({"packs": packs}), True, None
+        return _text({"packs": packs}), True, None, False
     try:
         ids = _pack_ids(args.pop("packs", None))
         today = datetime.now(timezone.utc).date()
         period = _period(args, today) if name == "contexto" else None
     except ValueError as exc:
-        return str(exc), False, None
+        return str(exc), False, None, False
     evento = str(args.pop("evento", "") or "").strip() or None
 
     conflicts = await asyncio.to_thread(_conflicts_cached, sb, user_id, ids)
     if conflicts:
         return ("Estes packs compartilham anúncios no mesmo dia (o gasto seria somado duas vezes). "
-                f"Use-os em chamadas separadas. Pares: {conflicts}"), False, None
+                f"Use-os em chamadas separadas. Pares: {conflicts}"), False, None, False
     sc = await asyncio.to_thread(scope_mod.open_scope, sb, user_id, ids, evento, config.CHAT_SCOPE_TTL_S)
     try:
         if sc.is_empty or sc.missing_pack_ids:
             return ("Pack inacessível para este usuário: " + ", ".join(sc.missing_pack_ids or ids)
-                     + ". Use os ids de listar_packs."), False, None
+                     + ". Use os ids de listar_packs."), False, None, False
         if name == "contexto":
             crit = await asyncio.to_thread(criteria_mod.resolve_criteria, sb, user_id, sc.action_key is not None,
                                            {p.pack_id: p.name for p in sc.packs}, sc.owners, period)
             events = await asyncio.to_thread(_events, sb, [p.pack_id for p in sc.packs])
             judgment = await asyncio.to_thread(judgment_tool.setup_line_for, sb, sc)
             text = prompt_mod.mcp_context(sc, period[0], period[1], today, criteria=crit, judgment=judgment)
-            return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True, None
+            return text + "\nEventos de conversão disponíveis nestes packs (valores de `evento`): " + (", ".join(events) or "nenhum") + ".", True, None, False
         outcome = await chat_tools.execute_tool(name, args, sc, sb)
         tela = None
         if outcome.widget and outcome.ok:
             tela = dict(outcome.widget)
             if tela.get("ver_no_manager"):
                 tela["ver_no_manager"] = outcome.payload["ver_no_manager"] = config.FRONTEND_BASE_URL.rstrip("/") + tela["ver_no_manager"]
-        return outcome.tool_result_content(), outcome.ok, (tela if name in UI_TOOLS else None)
+        infra = not outcome.ok and (outcome.error or "").startswith(_INFRA_ERRORS)
+        return outcome.tool_result_content(), outcome.ok, (tela if name in UI_TOOLS else None), infra
     finally:
         await asyncio.to_thread(scope_mod.close_scope, sb, sc.token)
 
@@ -313,6 +321,9 @@ async def handle(message: Any, *, sb: Any, user_id: str, token_id: Optional[str]
         raise McpError(-32601, f"Method not found: {method}")
     except McpError as exc:
         return _err(mid, exc.code, str(exc))
+    except Exception as exc:  # noqa: BLE001 — banco lento/fora (cota, escopo): erro legível, não 500 sem corpo
+        logger.exception("[mcp] %s falhou", method)
+        return _err(mid, -32603, f"Falha temporária no Hookify ({type(exc).__name__}). Tente de novo em alguns segundos.")
 
 
 async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional[str]) -> dict:
@@ -325,15 +336,18 @@ async def _tools_call(params: dict, *, sb: Any, user_id: str, token_id: Optional
                 "isError": True}
     t0 = time.perf_counter()
     try:
-        text, ok, tela = await call_tool(sb, user_id, name, params.get("arguments"))
+        text, ok, tela, infra = await call_tool(sb, user_id, name, params.get("arguments"))
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.exception("[mcp] %s falhou", name)
-        text, ok, tela = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False, None
-    packs = (params.get("arguments") or {}).get("packs") if isinstance(params.get("arguments"), dict) else None
+        text, ok, tela, infra = f"Falha interna no Hookify ({type(exc).__name__}). Tente de novo.", False, None, True
+    args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+    packs = args.get("packs")
+    asked = {k: v for k, v in args.items() if k != "packs"}
     await asyncio.to_thread(log_call, sb, user_id, token_id, name, ok, int((time.perf_counter() - t0) * 1000),
-                            len(packs) if isinstance(packs, list) else None, None if ok else text[:300])
+                            len(packs) if isinstance(packs, list) else None, None if ok else text[:300],
+                            _text(asked)[:INPUT_LOG_CHARS] if asked else None, not infra)
     out = {"content": [{"type": "text", "text": text}], "isError": not ok}
     if tela is not None:
         out["structuredContent"] = tela

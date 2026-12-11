@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from app.core.supabase_retry import with_postgrest_retry
 from app.services.chat import mcp
 
 router = APIRouter(tags=["mcp"])
+logger = logging.getLogger(__name__)
 
 TOKEN_PREFIX = "hkf_"
 MAX_ACTIVE_TOKENS = 10
@@ -49,7 +51,10 @@ def _resolve_token(sb: Any, authorization: Optional[str]) -> dict:
     last = row.get("last_used_at")
     now = datetime.now(timezone.utc)
     if not last or now - datetime.fromisoformat(str(last).replace("Z", "+00:00")) > LAST_USED_EVERY:
-        sb.table("mcp_tokens").update({"last_used_at": now.isoformat()}).eq("id", row["id"]).execute()
+        try:
+            sb.table("mcp_tokens").update({"last_used_at": now.isoformat()}).eq("id", row["id"]).execute()
+        except Exception as exc:  # noqa: BLE001 — "último uso" não derruba a chamada
+            logger.warning("[mcp] falha ao gravar last_used_at: %s", type(exc).__name__)
     return row
 
 
@@ -58,11 +63,21 @@ async def mcp_endpoint(request: Request, authorization: Optional[str] = Header(d
     if not config.CHAT_ENABLED:
         raise HTTPException(503, "O Hookify está em manutenção.")
     sb = get_supabase_service()
-    tok = await asyncio.to_thread(_resolve_token, sb, authorization)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return JSONResponse(mcp._err(None, -32700, "Parse error"), status_code=400)
+    try:
+        tok = await asyncio.to_thread(_resolve_token, sb, authorization)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # Supabase lento (ReadTimeout, 10/12): erro JSON-RPC que o modelo lê, não um 500 sem corpo.
+        logger.warning("[mcp] token não resolvido: %s", type(exc).__name__)
+        msgs = body if isinstance(body, list) else [body]
+        out = [mcp._err(m.get("id") if isinstance(m, dict) else None, -32603,
+                        "Hookify temporariamente indisponível. Tente de novo em alguns segundos.") for m in msgs]
+        return JSONResponse(out if isinstance(body, list) else out[0], status_code=503, headers={"Retry-After": "5"})
     ctx = {"sb": sb, "user_id": str(tok["user_id"]), "token_id": str(tok["id"])}
     if isinstance(body, list):       # lote (protocolo 2025-03-26)
         out = [r for r in [await mcp.handle(m, **ctx) for m in body] if r is not None]
