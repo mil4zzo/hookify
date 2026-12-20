@@ -27,6 +27,7 @@ import {
   BoardGroupItem,
 } from './schemas'
 import { useSessionStore } from '@/lib/store/session'
+import { applyAssignToRow, applyUnassignToRow } from '@/lib/tags/patchRowTags'
 import { useSupabaseAuth } from '@/lib/hooks/useSupabaseAuth'
 import { getCachedPackAds, cachePackAds, removeCachedPackAds } from '@/lib/storage/adsCache'
 import { filterVideoAds } from '@/lib/utils/filterVideoAds'
@@ -1027,16 +1028,10 @@ export const useAssignTags = () => {
     mutationFn: ({ tags, adNames, packIds }: { tags: TagItem[]; adNames: string[]; packIds?: string[] }) =>
       api.tags.assign(tags.map((t) => t.id), adNames, packIds ?? []),
     onSuccess: (_result, { tags, adNames, packIds }) => {
-      const targets = new Set(adNames)
-      const packs = new Set(packIds ?? [])
-      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) => {
-        // A linha mostra a uniao das tags dos packs dela: marcar em qualquer um deles aparece.
-        if (!targets.has(adName) || !rowPackIds.some((p) => packs.has(p))) return current
-        const missing = tags.filter((t) => !current.some((c) => c.id === t.id))
-        if (missing.length === 0) return current
-        const merged = [...current, ...missing.map((t) => ({ id: t.id, name: t.name, color: t.color }))]
-        return merged.sort((a, b) => a.name.localeCompare(b.name))
-      })
+      const op = { tags, adNames, packIds: packIds ?? [] }
+      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) =>
+        applyAssignToRow(current, adName, rowPackIds, op),
+      )
       queryClient.invalidateQueries({ queryKey: tagQueryKeys.all })
     },
     onError: (error) => showError(error),
@@ -1049,16 +1044,10 @@ export const useUnassignTags = () => {
     mutationFn: ({ tags, adNames, packIds }: { tags: TagItem[]; adNames: string[]; packIds?: string[] }) =>
       api.tags.unassign(tags.map((t) => t.id), adNames, packIds ?? []),
     onSuccess: (_result, { tags, adNames, packIds }) => {
-      const targets = new Set(adNames)
-      const removing = new Set(tags.map((t) => t.id))
-      const packs = new Set(packIds ?? [])
-      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) => {
-        // So some da linha quando TODOS os packs dela foram desmarcados: se sobrar um
-        // pack com a tag, a uniao ainda a mostra (o refetch acerta o resto).
-        if (!targets.has(adName) || rowPackIds.length === 0 || !rowPackIds.every((p) => packs.has(p))) return current
-        const next = current.filter((t) => !removing.has(t.id))
-        return next.length === current.length ? current : next
-      })
+      const op = { tags, adNames, packIds: packIds ?? [] }
+      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) =>
+        applyUnassignToRow(current, adName, rowPackIds, op),
+      )
       queryClient.invalidateQueries({ queryKey: tagQueryKeys.all })
     },
     onError: (error) => showError(error),

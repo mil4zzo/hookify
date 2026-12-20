@@ -56,6 +56,10 @@ class _DB:
 def db(monkeypatch):
     fake = _DB()
     monkeypatch.setattr(tags_route, "_client_for", lambda *_a, **_k: fake)
+    # Por padrao todo criativo existe em todos os packs; os testes que importam trocam isto.
+    monkeypatch.setattr(
+        tags_route, "_existing_pairs", lambda _o, names, packs: {(n, p) for n in names for p in packs}
+    )
     monkeypatch.setattr(
         tags_route,
         "resolve_entity_pack_scope",
@@ -100,3 +104,36 @@ def test_sem_escopo_nao_grava(monkeypatch, db):
 def test_pack_ids_e_obrigatorio():
     with pytest.raises(ValidationError):
         tags_route.TagAssignment(tag_ids=[TAG], ad_names=["A"], pack_ids=[])
+
+
+def test_assign_pula_pack_onde_o_criativo_nao_existe(monkeypatch, db):
+    # A existe so em P1; B existe so em P2.
+    monkeypatch.setattr(tags_route, "_existing_pairs", lambda *_a: {("A", "P1"), ("B", "P2")})
+    payload = tags_route.TagAssignment(tag_ids=[TAG], ad_names=["A", "B"], pack_ids=["P1", "P2"])
+    tags_route.assign_tags(payload, user=USER)
+
+    (_, _, (rows, _), _) = next(c for c in db.calls if c[0] == "ad_tags")
+    assert {(r["pack_id"], r["ad_name"]) for r in rows} == {("P1", "A"), ("P2", "B")}
+
+
+def test_assign_sem_nenhum_par_existente_nao_grava(monkeypatch, db):
+    monkeypatch.setattr(tags_route, "_existing_pairs", lambda *_a: set())
+    payload = tags_route.TagAssignment(tag_ids=[TAG], ad_names=["A"], pack_ids=["P1"])
+    with pytest.raises(HTTPException) as exc:
+        tags_route.assign_tags(payload, user=USER)
+    assert exc.value.status_code == 404
+    assert not any(c[0] == "ad_tags" for c in db.calls)
+
+
+def test_existing_pairs_cruza_nome_e_pack_e_ignora_pack_fora_do_pedido(monkeypatch):
+    monkeypatch.setattr(tags_route, "get_supabase_service", lambda: object())
+    monkeypatch.setattr(
+        tags_route.supabase_repo,
+        "_fetch_all_paginated",
+        lambda *_a, **_k: [
+            {"ad_name": "A", "pack_ids": ["P1", "P9"]},  # P9 nao foi pedido
+            {"ad_name": " B ", "pack_ids": ["P2"]},
+            {"ad_name": "", "pack_ids": ["P1"]},
+        ],
+    )
+    assert tags_route._existing_pairs(OWNER, ["A", "B"], ["P1", "P2"]) == {("A", "P1"), ("B", "P2")}

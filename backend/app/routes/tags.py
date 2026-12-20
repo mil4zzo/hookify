@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from app.core.auth import get_current_user
 from app.core.supabase_client import get_supabase_for_user, get_supabase_service
 from app.core.supabase_retry import with_postgrest_retry
+from app.services import supabase_repo
 from app.services.pack_access import (
     resolve_entity_pack_scope,
     resolve_pack_silo,
@@ -322,10 +323,6 @@ def _resolve_marking_scope(user: Dict[str, Any], ad_names: List[str], pack_ids: 
 
     Sem escopo (nenhum pack com papel de escrita, ou nenhum nome neles) nao ha onde
     gravar: 404. Antes caia no silo do ator sem pack, o que agora nao existe.
-
-    shortcut: o par (nome, pack) nao e conferido um a um — um nome marcado num pack
-    onde nao existe fica invisivel. O Manager manda os packs da PROPRIA linha; migrar
-    para conferencia por par se algum cliente passar a mandar a selecao inteira.
     """
     scope = resolve_entity_pack_scope(
         actor_id=str(user["user_id"]),
@@ -339,6 +336,37 @@ def _resolve_marking_scope(user: Dict[str, Any], ad_names: List[str], pack_ids: 
     return scope.owner_id, scope.is_guest, list(scope.allowed_ids), list(scope.pack_ids)
 
 
+def _existing_pairs(owner_id: str, ad_names: List[str], pack_ids: List[str]) -> Set[tuple]:
+    """Pares (criativo, pack) que existem de fato no silo do dono.
+
+    O escopo acima so prova que cada nome existe em ALGUM dos packs e que o ator pode
+    escrever em cada pack — nao que o nome existe naquele pack. Sem esta conferencia,
+    um cliente que mandasse a selecao inteira gravaria marcas em packs onde o criativo
+    nao existe (invisiveis agora, mas que apareceriam se o nome surgisse la depois).
+    Pagina por `ad_id` (PK com user_id): o fan-out por nome passa de 1000 linhas.
+    """
+    sb = get_supabase_service()
+    wanted = set(pack_ids)
+    pairs: Set[tuple] = set()
+    for i in range(0, len(ad_names), 200):
+        batch = ad_names[i : i + 200]
+        rows = supabase_repo._fetch_all_paginated(
+            sb,
+            "ads",
+            "ad_name,pack_ids",
+            lambda q, b=batch: q.eq("user_id", owner_id)
+            .in_("ad_name", b)
+            .overlaps("pack_ids", list(pack_ids))
+            .order("ad_id"),
+        )
+        for r in rows:
+            name = str(r.get("ad_name") or "").strip()
+            for pid in r.get("pack_ids") or []:
+                if name and pid in wanted:
+                    pairs.add((name, pid))
+    return pairs
+
+
 @router.post("/assign")
 def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[str, Any]:
     """Aplica N tags a M criativos em P packs. Idempotente: reaplicar nao duplica nem falha."""
@@ -348,6 +376,7 @@ def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[
     sb = _client_for(user, is_guest)
     tag_ids = _valid_tag_ids(sb, payload.tag_ids, owner_id)
 
+    pairs = _existing_pairs(owner_id, ad_names, pack_ids)
     rows = [
         {
             "user_id": owner_id,          # silo (dono do pack)
@@ -359,7 +388,10 @@ def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[
         for tag_id in tag_ids
         for pack_id in pack_ids
         for ad_name in ad_names
+        if (ad_name, pack_id) in pairs
     ]
+    if not rows:
+        raise HTTPException(status_code=404, detail="Nenhum criativo da selecao pertence ao pack.")
 
     for i in range(0, len(rows), UPSERT_BATCH):
         batch = rows[i : i + UPSERT_BATCH]
