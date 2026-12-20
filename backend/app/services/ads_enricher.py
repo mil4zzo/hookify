@@ -214,14 +214,12 @@ class AdsEnricher:
         if not existing_ads_map:
             return raw_data
 
-        fixed_fields = (
-            "account_id",
-            "campaign_id",
-            "campaign_name",
-            "adset_id",
-            "adset_name",
-            "ad_name",
-        )
+        fixed_fields = ("account_id", "campaign_id", "adset_id")
+        # Nome NAO e fixo: renomear no gerenciador e legitimo e o /insights ja traz o nome
+        # atual (inclusive em dia anterior a renomeacao). O do banco so cobre nome vazio.
+        # Antes os nomes eram fixos aqui e congelavam no primeiro refresh (EI.34, 12/2026:
+        # campanha reaproveitada seguia "EUINVESTIDOR32" com o Meta ja em "...34").
+        name_fields = ("campaign_name", "adset_name", "ad_name")
 
         for ad in raw_data:
             ad_id = str(ad.get("ad_id") or "").strip()
@@ -235,6 +233,9 @@ class AdsEnricher:
                 existing_value = existing_ad.get(field)
                 if existing_value not in (None, ""):
                     ad[field] = existing_value
+            for field in name_fields:
+                if ad.get(field) in (None, "") and existing_ad.get(field) not in (None, ""):
+                    ad[field] = existing_ad.get(field)
 
             ad["creative"] = self._hydrate_creative_from_existing(existing_ad)
             if existing_ad.get("primary_video_id"):

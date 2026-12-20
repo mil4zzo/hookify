@@ -61,6 +61,27 @@ def test_refresh_hidrata_data_ja_persistida_de_ad_arquivado():
     assert result["data"][0]["meta_created_time"] == "2026-03-10T09:00:00-0300"
 
 
+def test_refresh_usa_o_nome_atual_do_meta_e_nao_o_do_banco():
+    """Renomear no gerenciador tem de chegar: o nome do /insights vence o gravado em `ads`.
+    O gravado so cobre nome vazio; ID continua vindo do banco."""
+    raw = [
+        {"ad_id": "111", "ad_name": "ADOI04 novo", "campaign_name": "[EUINVESTIDOR34]", "adset_name": "Conj novo", "campaign_id": "c1"},
+        {"ad_id": "222", "ad_name": "", "campaign_name": None, "adset_name": "Conj B"},
+    ]
+    existing = {
+        "111": {"ad_id": "111", "ad_name": "ADNI04 velho", "campaign_name": "[EUINVESTIDOR32]", "adset_name": "Conj velho", "campaign_id": "c1"},
+        "222": {"ad_id": "222", "ad_name": "Nome guardado", "campaign_name": "Camp guardada", "adset_name": "Conj B velho"},
+    }
+
+    result = _enrich_offline(_enricher(), raw, [], is_refresh=True, existing_ads_map=existing)
+
+    by_id = {ad["ad_id"]: ad for ad in result["data"]}
+    assert (by_id["111"]["ad_name"], by_id["111"]["campaign_name"], by_id["111"]["adset_name"]) == (
+        "ADOI04 novo", "[EUINVESTIDOR34]", "Conj novo")
+    assert (by_id["222"]["ad_name"], by_id["222"]["campaign_name"], by_id["222"]["adset_name"]) == (
+        "Nome guardado", "Camp guardada", "Conj B")
+
+
 def test_valor_fresco_do_inventario_vence_o_do_banco():
     raw = [{"ad_id": "111", "ad_name": "A"}]
     existing = {"111": {"ad_id": "111", "meta_created_time": "2020-01-01T00:00:00-0300"}}

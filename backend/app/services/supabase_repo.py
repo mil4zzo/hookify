@@ -1880,6 +1880,7 @@ def upsert_ad_metrics(
     def _write(b: List[Dict[str, Any]]) -> Dict[str, Any]:
         # 212: insere a linha nova e só regrava a que mudou (o refresh reenvia ~8 dias,
         # quase todos idênticos ao gravado). Mesmas colunas/RLS do upsert direto.
+        # 220: anúncio renomeado no Meta leva o nome novo aos dias antigos do MESMO pack.
         return sb.rpc("upsert_ad_metrics_changed", {"p_rows": b}).execute().data or {}
 
     for batch_idx in range(0, total_rows, batch_size):
@@ -1893,7 +1894,8 @@ def upsert_ad_metrics(
             )
             logger.info(
                 f"[UPSERT_AD_METRICS] Lote {batch_num}/{total_batches} processado com sucesso ({len(batch)} registros: "
-                f"{res.get('inserted', '?')} novos, {res.get('updated', '?')} mudaram)"
+                f"{res.get('inserted', '?')} novos, {res.get('updated', '?')} mudaram, "
+                f"{res.get('renamed', 0)} dias antigos renomeados)"
             )
             # Chamar callback ANTES do delay para feedback imediato
             if on_batch_progress:

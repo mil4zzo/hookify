@@ -241,7 +241,8 @@ SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), :'w0') AS wal_new,
 SELECT pg_temp.expect('A1.estado-igual', :'e_new', :'e_old');
 SELECT pg_temp.expect('A2.rollup-igual', :'r_new', :'r_old');
 SELECT pg_temp.expect('A3.retorno', (:'res'::jsonb)::text,
-  jsonb_build_object('inserted', :a_novas, 'updated', :a_mudam, 'sent', :a_total + :a_novas)::text);
+  -- 220: "renamed" 0 — sem renomeação no payload, o passo 0 não escreve nada.
+  jsonb_build_object('inserted', :a_novas, 'updated', :a_mudam, 'renamed', 0, 'sent', :a_total + :a_novas)::text);
 SELECT pg_temp.expect('A4.carimbo-antigo-em-todas', :'c_old', (:a_total + :a_novas)::text);
 SELECT pg_temp.expect('A5.carimbo-novo-so-nas-mudadas', :'c_new', (:a_mudam + :a_novas)::text);
 
