@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict gyfs8Oy9bzTVvlRVuagPu4NtS4KQN9sYe2rK3oeQTZGkg9k5SdushSGT7aqmQSM
+\restrict t8GObdsTaW5zKCsh00Cvgx4YCh7w2xDbTHSllRKopclnnRgZuN5qvQrpJyp8Kow
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.6
@@ -17148,12 +17148,16 @@ begin
   ),
   tg_by_name as materialized (
     -- v139: tags do SILO DO PACK.
+    -- 219: a marcação é do (pack, criativo). Cada elemento leva o pack em que foi feita
+    -- (`p`); o desconto por pack acontece na linha, que conhece os packs dela.
     select atg.ad_name as name_key,
-           jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'color', t.color) order by t.name, t.id) as tags
+           jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'color', t.color, 'p', atg.pack_id)
+                     order by t.name, t.id, atg.pack_id) as tags
     from name_keys n
     join public.ad_tags atg
       on atg.user_id = any(v_owners)
      and atg.ad_name = n.name_key
+     and atg.pack_id = any(v_pack_universe)
     join public.tags t on t.id = atg.tag_id and t.user_id = atg.user_id
     group by atg.ad_name
   ),
@@ -17249,7 +17253,17 @@ begin
       g.meta_created_min,
       coalesce(nullif(g.ra_thumbnail_url, ''), nullif(g.ra_first_video_thumb, '')) as thumbnail,
       coalesce(nullif(g.ra_thumb_storage_path, ''), g.any_thumb_storage_path) as thumb_storage_path,
-      coalesce(nd.o -> 'tg', '[]'::jsonb) as tags,
+      -- 219: so as tags marcadas nos packs DESTA linha (pack_mask). Um criativo com o
+      -- mesmo nome em outro pack nao empresta as tags dele. A linha que junta dois packs
+      -- (selecao com os dois) mostra a uniao, como o resto da linha mostra a soma.
+      coalesce((
+        select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name, 'color', x.color) order by x.name, x.id)
+        from (
+          select distinct e ->> 'id' as id, e ->> 'name' as name, e -> 'color' as color
+          from jsonb_array_elements(coalesce(nd.o -> 'tg', '[]'::jsonb)) e
+          where get_bit(g.pack_mask, array_position(v_pack_universe, (e ->> 'p')::uuid) - 1) = 1
+        ) x
+      ), '[]'::jsonb) as tags,
       -- v132: o que a rota hidratava com 15 requisições e 13,7 mil linhas por carga
       -- (medido) agora vem daqui. Só nos níveis de criativo/anúncio, como a hidratação
       -- fazia (num nível de conjunto/campanha o "ad_name" é o nome do pai).
@@ -20720,6 +20734,7 @@ CREATE TABLE public.ad_tags (
     ad_name text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     created_by uuid,
+    pack_id uuid NOT NULL,
     CONSTRAINT ad_tags_ad_name_not_blank CHECK ((btrim(ad_name) <> ''::text))
 );
 
@@ -20730,7 +20745,7 @@ ALTER TABLE public.ad_tags OWNER TO postgres;
 -- Name: TABLE ad_tags; Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON TABLE public.ad_tags IS 'Marcacao tag <-> criativo. Chaveada por ad_name (criativo), nao ad_id, e sem FK para ads: a tag sobrevive ao anuncio sumir da Meta.';
+COMMENT ON TABLE public.ad_tags IS 'Marcacao tag <-> criativo NO PACK. Chaveada por (pack, ad_name): o mesmo nome em outro pack e outro criativo e nao herda a tag. Sem FK para ads: a tag sobrevive ao anuncio sumir da Meta.';
 
 
 --
@@ -20738,6 +20753,13 @@ COMMENT ON TABLE public.ad_tags IS 'Marcacao tag <-> criativo. Chaveada por ad_n
 --
 
 COMMENT ON COLUMN public.ad_tags.created_by IS 'Quem aplicou a marcacao. user_id e o SILO (dono do pack); created_by e o ATOR. Num pack compartilhado sao pessoas diferentes, e este e o unico registro dessa autoria.';
+
+
+--
+-- Name: COLUMN ad_tags.pack_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.ad_tags.pack_id IS 'Pack em que a marcacao foi feita. Apagar o pack apaga as marcacoes.';
 
 
 --
@@ -21367,7 +21389,10 @@ CREATE TABLE public.mcp_calls (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     packs smallint,
     error text,
-    CONSTRAINT mcp_calls_error_check CHECK ((char_length(error) <= 300))
+    input text,
+    counts_quota boolean DEFAULT true NOT NULL,
+    CONSTRAINT mcp_calls_error_check CHECK ((char_length(error) <= 300)),
+    CONSTRAINT mcp_calls_input_check CHECK ((char_length(input) <= 4000))
 );
 
 
@@ -21841,7 +21866,7 @@ ALTER TABLE ONLY public.ad_sheet_integrations
 --
 
 ALTER TABLE ONLY public.ad_tags
-    ADD CONSTRAINT ad_tags_pkey PRIMARY KEY (user_id, tag_id, ad_name);
+    ADD CONSTRAINT ad_tags_pkey PRIMARY KEY (user_id, pack_id, tag_id, ad_name);
 
 
 --
@@ -22294,6 +22319,13 @@ CREATE UNIQUE INDEX ad_sheet_integrations_owner_pack_unique ON public.ad_sheet_i
 --
 
 CREATE INDEX ad_sheet_integrations_pack_id_idx ON public.ad_sheet_integrations USING btree (pack_id);
+
+
+--
+-- Name: ad_tags_pack_id_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX ad_tags_pack_id_idx ON public.ad_tags USING btree (pack_id);
 
 
 --
@@ -22967,6 +22999,14 @@ ALTER TABLE ONLY public.ad_performance_daily
 
 ALTER TABLE ONLY public.ad_sheet_integrations
     ADD CONSTRAINT ad_sheet_integrations_pack_id_fkey FOREIGN KEY (pack_id) REFERENCES public.packs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: ad_tags ad_tags_pack_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.ad_tags
+    ADD CONSTRAINT ad_tags_pack_id_fkey FOREIGN KEY (pack_id) REFERENCES public.packs(id) ON DELETE CASCADE;
 
 
 --
@@ -25121,5 +25161,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON T
 -- PostgreSQL database dump complete
 --
 
-\unrestrict gyfs8Oy9bzTVvlRVuagPu4NtS4KQN9sYe2rK3oeQTZGkg9k5SdushSGT7aqmQSM
+\unrestrict t8GObdsTaW5zKCsh00Cvgx4YCh7w2xDbTHSllRKopclnnRgZuN5qvQrpJyp8Kow
 

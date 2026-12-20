@@ -137,6 +137,7 @@ Integrações com Google Sheets para importar leadscores via planilha.
 | ad_name | text | NOT NULL |
 | created_at | timestamp | NOT NULL, DEFAULT |
 | created_by | uuid |  |
+| pack_id | uuid | NOT NULL |
 
 ---
 
@@ -399,6 +400,8 @@ Jobs assíncronos de longa duração (ex: criação em lote de anúncios).
 | created_at | timestamp | NOT NULL, DEFAULT |
 | packs | smallint |  |
 | error | text |  |
+| input | text |  |
+| counts_quota | boolean | NOT NULL, DEFAULT |
 
 ---
 
@@ -632,4 +635,4 @@ Preferências e configurações personalizadas por usuário.
 
 ---
 
-*Gerado em: 2026-12-08 — via `supabase/generate_schema_map.py`*
+*Gerado em: 2026-12-20 — via `supabase/generate_schema_map.py`*
