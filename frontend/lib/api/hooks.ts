@@ -905,10 +905,14 @@ export const tagQueryKeys = {
   all: ['tags', 'list'] as const,
 }
 
-/** Aplica `mutate` nas tags de toda linha de rankings ja cacheada. */
+/**
+ * Aplica `mutate` nas tags de toda linha de rankings ja cacheada.
+ * `rowPackIds` sao os packs da linha: a marcacao e por (pack, criativo), entao quem
+ * chama decide se aquela linha e alcancada pelos packs da operacao.
+ */
 function patchCachedRankingTags(
   queryClient: ReturnType<typeof useQueryClient>,
-  mutate: (tags: RankingsRowTag[], adName: string) => RankingsRowTag[],
+  mutate: (tags: RankingsRowTag[], adName: string, rowPackIds: string[]) => RankingsRowTag[],
 ) {
   // O patch só alcança o que está em memória; o disco dos outros períodos, não.
   markAnalyticsChanged('all')
@@ -924,7 +928,8 @@ function patchCachedRankingTags(
       if (!adName) return row
 
       const current = Array.isArray(row.tags) ? (row.tags as RankingsRowTag[]) : []
-      const next = mutate(current, adName)
+      const rowPackIds = Array.isArray(row.pack_ids) ? (row.pack_ids as string[]) : []
+      const next = mutate(current, adName, rowPackIds)
       if (next === current) return row
 
       touched = true
@@ -1021,10 +1026,12 @@ export const useAssignTags = () => {
   return useMutation({
     mutationFn: ({ tags, adNames, packIds }: { tags: TagItem[]; adNames: string[]; packIds?: string[] }) =>
       api.tags.assign(tags.map((t) => t.id), adNames, packIds ?? []),
-    onSuccess: (_result, { tags, adNames }) => {
+    onSuccess: (_result, { tags, adNames, packIds }) => {
       const targets = new Set(adNames)
-      patchCachedRankingTags(queryClient, (current, adName) => {
-        if (!targets.has(adName)) return current
+      const packs = new Set(packIds ?? [])
+      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) => {
+        // A linha mostra a uniao das tags dos packs dela: marcar em qualquer um deles aparece.
+        if (!targets.has(adName) || !rowPackIds.some((p) => packs.has(p))) return current
         const missing = tags.filter((t) => !current.some((c) => c.id === t.id))
         if (missing.length === 0) return current
         const merged = [...current, ...missing.map((t) => ({ id: t.id, name: t.name, color: t.color }))]
@@ -1041,11 +1048,14 @@ export const useUnassignTags = () => {
   return useMutation({
     mutationFn: ({ tags, adNames, packIds }: { tags: TagItem[]; adNames: string[]; packIds?: string[] }) =>
       api.tags.unassign(tags.map((t) => t.id), adNames, packIds ?? []),
-    onSuccess: (_result, { tags, adNames }) => {
+    onSuccess: (_result, { tags, adNames, packIds }) => {
       const targets = new Set(adNames)
       const removing = new Set(tags.map((t) => t.id))
-      patchCachedRankingTags(queryClient, (current, adName) => {
-        if (!targets.has(adName)) return current
+      const packs = new Set(packIds ?? [])
+      patchCachedRankingTags(queryClient, (current, adName, rowPackIds) => {
+        // So some da linha quando TODOS os packs dela foram desmarcados: se sobrar um
+        // pack com a tag, a uniao ainda a mostra (o refetch acerta o resto).
+        if (!targets.has(adName) || rowPackIds.length === 0 || !rowPackIds.every((p) => packs.has(p))) return current
         const next = current.filter((t) => !removing.has(t.id))
         return next.length === current.length ? current : next
       })

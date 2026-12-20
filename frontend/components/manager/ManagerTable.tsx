@@ -1365,13 +1365,13 @@ export function ManagerTable({ ads, groupByAdName = true, activeTab, onTabChange
   const bulkTagSelection = useMemo(() => {
     if (!canBulkTag) return [];
     const seen = new Set<string>();
-    const out: { adName: string; tags: RankingsRowTag[] }[] = [];
+    const out: { adName: string; tags: RankingsRowTag[]; packIds: string[] }[] = [];
     for (const row of table.getSelectedRowModel().rows) {
       const original = row.original as RankingsItem;
       const adName = String(original?.ad_name ?? original?.group_key ?? "").trim();
       if (!adName || seen.has(adName)) continue;
       seen.add(adName);
-      out.push({ adName, tags: original.tags ?? [] });
+      out.push({ adName, tags: original.tags ?? [], packIds: original.pack_ids ?? [] });
     }
     return out;
   }, [canBulkTag, table, rowSelection, data]);

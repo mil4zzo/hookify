@@ -61,13 +61,25 @@ export function TagChip({
  *
  * O clique não pode subir: a linha inteira abre o drill do anúncio.
  */
-export function TagsCell({ adName, tags }: { adName: string; tags: RankingsRowTag[] }) {
+export function TagsCell({
+  adName,
+  tags,
+  rowPackIds,
+}: {
+  adName: string;
+  tags: RankingsRowTag[];
+  /** Packs DESTA linha: a marcação é do (pack, criativo), não do nome. */
+  rowPackIds?: string[] | null;
+}) {
   const t = useTranslations("manager.tags");
   const [open, setOpen] = useState(false);
   const assign = useAssignTags();
   const unassign = useUnassignTags();
   const createTag = useCreateTag();
-  const { packIds } = useTagScope();
+  const { packIds: scopePackIds } = useTagScope();
+  // A tag nasce no silo da seleção, mas é MARCADA nos packs da linha. Sem packs na
+  // linha, cai na seleção inteira (não existe linha sem pack no Manager hoje).
+  const packIds = rowPackIds && rowPackIds.length > 0 ? rowPackIds : scopePackIds;
 
   const appliedIds = useMemo(() => new Set(tags.map((t) => t.id)), [tags]);
 
@@ -82,7 +94,7 @@ export function TagsCell({ adName, tags }: { adName: string; tags: RankingsRowTa
   // dropdown fecharia assim que a tag fosse criada e a linha ficaria um instante
   // sem o chip — o mesmo flicker de "parece que deu errado".
   const handleCreate = async (name: string, color: TagColor) => {
-    const created = await createTag.mutateAsync({ name, color, packIds });
+    const created = await createTag.mutateAsync({ name, color, packIds: scopePackIds });
     if (created?.data) await assign.mutateAsync({ tags: [created.data], adNames: [adName], packIds });
   };
 

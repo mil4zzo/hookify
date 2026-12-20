@@ -30,8 +30,8 @@ const stagedName = (tag: StagedTag) => (isDraft(tag) ? tag.draftName : tag.name)
 interface BulkTagDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Criativos selecionados: nome + as tags que cada um já tem. */
-  selection: { adName: string; tags: RankingsRowTag[] }[];
+  /** Criativos selecionados: nome + as tags que cada um já tem + os packs da linha. */
+  selection: { adName: string; tags: RankingsRowTag[]; packIds: string[] }[];
   onApplied?: () => void;
 }
 
@@ -60,6 +60,20 @@ export function BulkTagDialog({ open, onOpenChange, selection, onApplied }: Bulk
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const adNames = useMemo(() => selection.map((s) => s.adName), [selection]);
+
+  // A marcação é do (pack, criativo): cada linha vai para os packs DELA. Linhas com o
+  // mesmo conjunto de packs viajam juntas — na prática, uma chamada só.
+  const targetGroups = useMemo(() => {
+    const groups = new Map<string, { adNames: string[]; packIds: string[] }>();
+    for (const item of selection) {
+      const packs = item.packIds.length > 0 ? item.packIds : packIds;
+      const key = [...packs].sort().join(",");
+      const group = groups.get(key) ?? { adNames: [], packIds: packs };
+      group.adNames.push(item.adName);
+      groups.set(key, group);
+    }
+    return Array.from(groups.values());
+  }, [selection, packIds]);
 
   // Quantos da seleção já têm cada tag. Alimenta o "em 3 de 12" no dropdown e
   // define quais tags o modo "Remover" pode oferecer.
@@ -106,7 +120,9 @@ export function BulkTagDialog({ open, onOpenChange, selection, onApplied }: Bulk
       if (mode === "remove") {
         // Draft não existe no modo remover — nada a criar.
         const tags = staged.filter((t): t is TagItem => !isDraft(t));
-        if (tags.length > 0) await unassign.mutateAsync({ tags, adNames, packIds });
+        if (tags.length > 0) {
+          for (const group of targetGroups) await unassign.mutateAsync({ tags, ...group });
+        }
       } else {
         // As tags novas nascem só agora: quem desistiu no meio não deixou lixo.
         const resolved: TagItem[] = [];
@@ -123,7 +139,9 @@ export function BulkTagDialog({ open, onOpenChange, selection, onApplied }: Bulk
           });
           if (created?.data) resolved.push(created.data);
         }
-        if (resolved.length > 0) await assign.mutateAsync({ tags: resolved, adNames, packIds });
+        if (resolved.length > 0) {
+          for (const group of targetGroups) await assign.mutateAsync({ tags: resolved, ...group });
+        }
       }
       onApplied?.();
       onOpenChange(false);
@@ -195,6 +213,8 @@ export function BulkTagDialog({ open, onOpenChange, selection, onApplied }: Bulk
             // "Criar" não existe ao remover: não se remove o que não existe.
             createMode={mode === "remove" ? "off" : "draft"}
             onSelect={(tag) => setStaged((prev) => [...prev, tag])}
+            // Tag excluída não pode seguir na fila do "Adicionar": o envio daria 404.
+            onDeleted={(tag) => setStaged((prev) => prev.filter((s) => isDraft(s) || s.id !== tag.id))}
             onCreateDraft={(name) =>
               setStaged((prev) =>
                 prev.some((t) => stagedName(t).toLowerCase() === name.toLowerCase())

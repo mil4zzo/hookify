@@ -1,8 +1,10 @@
 """Tags de criativo.
 
-A tag e do CRIATIVO (ad_name), nunca do anuncio (ad_id): o Manager agrupa por
-nome e o fan-out medido e de ~34 ad_ids por nome. Marcar por ad_id faria a tag
-faltar nas outras 33 linhas do mesmo criativo. Ver migration 116.
+A marcacao e do CRIATIVO (ad_name) NO PACK, nunca do anuncio (ad_id): o Manager
+agrupa por nome e o fan-out medido e de ~34 ad_ids por nome. Marcar por ad_id faria
+a tag faltar nas outras 33 linhas do mesmo criativo (migration 116). E o mesmo nome
+em outro pack e outro criativo: a chave inclui o pack (migration 219), senao marcar
+AD01 no pack A marcava o AD01 do pack B. A TAG (o vocabulario) segue sendo do silo.
 
 A tag e do SILO DO PACK, nao de quem olha (migration 139). Num pack compartilhado
 qualquer editor marca e todos veem a mesma coisa — que e como a transcricao ja
@@ -80,7 +82,9 @@ class TagUpdate(BaseModel):
 class TagAssignment(BaseModel):
     tag_ids: List[str] = Field(min_length=1)
     ad_names: List[str] = Field(min_length=1)
-    pack_ids: List[str] = Field(default_factory=list)
+    # Os packs ONDE marcar, e nao o contexto de tela: o cliente manda os packs da
+    # propria linha (`pack_ids` do Manager). Obrigatorio — sem pack nao ha onde gravar.
+    pack_ids: List[str] = Field(min_length=1)
 
 
 def _clean_name(raw: str) -> str:
@@ -283,7 +287,11 @@ def delete_tag(
     pack_ids: List[str] = Query(default_factory=list),
     user=Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """Apaga a tag e, por ON DELETE CASCADE, todas as suas marcacoes."""
+    """Apaga a tag e, por ON DELETE CASCADE, todas as suas marcacoes — em TODOS os packs.
+
+    A tag e do silo (vocabulario compartilhado entre os packs do dono), entao apagar e
+    uma operacao do silo, nao do pack em que o usuario estava olhando.
+    """
     silo = resolve_pack_silo(user["user_id"], pack_ids, roles=WRITE_ROLES)
     sb = _client_for(user, silo.is_guest)
     try:
@@ -305,14 +313,19 @@ def delete_tag(
 
 
 def _resolve_marking_scope(user: Dict[str, Any], ad_names: List[str], pack_ids: List[str]):
-    """Silo + criativos autorizados para marcar/desmarcar.
+    """Silo, criativos e packs autorizados para marcar/desmarcar.
 
     Ancora em resolve_entity_pack_scope("adname"): ele confere o papel no pack E
-    que os nomes realmente pertencem aquele pack dentro do silo do dono. Um
-    pack_id forjado nao passa no primeiro; um ad_name alheio nao passa no segundo.
+    que os nomes realmente pertencem a algum desses packs dentro do silo do dono.
+    Um pack_id forjado nao passa no primeiro; um ad_name alheio nao passa no segundo.
     Dois donos distintos na selecao -> 409 vindo de la.
 
-    Sem contexto de pack ele devolve None; ai a operacao e no silo do proprio ator.
+    Sem escopo (nenhum pack com papel de escrita, ou nenhum nome neles) nao ha onde
+    gravar: 404. Antes caia no silo do ator sem pack, o que agora nao existe.
+
+    shortcut: o par (nome, pack) nao e conferido um a um — um nome marcado num pack
+    onde nao existe fica invisivel. O Manager manda os packs da PROPRIA linha; migrar
+    para conferencia por par se algum cliente passar a mandar a selecao inteira.
     """
     scope = resolve_entity_pack_scope(
         actor_id=str(user["user_id"]),
@@ -321,18 +334,16 @@ def _resolve_marking_scope(user: Dict[str, Any], ad_names: List[str], pack_ids: 
         pack_ids=pack_ids,
         roles=WRITE_ROLES,
     )
-    if scope is None:
-        return str(user["user_id"]), False, ad_names
-    return scope.owner_id, scope.is_guest, list(scope.allowed_ids)
+    if scope is None or not scope.allowed_ids:
+        raise HTTPException(status_code=404, detail="Nenhum criativo da selecao pertence ao pack.")
+    return scope.owner_id, scope.is_guest, list(scope.allowed_ids), list(scope.pack_ids)
 
 
 @router.post("/assign")
 def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[str, Any]:
-    """Aplica N tags a M criativos. Idempotente: reaplicar nao duplica nem falha."""
+    """Aplica N tags a M criativos em P packs. Idempotente: reaplicar nao duplica nem falha."""
     requested = _clean_ad_names(payload.ad_names)
-    owner_id, is_guest, ad_names = _resolve_marking_scope(user, requested, payload.pack_ids)
-    if not ad_names:
-        raise HTTPException(status_code=404, detail="Nenhum criativo da selecao pertence ao pack.")
+    owner_id, is_guest, ad_names, pack_ids = _resolve_marking_scope(user, requested, payload.pack_ids)
 
     sb = _client_for(user, is_guest)
     tag_ids = _valid_tag_ids(sb, payload.tag_ids, owner_id)
@@ -340,11 +351,13 @@ def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[
     rows = [
         {
             "user_id": owner_id,          # silo (dono do pack)
+            "pack_id": pack_id,
             "tag_id": tag_id,
             "ad_name": ad_name,
             "created_by": str(user["user_id"]),  # ator: a autoria que o silo perde
         }
         for tag_id in tag_ids
+        for pack_id in pack_ids
         for ad_name in ad_names
     ]
 
@@ -354,7 +367,7 @@ def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[
             with_postgrest_retry(
                 "tags.assign[%d]" % i,
                 lambda b=batch: sb.table("ad_tags")
-                .upsert(b, on_conflict="user_id,tag_id,ad_name", ignore_duplicates=True)
+                .upsert(b, on_conflict="user_id,pack_id,tag_id,ad_name", ignore_duplicates=True)
                 .execute(),
             )
         except Exception as e:
@@ -367,9 +380,7 @@ def assign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[
 @router.post("/unassign")
 def unassign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dict[str, Any]:
     requested = _clean_ad_names(payload.ad_names)
-    owner_id, is_guest, ad_names = _resolve_marking_scope(user, requested, payload.pack_ids)
-    if not ad_names:
-        raise HTTPException(status_code=404, detail="Nenhum criativo da selecao pertence ao pack.")
+    owner_id, is_guest, ad_names, pack_ids = _resolve_marking_scope(user, requested, payload.pack_ids)
 
     sb = _client_for(user, is_guest)
     tag_ids = _valid_tag_ids(sb, payload.tag_ids, owner_id)
@@ -383,6 +394,7 @@ def unassign_tags(payload: TagAssignment, user=Depends(get_current_user)) -> Dic
                 lambda b=batch: sb.table("ad_tags")
                 .delete()
                 .eq("user_id", owner_id)
+                .in_("pack_id", pack_ids)
                 .in_("tag_id", tag_ids)
                 .in_("ad_name", b)
                 .execute(),

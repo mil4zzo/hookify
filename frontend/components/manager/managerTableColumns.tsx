@@ -361,7 +361,7 @@ export function createManagerTableColumns(params: CreateManagerTableColumnsParam
           // nome do criativo vem em ad_name. Sem nome não há o que marcar.
           const adName = String(original.ad_name ?? original.group_key ?? "");
           if (!adName) return null;
-          return <TagsCell adName={adName} tags={original.tags ?? []} />;
+          return <TagsCell adName={adName} tags={original.tags ?? []} rowPackIds={original.pack_ids} />;
         },
       }),
     );

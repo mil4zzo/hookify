@@ -198,6 +198,12 @@
       "loading": "Carregando tags...",
       "notFound": "Nenhuma tag encontrada.",
       "noneAvailable": "Nenhuma tag disponível.",
+      "deleteAria": "Excluir tag {name}",
+      "deleteTitle": "Excluir a tag \"{name}\"?",
+      "deleteMessageUsed": "Ela será removida de {count, plural, =1 {# marcação} other {# marcações}}, em todos os packs. Não dá para desfazer.",
+      "deleteMessageUnused": "Nenhum criativo usa esta tag. Não dá para desfazer.",
+      "deleteConfirm": "Excluir",
+      "deleting": "Excluindo...",
       "operators": {
         "has_any": "Contém alguma",
         "has_all": "Contém todas",

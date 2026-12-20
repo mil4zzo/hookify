@@ -198,6 +198,12 @@
       "loading": "Loading tags...",
       "notFound": "No tags found.",
       "noneAvailable": "No tags available.",
+      "deleteAria": "Delete tag {name}",
+      "deleteTitle": "Delete the tag \"{name}\"?",
+      "deleteMessageUsed": "It will be removed from {count, plural, =1 {# marking} other {# markings}}, across all packs. This can't be undone.",
+      "deleteMessageUnused": "No creative uses this tag. This can't be undone.",
+      "deleteConfirm": "Delete",
+      "deleting": "Deleting...",
       "operators": {
         "has_any": "Contains any",
         "has_all": "Contains all",

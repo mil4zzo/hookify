@@ -2,13 +2,14 @@
 
 import React, { useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { IconChevronDown, IconLoader2, IconPlus } from "@tabler/icons-react";
+import { IconChevronDown, IconLoader2, IconPlus, IconTrash } from "@tabler/icons-react";
 
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { usePopoverWheelScroll } from "@/lib/hooks/usePopoverWheelScroll";
-import { useTags } from "@/lib/api/hooks";
+import { useDeleteTag, useTags } from "@/lib/api/hooks";
 import { useTagScope } from "@/components/manager/TagScopeProvider";
 import type { TagItem } from "@/lib/api/schemas";
 import { nextTagColor, tagDotClasses, type TagColor } from "@/lib/tags/colors";
@@ -33,6 +34,8 @@ export interface TagComboboxProps {
   onCreate?: (name: string, color: TagColor) => Promise<void>;
   /** Só em createMode="draft". */
   onCreateDraft?: (name: string) => void;
+  /** Depois de a tag ser excluída de verdade (quem guarda a tag em estado local a solta aqui). */
+  onDeleted?: (tag: TagItem) => void;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -52,6 +55,7 @@ export function TagCombobox({
   onSelect,
   onCreate,
   onCreateDraft,
+  onDeleted,
   placeholder,
   disabled = false,
   className,
@@ -67,6 +71,8 @@ export function TagCombobox({
   const listWheelRef = usePopoverWheelScroll(listRef);
   const [query, setQuery] = useState("");
   const [isCreating, setIsCreating] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<TagItem | null>(null);
+  const deleteTag = useDeleteTag();
   const inputRef = useRef<HTMLInputElement>(null);
 
   const allTags = useMemo(() => data?.data ?? [], [data]);
@@ -114,6 +120,21 @@ export function TagCombobox({
     }
   };
 
+  // "off" é o modo Remover: lá a lista é "o que a seleção tem" e o ícone de lixeira
+  // pareceria desmarcar, não excluir. Excluir é do vocabulário, não da seleção.
+  const canDelete = createMode !== "off";
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    try {
+      await deleteTag.mutateAsync({ tagId: pendingDelete.id, packIds });
+      onDeleted?.(pendingDelete);
+      setPendingDelete(null);
+    } catch {
+      // showError já foi disparado pelo hook; o diálogo fica aberto para tentar de novo.
+    }
+  };
+
   const handlePick = (tag: TagItem) => {
     onSelect(tag);
     setQuery("");
@@ -121,6 +142,7 @@ export function TagCombobox({
   };
 
   return (
+    <>
     <Popover
       open={open}
       onOpenChange={(next) => {
@@ -203,22 +225,60 @@ export function TagCombobox({
           {visible.map((tag) => {
             const description = describeTag?.(tag);
             return (
-              <button
-                key={tag.id}
-                type="button"
-                onClick={() => handlePick(tag)}
-                className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
-              >
-                <span className={cn("h-2 w-2 shrink-0 rounded-full", tagDotClasses(tag.color))} />
-                <span className="truncate text-xs">{tag.name}</span>
-                {description && (
-                  <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{description}</span>
+              <div key={tag.id} className="group flex items-center rounded-sm transition-colors hover:bg-accent">
+                <button
+                  type="button"
+                  onClick={() => handlePick(tag)}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
+                >
+                  <span className={cn("h-2 w-2 shrink-0 rounded-full", tagDotClasses(tag.color))} />
+                  <span className="truncate text-xs">{tag.name}</span>
+                  {description && (
+                    <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{description}</span>
+                  )}
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    aria-label={t("deleteAria", { name: tag.name })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      // Fecha o popover: o diálogo de confirmação é irmão dele, não filho.
+                      setOpen(false);
+                      setQuery("");
+                      setPendingDelete(tag);
+                    }}
+                    className="focus-inset mr-1 shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                  >
+                    <IconTrash className="h-3.5 w-3.5" />
+                  </button>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
       </PopoverContent>
     </Popover>
+
+    <ConfirmDialog
+      isOpen={pendingDelete !== null}
+      onClose={() => setPendingDelete(null)}
+      title={t("deleteTitle", { name: pendingDelete?.name ?? "" })}
+      message={
+        (pendingDelete?.usage_count ?? 0) > 0
+          ? t("deleteMessageUsed", { count: pendingDelete?.usage_count ?? 0 })
+          : t("deleteMessageUnused")
+      }
+      confirmText={t("deleteConfirm")}
+      loadingText={t("deleting")}
+      variant="destructive"
+      confirmIcon={<IconTrash className="h-5 w-5" />}
+      isLoading={deleteTag.isPending}
+      onConfirm={() => void handleConfirmDelete()}
+      // Pode vir de dentro do diálogo de tags em massa.
+      nested
+      size="sm"
+    />
+    </>
   );
 }
